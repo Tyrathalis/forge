@@ -127,4 +127,33 @@ public class CopierStateTest extends SimulationTest {
         Card ce = named(cp, ZoneType.Command, "Commander Effect");
         Assert.assertSame(ce.getReplacementEffects().iterator().next().getOverridingAbility().getActivatingPlayer(), cp);
     }
+
+    /** crewedByThisTurn / saddledByThisTurn must be remapped to the copy's cards, never aliased to the original. */
+    @Test
+    public void crewedAndSaddledCollectionsAreRemappedToCopy() {
+        Game game = initAndCreateGame();
+        Player p = game.getPlayers().get(1);
+        Card vehicle = addCard("Grizzly Bears", p);
+        Card pilot = addCard("Runeclaw Bear", p);
+        forge.game.card.CardCollection crew = new forge.game.card.CardCollection();
+        crew.add(pilot);
+        vehicle.setCrewedByThisTurn(crew);
+        forge.game.card.CardCollection saddlers = new forge.game.card.CardCollection();
+        saddlers.add(pilot);
+        vehicle.setSaddledByThisTurn(saddlers);
+
+        Game copy = new GameCopier(game).makeCopy();
+        Player cp = copy.getPlayers().get(1);
+        Card cVehicle = named(cp, ZoneType.Battlefield, "Grizzly Bears");
+        Card cPilot = named(cp, ZoneType.Battlefield, "Runeclaw Bear");
+        Assert.assertNotNull(cVehicle.getCrewedByThisTurn());
+        Assert.assertEquals(cVehicle.getCrewedByThisTurn().size(), 1);
+        Assert.assertSame(cVehicle.getCrewedByThisTurn().getFirst(), cPilot);
+        Assert.assertNotSame(cVehicle.getCrewedByThisTurn(), vehicle.getCrewedByThisTurn());
+
+        Assert.assertNotNull(cVehicle.getSaddledByThisTurn());
+        Assert.assertEquals(cVehicle.getSaddledByThisTurn().size(), 1);
+        Assert.assertSame(cVehicle.getSaddledByThisTurn().getFirst(), cPilot);
+        Assert.assertNotSame(cVehicle.getSaddledByThisTurn(), vehicle.getSaddledByThisTurn());
+    }
 }

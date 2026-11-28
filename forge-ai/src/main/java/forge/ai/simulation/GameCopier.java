@@ -337,7 +337,7 @@ public class GameCopier {
                 ge.addAttachedCard(otherCard);
             }
             if (card.getCrewedByThisTurn() != null) {
-                otherCard.setCrewedByThisTurn(card.getCrewedByThisTurn());
+                otherCard.setCrewedByThisTurn(gameObjectMap.mapCollection(card.getCrewedByThisTurn()));
             }
             if (card.getCloneOrigin() != null) {
                 otherCard.setCloneOrigin(cardMap.get(card.getCloneOrigin()));
@@ -346,7 +346,7 @@ public class GameCopier {
                 otherCard.setHaunting(cardMap.get(card.getHaunting()));
             }
             if (card.getSaddledByThisTurn() != null) {
-                otherCard.setSaddledByThisTurn(card.getSaddledByThisTurn());
+                otherCard.setSaddledByThisTurn(gameObjectMap.mapCollection(card.getSaddledByThisTurn()));
             }
             if (card.isPaired()) {
                 otherCard.setPairedWith(cardMap.get(card.getPairedWith()));
