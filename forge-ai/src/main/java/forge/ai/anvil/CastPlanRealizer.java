@@ -171,6 +171,15 @@ public final class CastPlanRealizer {
         return out;
     }
 
+    /** Does a cast plan's X act on this ability: an X in its mana cost. The
+     *  observation's per-option "x" field (Obs) writes this same answer, so
+     *  the model's X is asked for exactly where tryApply reads it. */
+    static boolean readsX(SpellAbility sa) {
+        return !sa.isLandAbility() && sa.getPayCosts() != null
+                && sa.getPayCosts().getTotalMana() != null
+                && sa.getPayCosts().getTotalMana().countX() > 0;
+    }
+
     /**
      * Distribute refs across the SA chain's targeting nodes in label-extractor
      * order (main SA first, then sub-abilities), greedily per node; set X.
@@ -178,9 +187,7 @@ public final class CastPlanRealizer {
      * consumed. Mutates the SA — callers pair with clear().
      */
     private static boolean tryApply(SpellAbility sa, List<GameObject> refs, CastPlanAnswer ans) {
-        boolean saHasX = !sa.isLandAbility() && sa.getPayCosts() != null
-                && sa.getPayCosts().getTotalMana() != null
-                && sa.getPayCosts().getTotalMana().countX() > 0;
+        boolean saHasX = readsX(sa);
         // The server can't see which of a host's SAs is an X spell (rung-1
         // candidates are host-level), so it attaches its X reading to every
         // plan: an X-less plan can't power an X spell, but a plan's X is

@@ -703,7 +703,8 @@ public final class Obs {
             }
             sb.append("{\"e\":").append(h == null ? -1 : h.getId())
                     .append(",\"sa\":").append(q(trunc(String.valueOf(sa))))
-                    .append(",\"kind\":\"").append(kind(sa)).append('"');
+                    .append(",\"kind\":\"").append(kind(sa)).append('"')
+                    .append(",\"x\":").append(CastPlanRealizer.readsX(sa) ? 1 : 0);
             ak(sb, sa);
             sb.append('}');
         }
@@ -751,7 +752,8 @@ public final class Obs {
                 Card h = sa.getHostCard();
                 ob.append("{\"e\":").append(h == null ? -1 : h.getId())
                         .append(",\"sa\":").append(q(trunc(String.valueOf(sa))))
-                        .append(",\"kind\":\"").append(kind(sa)).append('"');
+                        .append(",\"kind\":\"").append(kind(sa)).append('"')
+                        .append(",\"x\":").append(CastPlanRealizer.readsX(sa) ? 1 : 0);
                 ak(ob, sa);
                 if (TargetUnion.ENABLED) {
                     // ADR-0122: the option's legal-target union ("tg"), the
