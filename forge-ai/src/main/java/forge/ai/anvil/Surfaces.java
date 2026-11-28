@@ -1451,30 +1451,64 @@ public final class Surfaces {
     }
 
     /** The modes the engine's own AI would play (CharmAi's first pass:
-     *  canPlaySa per mode, targets chosen as a side effect exactly as when
-     *  the heuristic answers; setupTargets re-targets the chosen chain). */
+     *  canPlaySa per mode). Guarded with scratch RNG, AiCardMemory snapshot/
+     *  restore, and per-node TargetChoices save/restore so probing playability
+     *  never perturbs mainline RNG, AI memory, or leaves stale targets bound. */
     static Set<Integer> playableModes(Player p, List<?> opts) {
         Set<Integer> ok = new HashSet<>();
+        forge.game.player.PlayerController pc = p.getController();
+        if (!(pc instanceof forge.ai.PlayerControllerAi)) {
+            return ok;
+        }
+        final forge.ai.AiController aic = ((forge.ai.PlayerControllerAi) pc).getAi();
+        java.util.Map<forge.ai.AiCardMemory.MemoryType, java.util.Set> savedMem = null;
         try {
-            forge.game.player.PlayerController pc = p.getController();
-            if (!(pc instanceof forge.ai.PlayerControllerAi)) {
-                return ok;
-            }
-            forge.ai.AiController aic = ((forge.ai.PlayerControllerAi) pc).getAi();
-            for (int i = 0; i < opts.size(); i++) {
-                Object o = opts.get(i);
-                if (!(o instanceof AbilitySub)) {
-                    continue;
-                }
-                AbilitySub sub = (AbilitySub) o;
-                sub.setActivatingPlayer(p);
-                if (forge.ai.AiPlayDecision.WillPlay == aic.canPlaySa(sub)) {
-                    ok.add(i);
-                }
-            }
+            savedMem = forge.ai.AiCardMemory.snapshotAll(p);
         } catch (Exception ignored) {
         }
-        return ok;
+        try {
+            return AnvilOptions.withScratchRng(() -> {
+                for (int i = 0; i < opts.size(); i++) {
+                    Object o = opts.get(i);
+                    if (!(o instanceof AbilitySub)) {
+                        continue;
+                    }
+                    AbilitySub sub = (AbilitySub) o;
+                    List<SpellAbility> chain = new ArrayList<>(2);
+                    for (SpellAbility node = sub; node != null; node = node.getSubAbility()) {
+                        chain.add(node);
+                    }
+                    forge.game.spellability.TargetChoices[] savedTgts =
+                            new forge.game.spellability.TargetChoices[chain.size()];
+                    Player savedAct = sub.getActivatingPlayer();
+                    for (int j = 0; j < chain.size(); j++) {
+                        savedTgts[j] = chain.get(j).getTargets();
+                        chain.get(j).resetTargets();
+                    }
+                    try {
+                        sub.setActivatingPlayer(p);
+                        if (forge.ai.AiPlayDecision.WillPlay == aic.canPlaySa(sub)) {
+                            ok.add(i);
+                        }
+                    } finally {
+                        for (int j = 0; j < chain.size(); j++) {
+                            chain.get(j).setTargets(savedTgts[j]);
+                        }
+                        if (savedAct != null) {
+                            sub.setActivatingPlayer(savedAct);
+                        }
+                    }
+                }
+                return ok;
+            });
+        } catch (Exception ignored) {
+            return ok;
+        } finally {
+            try {
+                forge.ai.AiCardMemory.restoreAll(p, savedMem);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     // ---- NAME (chooseCardName over faces; chooseSomeType over validTypes)
