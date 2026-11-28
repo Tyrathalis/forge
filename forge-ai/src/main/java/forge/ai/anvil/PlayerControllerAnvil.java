@@ -69,7 +69,18 @@ public class PlayerControllerAnvil extends CensusPlayerController {
     }
 
     private boolean bridged(String tag) {
-        return bridgedTags.contains(tag);
+        if (!bridgedTags.contains(tag)) {
+            return false;
+        }
+        Game g = getGame();
+        // Forge-internal simulation copies (e.g. FlatMonteCarloPicker rollouts)
+        // never open an Obs session or arm an Anvil directive; they must play
+        // pure heuristic PlayerControllerAi instead of calling the mainline's
+        // GrpcBridge with missing/stale observations.
+        if (g != null && g.isSimulationCopy() && !Obs.isLogging(g) && SearchDirective.directive(g) == null) {
+            return false;
+        }
+        return true;
     }
 
     /** ADR-0105: the bridge for a surface tag this seat bridges, else null. */
@@ -776,7 +787,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
     /** M0 selectOne path (never re-asks; heuristic canPlaySa veto = pass). */
     private List<SpellAbility> selectOnePick(List<SpellAbility> options, List<String> labels,
             long obsSeq) {
-        int pick = bridge.selectOne(TAG_PRIORITY, labels);
+        int pick = bridge.selectOne(TAG_PRIORITY, labels, Obs.lastDecForBridge(getGame()));
         if (pick == 0) {
             Census.rec(getGame(), getPlayer(), "chooseSpellAbilityToPlay",
                     "by", "bridge", "options", options.size(), "pick", "pass");
@@ -898,7 +909,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             return super.mulliganKeepHand(firstPlayer, cardsToReturn);
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "mulliganKeepHand", null);
-        boolean keep = bridge.bool(TAG_MULLIGAN);
+        boolean keep = bridge.bool(TAG_MULLIGAN, Obs.lastDecForBridge(getGame()));
         if (!keep && ++mulligansAsked >= MULLIGAN_CAP) {
             keep = true;
             Census.rec(getGame(), getPlayer(), "mulliganKeepHand", "by", "bridge",
@@ -920,7 +931,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             handLabels.add(Census.str(c));
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "tuckCardsViaMulligan", handLabels);
-        int[] picks = bridge.selectK(TAG_TUCK, hand.size(), cardsToReturn);
+        int[] picks = bridge.selectK(TAG_TUCK, hand.size(), cardsToReturn, Obs.lastDecForBridge(getGame()));
         CardCollection tuck = new CardCollection();
         for (int i : picks) {
             tuck.add(hand.get(i));
@@ -936,7 +947,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             return super.confirmTrigger(sa);
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "confirmTrigger", null, "sa", Census.str(sa));
-        boolean yes = bridge.bool(TAG_TRIGGER);
+        boolean yes = bridge.bool(TAG_TRIGGER, Obs.lastDecForBridge(getGame()));
         Census.rec(getGame(), getPlayer(), "confirmTrigger", "by", "bridge", "yes", yes);
         Obs.ret(getGame(), obsSeq, yes);
         return yes;
@@ -949,7 +960,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "playTrigger", null,
                 "host", Census.str(host), "wrapperAbility", Census.str(wrapperAbility));
-        boolean yes = bridge.bool(TAG_TRIGGER);
+        boolean yes = bridge.bool(TAG_TRIGGER, Obs.lastDecForBridge(getGame()));
         Census.rec(getGame(), getPlayer(), "playTrigger", "by", "bridge", "yes", yes);
         Obs.ret(getGame(), obsSeq, yes);
         return yes && super.playTrigger(host, wrapperAbility, true);
@@ -962,7 +973,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "chooseBinary", null,
                 "question", question, "kind", String.valueOf(kindOfChoice));
-        boolean v = bridge.bool(TAG_BINARY);
+        boolean v = bridge.bool(TAG_BINARY, Obs.lastDecForBridge(getGame()));
         Census.rec(getGame(), getPlayer(), "chooseBinary", "by", "bridge", "v", v);
         Obs.ret(getGame(), obsSeq, v);
         return v;
@@ -975,7 +986,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "chooseNumber", null,
                 "title", title, "min", min, "max", max);
-        int v = bridge.intInRange(TAG_NUMBER, min, max);
+        int v = bridge.intInRange(TAG_NUMBER, min, max, Obs.lastDecForBridge(getGame()));
         Census.rec(getGame(), getPlayer(), "chooseNumber", "by", "bridge", "v", v);
         Obs.ret(getGame(), obsSeq, v);
         return v;
@@ -991,7 +1002,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             valueLabels.add(String.valueOf(n));
         }
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "chooseNumber", valueLabels, "title", title);
-        int v = values.get(bridge.selectOne(TAG_NUMBER, valueLabels));
+        int v = values.get(bridge.selectOne(TAG_NUMBER, valueLabels, Obs.lastDecForBridge(getGame())));
         Census.rec(getGame(), getPlayer(), "chooseNumber", "by", "bridge", "v", v);
         Obs.ret(getGame(), obsSeq, v);
         return v;
@@ -1160,7 +1171,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
                 "fpool", floatingPool(), "goals", r.options.size(), "plans", r.planCount,
                 "trunc", r.goalCapHit, "forced", forced });
         long obsSeq = Obs.decBridged(getGame(), getPlayer(), "payManaCost", labels, decKv);
-        int pick = bridge.selectOne(TAG_PAY_CLASS, labels);
+        int pick = bridge.selectOne(TAG_PAY_CLASS, labels, Obs.lastDecForBridge(getGame()));
         if (pick <= 0 || pick > r.options.size()) {
             if (AnvilOptions.PAYRESCUE && forced && !r.options.isEmpty()) {
                 // evening 4 (the rescue flag): auto cannot pay here — the
@@ -1337,7 +1348,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
                 by = "search";
             }
         } else if (copyPayBridge && bridged(TAG_PAY_CLASS)) {
-            final int p = bridge.selectOne(TAG_PAY_CLASS, labels);
+            final int p = bridge.selectOne(TAG_PAY_CLASS, labels, Obs.lastDecForBridge(getGame()));
             pick = p <= 0 || p > r.options.size() ? 0 : p;
             by = "bridge";
         }

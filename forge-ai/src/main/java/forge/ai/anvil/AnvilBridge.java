@@ -29,8 +29,18 @@ public interface AnvilBridge {
     /** SELECT_ONE: pick over options (index into the list). */
     int selectOne(String tag, List<String> optionLabels);
 
+    /** Explicit-observation SELECT_ONE (per-game Obs.lastDecForBridge(game)). */
+    default int selectOne(String tag, List<String> optionLabels, String observation) {
+        return selectOne(tag, optionLabels);
+    }
+
     /** SELECT_K: pick k distinct indices from [0, n); returned ascending. */
     int[] selectK(String tag, int n, int k);
+
+    /** Explicit-observation SELECT_K (per-game Obs.lastDecForBridge(game)). */
+    default int[] selectK(String tag, int n, int k, String observation) {
+        return selectK(tag, n, k);
+    }
 
     /** SELECT_K with a variable size (ADR-0105 surfaces): min..max distinct
      *  indices over labelled options; the local echo picks min. */
@@ -38,11 +48,22 @@ public interface AnvilBridge {
         return selectK(tag, optionLabels.size(), Math.max(0, Math.min(min, optionLabels.size())));
     }
 
+    /** Explicit-observation SELECT_K variable-size variant. */
+    default int[] selectSet(String tag, List<String> optionLabels, int min, int max, String observation) {
+        return selectSet(tag, optionLabels, min, max);
+    }
+
     /** SELECT_K, an option allowed more than once when repeat (mode
      *  allowRepeat; Constraints.repeat on the wire); the local echo picks
      *  the first min, cycling under repeat. */
     default int[] selectSet(String tag, List<String> optionLabels, int min, int max, boolean repeat) {
         return selectSet(tag, optionLabels, min, max);
+    }
+
+    /** Explicit-observation SELECT_K variable-size repeat variant. */
+    default int[] selectSet(String tag, List<String> optionLabels, int min, int max, boolean repeat,
+            String observation) {
+        return selectSet(tag, optionLabels, min, max, repeat);
     }
 
     /** ORDER_N (ADR-0105 evening 3): a permutation of the labelled options
@@ -53,11 +74,26 @@ public interface AnvilBridge {
         return null;
     }
 
+    /** Explicit-observation ORDER_N variant. */
+    default int[] order(String tag, List<String> optionLabels, String observation) {
+        return order(tag, optionLabels);
+    }
+
     /** BOOL. */
     boolean bool(String tag);
 
+    /** Explicit-observation BOOL variant. */
+    default boolean bool(String tag, String observation) {
+        return bool(tag);
+    }
+
     /** INT_IN_RANGE: inclusive bounds. */
     int intInRange(String tag, int min, int max);
+
+    /** Explicit-observation INT_IN_RANGE variant. */
+    default int intInRange(String tag, int min, int max, String observation) {
+        return intInRange(tag, min, max);
+    }
 
     /**
      * M1 one-shot cast: composite answer to a priority window

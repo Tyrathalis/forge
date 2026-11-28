@@ -139,7 +139,7 @@ public final class GrpcBridge implements AnvilBridge {
     }
 
     private DecisionResponse roundTrip(String tag, AnswerShape shape, List<String> optionLabels,
-            Constraints constraints, DecisionResponse echo) {
+            Constraints constraints, DecisionResponse echo, String observation) {
         if (poisonReason != null) {
             // No decision may read the queue once correspondence is lost —
             // the next message may be debt from an abandoned request.
@@ -157,12 +157,10 @@ public final class GrpcBridge implements AnvilBridge {
                 req.addOptions(Option.newBuilder().setId(i).setLabel(label == null ? "" : label));
             }
         }
-        // M1: every bridged decision carries its observation (the model server
-        // answers one-field tags from the same record the obs log writes).
-        // Cheap when logging is on (string already built); null when off.
-        String obs = Obs.lastDecForBridge();
-        if (obs != null) {
-            req.setObservation(ByteString.copyFromUtf8(obs));
+        // M1: every bridged decision carries its game-scoped observation (null when
+        // obs logging is off for this game; never reads another game's stale dec).
+        if (observation != null) {
+            req.setObservation(ByteString.copyFromUtf8(observation));
         }
         out.onNext(WorkerMsg.newBuilder().setRequest(req).build());
         ServerMsg msg = await();
@@ -194,6 +192,11 @@ public final class GrpcBridge implements AnvilBridge {
 
     @Override
     public int selectOne(String tag, List<String> optionLabels) {
+        return selectOne(tag, optionLabels, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public int selectOne(String tag, List<String> optionLabels, String observation) {
         int n = optionLabels.size();
         // M9 D3 (§3c): the payment-class window's local echo is AUTO (option
         // 0), never random — a server that declines the tag (fallback:true,
@@ -202,17 +205,28 @@ public final class GrpcBridge implements AnvilBridge {
         // tags keep the M0 random-legal echo semantics.
         int local = forge.ai.anvil.EchoDraw.selectOne(tag, n);
         DecisionResponse resp = roundTrip(tag, AnswerShape.SELECT_ONE, optionLabels, null,
-                DecisionResponse.newBuilder().setIndex(local).build());
+                DecisionResponse.newBuilder().setIndex(local).build(), observation);
         return resp.getIndex();
     }
 
     @Override
     public int[] selectSet(String tag, List<String> optionLabels, int min, int max) {
-        return selectSet(tag, optionLabels, min, max, false);
+        return selectSet(tag, optionLabels, min, max, false, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public int[] selectSet(String tag, List<String> optionLabels, int min, int max, String observation) {
+        return selectSet(tag, optionLabels, min, max, false, observation);
     }
 
     @Override
     public int[] selectSet(String tag, List<String> optionLabels, int min, int max, boolean repeat) {
+        return selectSet(tag, optionLabels, min, max, repeat, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public int[] selectSet(String tag, List<String> optionLabels, int min, int max, boolean repeat,
+            String observation) {
         int n = optionLabels.size();
         int k = repeat && n > 0 ? Math.max(0, min) : Math.max(0, Math.min(min, n));
         IndexList.Builder local = IndexList.newBuilder();
@@ -221,24 +235,34 @@ public final class GrpcBridge implements AnvilBridge {
         }
         DecisionResponse resp = roundTrip(tag, AnswerShape.SELECT_K, optionLabels,
                 Constraints.newBuilder().setMin(min).setMax(max).setK(0).setRepeat(repeat).build(),
-                DecisionResponse.newBuilder().setIndices(local).build());
+                DecisionResponse.newBuilder().setIndices(local).build(), observation);
         return resp.getIndices().getIndicesList().stream().mapToInt(Integer::intValue).toArray();
     }
 
     @Override
     public int[] selectK(String tag, int n, int k) {
+        return selectK(tag, n, k, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public int[] selectK(String tag, int n, int k, String observation) {
         IndexList.Builder local = IndexList.newBuilder();
         for (int i : forge.ai.anvil.EchoDraw.selectK(n, k)) {
             local.addIndices(i);
         }
         DecisionResponse resp = roundTrip(tag, AnswerShape.SELECT_K, null,
                 Constraints.newBuilder().setK(Math.min(k, n)).setMax(n).build(),
-                DecisionResponse.newBuilder().setIndices(local).build());
+                DecisionResponse.newBuilder().setIndices(local).build(), observation);
         return resp.getIndices().getIndicesList().stream().mapToInt(Integer::intValue).toArray();
     }
 
     @Override
     public int[] order(String tag, List<String> optionLabels) {
+        return order(tag, optionLabels, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public int[] order(String tag, List<String> optionLabels, String observation) {
         // ORDER_N: the echo is the identity order; a server fallback returns
         // the echo object itself (roundTrip) and reads as "not answered" so
         // the caller runs the natural line instead of an identity ordering.
@@ -248,7 +272,7 @@ public final class GrpcBridge implements AnvilBridge {
         }
         DecisionResponse echo = DecisionResponse.newBuilder().setOrdering(local).build();
         DecisionResponse resp = roundTrip(tag, AnswerShape.ORDER_N, optionLabels,
-                Constraints.newBuilder().setMin(1).setMax(optionLabels.size()).build(), echo);
+                Constraints.newBuilder().setMin(1).setMax(optionLabels.size()).build(), echo, observation);
         if (resp == echo || !resp.hasOrdering()) {
             return null;
         }
@@ -257,18 +281,28 @@ public final class GrpcBridge implements AnvilBridge {
 
     @Override
     public boolean bool(String tag) {
+        return bool(tag, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public boolean bool(String tag, String observation) {
         boolean local = forge.ai.anvil.EchoDraw.bool();
         DecisionResponse resp = roundTrip(tag, AnswerShape.BOOL, null, null,
-                DecisionResponse.newBuilder().setFlag(local).build());
+                DecisionResponse.newBuilder().setFlag(local).build(), observation);
         return resp.getFlag();
     }
 
     @Override
     public int intInRange(String tag, int min, int max) {
+        return intInRange(tag, min, max, Obs.lastDecForBridge());
+    }
+
+    @Override
+    public int intInRange(String tag, int min, int max, String observation) {
         int local = forge.ai.anvil.EchoDraw.intInRange(min, max);
         DecisionResponse resp = roundTrip(tag, AnswerShape.INT_IN_RANGE, null,
                 Constraints.newBuilder().setMin(min).setMax(max).build(),
-                DecisionResponse.newBuilder().setValue(local).build());
+                DecisionResponse.newBuilder().setValue(local).build(), observation);
         return (int) resp.getValue();
     }
 

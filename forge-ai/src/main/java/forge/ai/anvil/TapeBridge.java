@@ -41,8 +41,22 @@ public final class TapeBridge implements AnvilBridge {
     }
 
     @Override
+    public int selectOne(String tag, List<String> optionLabels, String observation) {
+        int i = in.selectOne(tag, optionLabels, observation);
+        tape("one\t" + tag + "\t" + i);
+        return i;
+    }
+
+    @Override
     public int[] selectK(String tag, int n, int k) {
         int[] a = in.selectK(tag, n, k);
+        tape("set\t" + tag + "\t" + AnswerTape.csv(a));
+        return a;
+    }
+
+    @Override
+    public int[] selectK(String tag, int n, int k, String observation) {
+        int[] a = in.selectK(tag, n, k, observation);
         tape("set\t" + tag + "\t" + AnswerTape.csv(a));
         return a;
     }
@@ -55,8 +69,23 @@ public final class TapeBridge implements AnvilBridge {
     }
 
     @Override
+    public int[] selectSet(String tag, List<String> optionLabels, int min, int max, String observation) {
+        int[] a = in.selectSet(tag, optionLabels, min, max, observation);
+        tape("set\t" + tag + "\t" + AnswerTape.csv(a));
+        return a;
+    }
+
+    @Override
     public int[] selectSet(String tag, List<String> optionLabels, int min, int max, boolean repeat) {
         int[] a = in.selectSet(tag, optionLabels, min, max, repeat);
+        tape("set\t" + tag + "\t" + AnswerTape.csv(a));
+        return a;
+    }
+
+    @Override
+    public int[] selectSet(String tag, List<String> optionLabels, int min, int max, boolean repeat,
+            String observation) {
+        int[] a = in.selectSet(tag, optionLabels, min, max, repeat, observation);
         tape("set\t" + tag + "\t" + AnswerTape.csv(a));
         return a;
     }
@@ -69,6 +98,13 @@ public final class TapeBridge implements AnvilBridge {
     }
 
     @Override
+    public int[] order(String tag, List<String> optionLabels, String observation) {
+        int[] a = in.order(tag, optionLabels, observation);
+        tape("set\t" + tag + "\t" + AnswerTape.csv(a));
+        return a;
+    }
+
+    @Override
     public boolean bool(String tag) {
         boolean b = in.bool(tag);
         tape("bool\t" + tag + "\t" + (b ? 1 : 0));
@@ -76,8 +112,22 @@ public final class TapeBridge implements AnvilBridge {
     }
 
     @Override
+    public boolean bool(String tag, String observation) {
+        boolean b = in.bool(tag, observation);
+        tape("bool\t" + tag + "\t" + (b ? 1 : 0));
+        return b;
+    }
+
+    @Override
     public int intInRange(String tag, int min, int max) {
         int v = in.intInRange(tag, min, max);
+        tape("int\t" + tag + "\t" + v);
+        return v;
+    }
+
+    @Override
+    public int intInRange(String tag, int min, int max, String observation) {
+        int v = in.intInRange(tag, min, max, observation);
         tape("int\t" + tag + "\t" + v);
         return v;
     }

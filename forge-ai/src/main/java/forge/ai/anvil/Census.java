@@ -130,6 +130,11 @@ public final class Census {
     }
 
     public static synchronized void rec(Game g, Player p, String method, Object... kv) {
+        // Ignore Forge-internal simulation copies (e.g. FlatMonteCarloPicker) that
+        // neither open an Obs session nor run under an Anvil SearchDirective.
+        if (g != null && g.isSimulationCopy() && !Obs.isLogging(g) && !SearchDirective.isCopy(g)) {
+            return;
+        }
         loopCheck(g, p, method, kv);
         if (out == null || capped) {
             return;

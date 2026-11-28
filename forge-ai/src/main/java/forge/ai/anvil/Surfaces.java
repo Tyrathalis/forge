@@ -245,7 +245,7 @@ public final class Surfaces {
         if (b == null || !nontrivial(ENTITY_ONE, opts.size(), 1)) {
             return -1;
         }
-        int i = b.selectOne(PlayerControllerAnvil.TAG_SURFACE_ONE, labels(opts));
+        int i = b.selectOne(PlayerControllerAnvil.TAG_SURFACE_ONE, labels(opts), Obs.lastDecForBridge(g));
         boolean ok = i >= 0 && i < opts.size();
         Census.rec(g, p, m, "by", "bridge", "n", opts.size(), "i", i, "ok", ok);
         if (ok) {
@@ -267,7 +267,7 @@ public final class Surfaces {
         if (b == null || !nontrivial(ENTITY_SET, opts.size(), max) || (min >= opts.size() && max >= opts.size())) {
             return null;
         }
-        int[] a = b.selectSet(PlayerControllerAnvil.TAG_SURFACE_SET, labels(opts), min, max);
+        int[] a = b.selectSet(PlayerControllerAnvil.TAG_SURFACE_SET, labels(opts), min, max, Obs.lastDecForBridge(g));
         boolean ok = a != null && validIndices(a, opts.size(), min, max, true);
         Census.rec(g, p, m, "by", "bridge", "n", opts.size(), "k", a == null ? -1 : a.length, "ok", ok);
         if (ok) {
@@ -1040,7 +1040,7 @@ public final class Surfaces {
         if (b == null || !nontrivial(TARGET, opts.size(), max) || (min >= opts.size() && max >= opts.size())) {
             return null;
         }
-        int[] a = b.selectSet(PlayerControllerAnvil.TAG_SURFACE_TARGET, labels(opts), min, max);
+        int[] a = b.selectSet(PlayerControllerAnvil.TAG_SURFACE_TARGET, labels(opts), min, max, Obs.lastDecForBridge(g));
         boolean ok = a != null && validIndices(a, opts.size(), min, max, true);
         Census.rec(g, p, m, "by", "bridge", "n", opts.size(), "k", a == null ? -1 : a.length, "ok", ok);
         return ok ? a : null;
@@ -1311,7 +1311,7 @@ public final class Surfaces {
         if (b == null || !nontrivial(ORDER, n, n) || n > ORDER_MAX) {
             return null;
         }
-        int[] a = b.order(PlayerControllerAnvil.TAG_SURFACE_ORDER, labels(opts));
+        int[] a = b.order(PlayerControllerAnvil.TAG_SURFACE_ORDER, labels(opts), Obs.lastDecForBridge(g));
         boolean ok = a != null && validIndices(a, n, n, n, true);
         Census.rec(g, p, m, "by", "bridge", "n", n, "ok", ok);
         if (ok) {
@@ -1411,7 +1411,8 @@ public final class Surfaces {
                 || (!repeat && min >= opts.size() && max >= opts.size())) {
             return null;
         }
-        int[] a = b.selectSet(PlayerControllerAnvil.TAG_SURFACE_MODE, labels(opts), min, max, repeat);
+        int[] a = b.selectSet(PlayerControllerAnvil.TAG_SURFACE_MODE, labels(opts), min, max, repeat,
+                Obs.lastDecForBridge(g));
         boolean ok = a != null && validIndices(a, opts.size(), min, max, !repeat);
         // The playability gate (09-08, ADR-0105 addendum): the heuristic's
         // mode choice is a joint mode + target choice (CharmAi picks a mode
@@ -1679,7 +1680,7 @@ public final class Surfaces {
             return null;
         }
         List<Object> opts = damageOpts(attacker, blockers, defender);
-        int[] seq = b.order(PlayerControllerAnvil.TAG_SURFACE_DAMAGE, labels(opts));
+        int[] seq = b.order(PlayerControllerAnvil.TAG_SURFACE_DAMAGE, labels(opts), Obs.lastDecForBridge(g));
         int[] aux = lethalAux(p, attacker, blockers, damageDealt, defender, overrideOrder);
         int[] a = damageFromSequence(seq, n, damageDealt, aux);
         boolean ok = a != null;
