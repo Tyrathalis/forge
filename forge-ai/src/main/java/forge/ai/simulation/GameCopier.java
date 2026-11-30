@@ -70,8 +70,10 @@ public class GameCopier {
         DEPARTED_COMMANDER,
         /** a static effect whose source card is no longer in the game */
         EFFECT_SOURCE,
-        /** a card {@link #find} was asked for and does not have: the copy fails */
-        UNMAPPED_CARD
+        /** a card {@link #find} was asked for and does not have: the caller fails */
+        UNMAPPED_CARD,
+        /** an ability {@link #find} was asked for and does not have (a spell on a stack that was not copied): the caller fails */
+        UNMAPPED_ABILITY
     }
 
     private static final java.util.concurrent.atomic.AtomicLong COPIES = new java.util.concurrent.atomic.AtomicLong();
@@ -847,6 +849,9 @@ public class GameCopier {
             result = (T) stackMap.get(o);
             if (result != null)
                 return result;
+        }
+        if (o instanceof SpellAbility) {
+            skip(NoCounterpart.UNMAPPED_ABILITY);
         }
         if (o != null)
             throw new RuntimeException("Couldn't map " + o + "/" + System.identityHashCode(o));

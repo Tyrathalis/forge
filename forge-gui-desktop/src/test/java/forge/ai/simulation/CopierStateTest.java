@@ -186,6 +186,13 @@ public class CopierStateTest extends SimulationTest {
         Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.CREW_MEMBER), 1);
         Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.SADDLE_MEMBER), 1);
         Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.UNMAPPED_CARD), 0);
+
+        // what find() does not have is counted before it throws
+        Assert.assertThrows(RuntimeException.class, () -> copier.find(gone));
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.UNMAPPED_CARD), 1);
+        final forge.game.spellability.SpellAbility notCopied = vehicle.getSpellAbilities().get(0);
+        Assert.assertThrows(RuntimeException.class, () -> copier.find(notCopied));
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.UNMAPPED_ABILITY), 1);
     }
 
     /**
