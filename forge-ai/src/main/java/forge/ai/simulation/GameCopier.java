@@ -54,6 +54,55 @@ public class GameCopier {
     private boolean copyStack = GameSimulator.COPY_STACK;
     private final Map<SpellAbility, SpellAbility> stackMap = new HashMap<>();
 
+    /** What a copy left out because the copied game has no counterpart for it. */
+    public enum NoCounterpart {
+        /** a card in a "crewed by this turn" list that is no longer in the game */
+        CREW_MEMBER,
+        /** the same, in a "saddled by this turn" list */
+        SADDLE_MEMBER,
+        /** a remembered card that is in no zone (a token kept for last-known information) */
+        REMEMBERED_NO_ZONE,
+        /** a remembered ability: the stack is copied after the remembered objects */
+        REMEMBERED_ABILITY,
+        /** a card whose owner has left the game */
+        DEPARTED_PLAYERS_CARD,
+        /** a commander-damage entry for a commander whose owner has left the game */
+        DEPARTED_COMMANDER,
+        /** a static effect whose source card is no longer in the game */
+        EFFECT_SOURCE,
+        /** a card {@link #find} was asked for and does not have: the copy fails */
+        UNMAPPED_CARD
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong COPIES = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLongArray SKIPPED =
+            new java.util.concurrent.atomic.AtomicLongArray(NoCounterpart.values().length);
+    private final int[] skipped = new int[NoCounterpart.values().length];
+
+    private void skip(final NoCounterpart kind) {
+        skipped[kind.ordinal()]++;
+        SKIPPED.incrementAndGet(kind.ordinal());
+    }
+
+    /** How many objects of a kind this copier left out; readable after {@link #makeCopy}. It counts and changes nothing. */
+    public int getSkipCount(final NoCounterpart kind) {
+        return skipped[kind.ordinal()];
+    }
+
+    /** The copies this JVM has started. */
+    public static long totalCopies() {
+        return COPIES.get();
+    }
+
+    /** What every copier of this JVM has left out, by kind, in the order of {@link NoCounterpart#values()}. */
+    public static long[] totalSkipCounts() {
+        final long[] out = new long[SKIPPED.length()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = SKIPPED.get(i);
+        }
+        return out;
+    }
+
     public GameCopier(Game origGame) {
         this.origGame = origGame;
         if (origGame.EXPERIMENTAL_RESTORE_SNAPSHOT) {
@@ -102,6 +151,7 @@ public class GameCopier {
             // How do we advance to phase when using restores?
             return snapshot.makeCopy();
         }
+        COPIES.incrementAndGet();
 
         List<RegisteredPlayer> origPlayers = origGame.getMatch().getPlayers();
         List<RegisteredPlayer> newPlayers = new ArrayList<>();
@@ -168,8 +218,13 @@ public class GameCopier {
             // A player who has left the game is not copied, and neither are that player's cards. A survivor's
             // commander-damage table still names the departed commander: map it to nothing, which the snapshot
             // code skips, instead of failing the copy (Anvil ADR-0131).
-            origPlayer.copyCommandersToSnapshot(newPlayer,
-                    c -> c != null && !playerMap.containsKey(c.getOwner()) ? null : gameObjectMap.map(c));
+            origPlayer.copyCommandersToSnapshot(newPlayer, c -> {
+                if (c != null && !playerMap.containsKey(c.getOwner())) {
+                    skip(NoCounterpart.DEPARTED_COMMANDER);
+                    return null;
+                }
+                return gameObjectMap.map(c);
+            });
             origPlayer.copyEffectCardsToSnapshot(newPlayer, gameObjectMap::map);
             ((PlayerZoneBattlefield) newPlayer.getZone(ZoneType.Battlefield)).setTriggers(true);
         }
@@ -184,11 +239,13 @@ public class GameCopier {
                         // (and thus wouldn't have been copied) - for example Swords to Plowshares
                         // remembering its target for LKI. Skip these to not crash in find().
                         if (o instanceof Card && ((Card)o).getZone() == null) {
+                           skip(NoCounterpart.REMEMBERED_NO_ZONE);
                            continue;
                         }
                         // The same for an ability (a spell remembering itself or the ability that created it): the copy of
                         // the stack is only made below, so there is nothing to map it to yet.
                         if (o instanceof SpellAbility) {
+                            skip(NoCounterpart.REMEMBERED_ABILITY);
                             continue;
                         }
                         c.addRemembered(find((GameObject) o));
@@ -215,6 +272,8 @@ public class GameCopier {
         for (StaticEffect effect : origGame.getStaticEffects().getEffects()) {
             if (lenient.map(effect.getSource()) != null) {
                 effect.removeMapped(lenient);
+            } else {
+                skip(NoCounterpart.EFFECT_SOURCE);
             }
         }
 
@@ -317,6 +376,7 @@ public class GameCopier {
                 if (!playerMap.containsKey(card.getOwner())) {
                     // an effect a departed player left in a survivor's command zone (Anvil ADR-0131): it has no
                     // owner in the copy, and the engine should have removed it with its owner (rule 800.4a)
+                    skip(NoCounterpart.DEPARTED_PLAYERS_CARD);
                     continue;
                 }
                 addCard(newGame, zone, card, aiPlayer);
@@ -324,6 +384,9 @@ public class GameCopier {
             // TODO CardsAddedThisTurn is now messed up
         }
         gameObjectMap = new CopiedGameObjectMap(newGame);
+        // A crew or saddle member may have changed zones since (a new object with the same id) or left the game:
+        // find it by id, and leave out one that is gone.
+        final IEntityMap lenient = lenientMap(newGame);
 
         for (Card card : origGame.getCardsIn(ZoneType.Battlefield)) {
             Card otherCard = cardMap.get(card);
@@ -337,7 +400,11 @@ public class GameCopier {
                 ge.addAttachedCard(otherCard);
             }
             if (card.getCrewedByThisTurn() != null) {
-                otherCard.setCrewedByThisTurn(gameObjectMap.mapCollection(card.getCrewedByThisTurn()));
+                final CardCollection crew = lenient.mapCollection(card.getCrewedByThisTurn());
+                for (int i = crew.size(); i < card.getCrewedByThisTurn().size(); i++) {
+                    skip(NoCounterpart.CREW_MEMBER);
+                }
+                otherCard.setCrewedByThisTurn(crew);
             }
             if (card.getCloneOrigin() != null) {
                 otherCard.setCloneOrigin(cardMap.get(card.getCloneOrigin()));
@@ -346,7 +413,11 @@ public class GameCopier {
                 otherCard.setHaunting(cardMap.get(card.getHaunting()));
             }
             if (card.getSaddledByThisTurn() != null) {
-                otherCard.setSaddledByThisTurn(gameObjectMap.mapCollection(card.getSaddledByThisTurn()));
+                final CardCollection saddlers = lenient.mapCollection(card.getSaddledByThisTurn());
+                for (int i = saddlers.size(); i < card.getSaddledByThisTurn().size(); i++) {
+                    skip(NoCounterpart.SADDLE_MEMBER);
+                }
+                otherCard.setSaddledByThisTurn(saddlers);
             }
             if (card.isPaired()) {
                 otherCard.setPairedWith(cardMap.get(card.getPairedWith()));
@@ -753,8 +824,6 @@ public class GameCopier {
         };
     }
 
-    private static final java.util.Set<String> MAP_MISS_SITES = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
     public <T extends GameObject> T find(T o) {
         if (origGame != null && origGame.EXPERIMENTAL_RESTORE_SNAPSHOT) {
             return (T) snapshot.find(o);
@@ -767,12 +836,7 @@ public class GameCopier {
                 return result;
             } else {
                 System.out.println("Couldn't map " + o + "/" + System.identityHashCode(o));
-                // one stack per asking site per JVM, so an unmapped reference can be traced to what held it
-                final StackTraceElement[] st = Thread.currentThread().getStackTrace();
-                final String site = st.length > 4 ? st[2] + " < " + st[3] + " < " + st[4] : "";
-                if (MAP_MISS_SITES.add(site)) {
-                    System.out.println("Couldn't map: first miss asked from " + site);
-                }
+                skip(NoCounterpart.UNMAPPED_CARD);
             }
         } else if (o instanceof Player) {
             result = (T) playerMap.get(o);

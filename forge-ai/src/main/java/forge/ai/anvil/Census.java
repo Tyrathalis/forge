@@ -61,6 +61,8 @@ public final class Census {
         gameStartMs = System.currentTimeMillis();
         gameBytes = 0;
         capped = false;
+        copies0 = forge.ai.simulation.GameCopier.totalCopies();
+        skips0 = forge.ai.simulation.GameCopier.totalSkipCounts();
         if (out != null) {
             out.println("{\"ev\":\"start\",\"g\":" + idx + ",\"seed\":" + seed + "}");
         }
@@ -68,11 +70,38 @@ public final class Census {
 
     public static synchronized void endGame(String winner, int turns) {
         if (out != null) {
+            copySkipsRow();
             out.println("{\"ev\":\"end\",\"g\":" + gameIdx + ",\"winner\":" + quote(winner)
                     + ",\"turns\":" + turns + ",\"ms\":" + (System.currentTimeMillis() - gameStartMs)
                     + (capped ? ",\"cap\":true" : "") + "}");
             out.flush();
         }
+    }
+
+    private static long copies0;
+    private static long[] skips0 = new long[0];
+
+    /**
+     * What the game's copies left out for want of a counterpart (GameCopier.NoCounterpart), counted since
+     * startGame: one "copy_skips" row before the end row, only for a game that made copies. A game that makes
+     * none (every heuristic game) writes the rows it always wrote.
+     */
+    private static void copySkipsRow() {
+        final long copies = forge.ai.simulation.GameCopier.totalCopies() - copies0;
+        if (copies <= 0) {
+            return;
+        }
+        final long[] now = forge.ai.simulation.GameCopier.totalSkipCounts();
+        final StringBuilder sb = new StringBuilder(160).append("{\"ev\":\"copy_skips\",\"g\":").append(gameIdx)
+                .append(",\"copies\":").append(copies);
+        final forge.ai.simulation.GameCopier.NoCounterpart[] kinds = forge.ai.simulation.GameCopier.NoCounterpart.values();
+        for (int i = 0; i < kinds.length; i++) {
+            final long d = now[i] - (i < skips0.length ? skips0[i] : 0);
+            if (d > 0) {
+                sb.append(",\"").append(kinds[i].name().toLowerCase()).append("\":").append(d);
+            }
+        }
+        out.println(sb.append('}'));
     }
 
     // ---- M12 Build 2 loop tripwire (ADR-0104 addendum, 09-07): an engine re-ask

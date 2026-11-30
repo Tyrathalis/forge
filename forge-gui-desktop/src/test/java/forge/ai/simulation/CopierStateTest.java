@@ -156,4 +156,95 @@ public class CopierStateTest extends SimulationTest {
         Assert.assertSame(cVehicle.getSaddledByThisTurn().getFirst(), cPilot);
         Assert.assertNotSame(cVehicle.getSaddledByThisTurn(), vehicle.getSaddledByThisTurn());
     }
+
+    /** A crew or saddle member that changed zones is found by its id; one that is gone is left out and counted. */
+    @Test
+    public void aCrewMemberThatMovedIsFoundAndOneThatIsGoneIsCounted() {
+        Game game = initAndCreateGame();
+        Player p = game.getPlayers().get(1);
+        Card vehicle = addCard("Grizzly Bears", p);
+        Card pilot = addCard("Runeclaw Bear", p);
+        Card gone = new Card(game.nextCardId(), game);
+        forge.game.card.CardCollection crew = new forge.game.card.CardCollection();
+        crew.add(pilot);
+        crew.add(gone);
+        vehicle.setCrewedByThisTurn(crew);
+        forge.game.card.CardCollection saddlers = new forge.game.card.CardCollection();
+        saddlers.add(gone);
+        vehicle.setSaddledByThisTurn(saddlers);
+        // the zone change makes a new object with the pilot's id; the crew list still holds the old one
+        game.getAction().moveToGraveyard(pilot, null);
+        Assert.assertNotSame(named(p, ZoneType.Graveyard, "Runeclaw Bear"), pilot);
+
+        GameCopier copier = new GameCopier(game);
+        Game copy = copier.makeCopy();
+        Player cp = copy.getPlayers().get(1);
+        Card cVehicle = named(cp, ZoneType.Battlefield, "Grizzly Bears");
+        Assert.assertEquals(cVehicle.getCrewedByThisTurn().size(), 1);
+        Assert.assertSame(cVehicle.getCrewedByThisTurn().getFirst(), named(cp, ZoneType.Graveyard, "Runeclaw Bear"));
+        Assert.assertEquals(cVehicle.getSaddledByThisTurn().size(), 0);
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.CREW_MEMBER), 1);
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.SADDLE_MEMBER), 1);
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.UNMAPPED_CARD), 0);
+    }
+
+    /**
+     * Nothing done to a copy reaches the game it was copied from: the original's state reads the same after the
+     * copy is made, after a spell is cast and paid for in the copy, after that is rolled back, and after the spell
+     * is cast again and resolves. This is the property the harness's copy-leak guard checks at run time.
+     */
+    @Test
+    public void playingACopyForwardLeavesTheOriginalUntouched() {
+        Game game = initAndCreateGame();
+        Player p = game.getPlayers().get(1);
+        Player opp = game.getPlayers().get(0);
+        addCard("Mountain", p);
+        addCard("Mountain", p);
+        addCard("Grizzly Bears", p);
+        addCard("Runeclaw Bear", opp);
+        addCardToZone("Lightning Bolt", p, ZoneType.Hand);
+        Card forest = addCard("Forest", p);
+        p.getManaPool().addManaNoEvent(new forge.game.mana.Mana(forge.card.MagicColor.GREEN, forest, null, p));
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, p);
+        game.getAction().checkStateEffects(true);
+        final String original = forge.ai.anvil.Obs.stateJson(game);
+
+        GameCopier copier = new GameCopier(game);
+        Game copy = copier.makeCopy();
+        Assert.assertEquals(forge.ai.anvil.Obs.stateJson(game), original, "making the copy");
+        for (GameCopier.NoCounterpart kind : GameCopier.NoCounterpart.values()) {
+            Assert.assertEquals(copier.getSkipCount(kind), 0, kind.name());
+        }
+        Player cp = copy.getPlayers().get(1);
+        Player cOpp = copy.getPlayers().get(0);
+
+        final forge.game.undo.UndoManager.Mark mark = copy.getUndoManager().markForRollback(copy);
+        Assert.assertNotNull(mark);
+        Assert.assertTrue(cast(named(cp, ZoneType.Hand, "Lightning Bolt"), cp, cOpp));
+        Assert.assertEquals(copy.getStack().size(), 1);
+        Assert.assertTrue(named(cp, ZoneType.Battlefield, "Mountain").isTapped()
+                || cp.getCardsIn(ZoneType.Battlefield).anyMatch(Card::isTapped));
+        Assert.assertEquals(forge.ai.anvil.Obs.stateJson(game), original, "a cast and its payment in the copy");
+
+        Assert.assertTrue(copy.getUndoManager().rollbackTo(copy, mark));
+        Assert.assertTrue(copy.getStack().isEmpty());
+        Assert.assertEquals(forge.ai.anvil.Obs.stateJson(game), original, "the rollback in the copy");
+
+        Assert.assertTrue(cast(named(cp, ZoneType.Hand, "Lightning Bolt"), cp, cOpp));
+        playUntilStackClear(copy);
+        Assert.assertEquals(cOpp.getLife(), opp.getLife() - 3);
+        Assert.assertEquals(forge.ai.anvil.Obs.stateJson(game), original, "the spell resolving in the copy");
+        Assert.assertNotNull(named(p, ZoneType.Hand, "Lightning Bolt"));
+        Assert.assertEquals(p.getManaPool().totalMana(), 1);
+        Assert.assertTrue(game.getStack().isEmpty());
+    }
+
+    private static boolean cast(Card spell, Player caster, Player target) {
+        final forge.game.spellability.SpellAbility sa = spell.getSpellAbilities().get(0);
+        sa.setActivatingPlayer(caster);
+        return forge.ai.ComputerUtil.handlePlayingSpellAbility(caster, sa, chosen -> {
+            chosen.resetTargets();
+            chosen.getTargets().add(target);
+        });
+    }
 }
