@@ -67,7 +67,7 @@ public class McRolloutBridgeIsolationTest extends SimulationTest {
         );
         PlayerControllerAnvil mainCtrl = new PlayerControllerAnvil(
                 game, p0, p0.getLobbyPlayer(), bridge, tags);
-        p0.setFirstController(mainCtrl);
+        p0.dangerouslySetController(mainCtrl);
 
         // Mainline game bridges normally even without Obs logging.
         Assert.assertTrue(mainCtrl.bridgesPriority());
@@ -75,12 +75,13 @@ public class McRolloutBridgeIsolationTest extends SimulationTest {
 
         // Forge-internal simulation copy (no Obs session, no SearchDirective):
         // must detach from the bridge and play pure heuristic.
+        game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN1, p0);
         Game copy = new GameCopier(game).makeCopy();
         Assert.assertTrue(copy.isSimulationCopy());
         Player cp0 = copy.getPlayers().get(0);
         PlayerControllerAnvil copyCtrl = new PlayerControllerAnvil(
                 copy, cp0, cp0.getLobbyPlayer(), bridge, tags);
-        cp0.setFirstController(copyCtrl);
+        cp0.dangerouslySetController(copyCtrl);
 
         Assert.assertFalse(copyCtrl.bridgesPriority());
         Assert.assertNull(copyCtrl.bridgeFor(PlayerControllerAnvil.TAG_SURFACE_ONE));
