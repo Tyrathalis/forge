@@ -1,4 +1,4 @@
-// The hooks that connect the campaign modes to the page. campaign/register.tsx sets them, so a build can leave the campaigns out
+// The hooks that connect the campaign modes to the page. campaign/register.tsx sets them for the modes in campaign/modes.ts, so a build can leave the campaigns out
 
 import type { FunctionComponent, VNode } from 'preact';
 import type { Actions, PageActions } from './actions';
@@ -11,12 +11,15 @@ export interface CampaignEnding {
   /** Identifies the result, so a panel drawn before the result arrived is drawn again. Null until the result arrives. */
   key: string | null;
   line: string | null;
+  /** A second line under that one. */
+  detail: string | null;
   buttons(panel: EndingPanel): void;
 }
 
 /** The bottom of the result panel, where an ending adds its buttons. */
 export interface EndingPanel {
-  add(label: string, primary: boolean, onClick: () => void): void;
+  /** disabled is why the button cannot be pressed. */
+  add(label: string, primary: boolean, onClick: () => void, disabled?: string): void;
   /** A line above the buttons, such as a question they answer. */
   say(text: string): void;
   /** Empties the bottom of the panel so another set of buttons can be added. */

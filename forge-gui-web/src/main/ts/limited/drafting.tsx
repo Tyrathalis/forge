@@ -5,24 +5,28 @@ import { Dial } from './packdial';
 import { nextFrom } from './dial';
 import { imageUrl } from '../images';
 import { cancelFlight, land, lift } from '../flight';
-import { avatarUrl } from '../looks';
+import { avatarUrl } from '../avatarsleeves';
 import { rememberedAvatar } from '../identity';
 import { SymbolText } from '../symbols';
 import { CARD_TYPES, colourHeading, mvGroup } from '../deck/decklist';
 import { changeUi } from '../ui';
 import { HeadControls, PageHeader } from '../header';
-import { hoverCard, inspectCard, isPinned } from '../preview';
-import { t, tNodes, shortDay, type TextKey } from '../text';
+import { hoverCard, inspectCard, isPinned, textData } from '../preview';
+import { t, tCap, tNodes, shortDay, type TextKey } from '../text';
 import type { ComponentChildren } from 'preact';
 import type { Actions } from '../actions';
 import type { Model } from '../model';
 import type { DraftCard, DraftLogLine, DraftSeat, DraftState } from '../protocol';
 import { make, reducedMotion } from '../dom';
 import { isPortrait } from '../form';
+import { setting } from '../settings';
 import { Backdrop, Confirm, Dropdown } from '../dialog';
 import { campaigns } from '../campaigns';
+import { Select } from '../select';
+import { playPackIntro } from './packintro';
 
 type GroupBy = 'colour' | 'type' | 'mv' | 'pick';
+type PackSort = 'rarity' | 'colour' | 'mv' | 'rank';
 type Drag = { from: 'pack' | 'pick'; index: number };
 /** A pick and its index in pick order. The server refers to a pick by this index. */
 type Held = { card: DraftCard; index: number };
@@ -101,6 +105,8 @@ function launch(index: number): void {
 export function Drafting({ model, actions }: { model: Model; actions: Actions }) {
   const state = model.draft;
   const [leaving, setLeaving] = useState(false);
+  // A draft opened from its setup waits for its first pack on the intro's dark screen, so the intro starts from it
+  const fromDark = useRef(!state);
   /** On a phone the picks are a drawer over the pack. Its bar at the bottom of the screen opens it. */
   const [picksOpen, setPicksOpen] = useState(false);
   // An online draft belongs to the table and continues without this browser. So leaving only goes back to the table
@@ -120,11 +126,10 @@ export function Drafting({ model, actions }: { model: Model; actions: Actions })
         </div>
       </PageHeader>
       {model.error && <p class="limited-error">{model.error}</p>}
-      {/* Opening packs can wait on a web site. The leave button stays available while it does */}
-      {!state && <p class="muted drafting-wait">{t('lblWebDraftOpeningPacks')}</p>}
+      {!state && !model.error && <div class="pack-intro pi-wait"><div class="pi-scrim" /></div>}
       {state && (
         <div class="drafting-shell">
-          <Pack state={state} faces={faces} actions={actions} log={online && state.log.length > 0} />
+          <Pack state={state} faces={faces} actions={actions} log={online && state.log.length > 0} fromDark={fromDark.current} />
           <Picks state={state} actions={actions} open={picksOpen} toggle={() => setPicksOpen(o => !o)} />
         </div>
       )}
@@ -192,33 +197,47 @@ function useClock(state: DraftState): number {
   return state.clockSeconds ? Math.max(0, state.clockLeftMillis - (now - stamp.current)) : 0;
 }
 
-function Pack({ state, faces, actions, log }: { state: DraftState; faces: string[]; actions: Actions; log: boolean }) {
+function Pack({ state, faces, actions, log, fromDark }: { state: DraftState; faces: string[]; actions: Actions; log: boolean; fromDark: boolean }) {
   const [selected, setSelected] = useState<number | null>(null);
+  const [sort, setSort] = useState<PackSort>('rarity');
   // A new state clears the selection, because its cards are not the ones that were selected
   useEffect(() => setSelected(null), [state.step]);
+  const ranked = setting('draftRanking') && state.cards.some(c => c.rank !== undefined);
+  const sorts = PACK_SORTS.filter(([id]) => id !== 'rank' || ranked);
+  const by = sort === 'rank' && !ranked ? 'rarity' : sort;
+  // The cards are drawn in this order, but the server still names each card by its place in the pack
+  const order = packOrder(state.cards, by);
   const pick = (index: number) => {
     // The card under the pointer is about to leave with the pack, so its preview is closed now
     hoverCard(null);
-    launch(index);
-    passPack(index, passSide(state.direction));
+    launch(order.indexOf(index));
+    passPack(order.indexOf(index), passSide(state.direction));
     actions.draftPick(state.step, index, false);
   };
   // A new pack slides in from the player it came from. That is the side opposite the one packs pass to
   const grid = useRef<HTMLDivElement>(null);
   const shown = useRef('');
   const cards = state.cards.map(c => c.image).join('|');
+  const endIntro = useRef<() => void>(() => { });
   useLayoutEffect(() => {
     if (cards === shown.current) return;
     shown.current = cards;
-    if (grid.current && state.cards.length) arrive(grid.current, -passSide(state.direction) as -1 | 1);
+    if (!grid.current || !state.cards.length) return;
+    // The draft's first pack is opened on screen. Every later pack slides in from the seat it came from
+    if (state.pack === 1 && state.pick === 1 && !state.picks.length) {
+      endIntro.current = playPackIntro({ title: state.product || t('lblBoosterDraft'), line: [t('lblWebDraftProductSeats', t('lblBoosterDraft'), state.seats.length), t('lblWebSetupNPacks', state.packs)].join(' \u00b7 '),
+        packImage: state.packImage ?? null, packs: state.packs, fromDark }, grid.current, [...grid.current.querySelectorAll<HTMLElement>('.draft-slot .tile')], 0,
+      grid.current.closest('.draft-pack')?.querySelector<HTMLElement>('.pick-title') ?? null);
+    } else arrive(grid.current, -passSide(state.direction) as -1 | 1);
   }, [cards]);
+  useEffect(() => () => endIntro.current(), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && selected !== null && !(e.target instanceof HTMLInputElement)) pick(selected);
+      if (e.key === 'Enter' && selected !== null && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) pick(selected);
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [selected, state.step]);
+  }, [selected, state.step, by]);
   const left = useClock(state);
   const n = state.seats.length;
   const direction = (state.direction < 0 ? -1 : 1) as 1 | -1;
@@ -239,12 +258,13 @@ function Pack({ state, faces, actions, log }: { state: DraftState; faces: string
         {next !== null && <span class="chip more">{tNodes('lblWebDraftNextFrom', seat(next))}</span>}
         {depths[busiest] > 2 && <span class="chip more">{busiest === 0 ? t('lblWebDraftYouHoldingPacks', depths[busiest]) : t('lblWebDraftSeatHoldingPacks', state.seats[busiest].name, depths[busiest])}</span>}
         <span class="head-end">
+          <Select<PackSort> cls="sort-by" label={t('lblSort')} value={by} change={setSort} choices={sorts.map(([id, name]) => ({ value: id, label: t('lblWebSortBy', t(name)) }))} />
           {log && <HeadMenu label={t('lblWebDraftLog')}>{() => <DraftLog lines={state.log} />}</HeadMenu>}
           <TableMenu state={state} faces={faces} />
         </span>
       </div>
       <div class="cat-grid" data-list ref={grid}>
-        {state.cards.map((card, i) => (
+        {order.map(i => { const card = state.cards[i]; return (
           <div key={`${card.image}-${i}`} class={i === selected ? 'slot draft-slot chosen' : 'slot draft-slot'} data-image={card.image} {...textData(card)}
             data-act={t('lblWebDraftPick')} onClick={e => {
               // A card a third of a phone's screen wide is too small to read. So on a phone a tap opens its preview, and the preview's Pick button picks it
@@ -253,31 +273,50 @@ function Pack({ state, faces, actions, log }: { state: DraftState; faces: string
               else if (i === selected) pick(i);
               else setSelected(i);
             }}>
-            <button class="tile" title={card.name} draggable onDragStart={e => startDrag(e, { from: 'pack', index: i })}>
+            <button class="tile" draggable onDragStart={e => startDrag(e, { from: 'pack', index: i })}>
               <span class="tile-name">{card.name}</span>
               <CardFace card={card} />
-              {card.rank !== undefined && <RankShield rank={card.rank} />}
+              {card.rank !== undefined && setting('draftRanking') && <RankShield rank={card.rank} />}
             </button>
             {i === selected && <span class="confirm">{t('lblWebDraftPickConfirm')}</span>}
           </div>
-        ))}
-        {state.cards.length === 0 && !state.done && <p class="muted">{t('lblWebDraftWaitingForPack')}</p>}
+        ); })}
+        {state.cards.length === 0 && !state.done && <p class="muted">{t('lblDraftOverlayWaitingForPack')}</p>}
       </div>
     </section>
   );
 }
 
-/** A card's text on its pack slot or pick. The preview shows this text when the card has no picture. */
-function textData(card: DraftCard) {
-  return { 'data-card': card.name, 'data-cost': card.cost, 'data-type': card.type, 'data-text': card.text, 'data-pt': card.pt ?? '' };
+const PACK_SORTS: [PackSort, TextKey][] = [['rarity', 'lblRarity'], ['colour', 'lblColor'], ['mv', 'lblCMC'],
+  ['rank', 'lblDraftRanking']];
+const RARITY: Record<string, number> = { M: 4, S: 3, R: 3, U: 2, C: 1 };
+
+/** Mono-coloured cards in WUBRG order, then multicoloured, then colourless. */
+function colourRank(colors: string): number {
+  return colors === 'C' ? 6 : colors.length > 1 ? 5 : 'WUBRG'.indexOf(colors);
+}
+
+/** The pack's indexes in the order shown. Rarity is desktop's default: rarest first, then colour, then name. */
+function packOrder(cards: DraftCard[], by: PackSort): number[] {
+  const name = (a: DraftCard, b: DraftCard) => a.name.localeCompare(b.name);
+  const colour = (a: DraftCard, b: DraftCard) => colourRank(a.colors) - colourRank(b.colors);
+  const compare: Record<PackSort, (a: DraftCard, b: DraftCard) => number> = {
+    rarity: (a, b) => (RARITY[b.rarity] ?? 0) - (RARITY[a.rarity] ?? 0) || colour(a, b) || name(a, b),
+    colour: (a, b) => colour(a, b) || a.mv - b.mv || name(a, b),
+    mv: (a, b) => a.mv - b.mv || colour(a, b) || name(a, b),
+    rank: (a, b) => (b.rank ?? 0) - (a.rank ?? 0) || name(a, b),
+  };
+  return cards.map((_, i) => i).sort((a, b) => compare[by](cards[a], cards[b]));
 }
 
 /** A card's picture. If the picture fails to load, it shows the name, cost, type and rules text in the card's shape. */
 function CardFace({ card }: { card: DraftCard }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [card.image]);
+  const src = imageUrl(card.image);
+  // A new address is a new card, or the picture arriving after it was missing
+  useEffect(() => setFailed(false), [src]);
   if (!failed) {
-    return <img loading="lazy" alt="" draggable={false} src={imageUrl(card.image)} onError={() => setFailed(true)} />;
+    return <img loading="lazy" alt="" draggable={false} src={src} onError={() => setFailed(true)} />;
   }
   return (
     <span class="text-face">
@@ -365,7 +404,7 @@ function Picks({ state, actions, open, toggle }: { state: DraftState; actions: A
         </span>
       </div>
       <div class="draft-group-by">
-        <span class="muted">{t('lblWebDraftGroupBy')}</span>
+        <span class="muted">{tCap('lblGroupby')}</span>
         <span class="seg" role="group" aria-label={t('lblWebDraftGroupPicksBy')}>
           {(['type', 'colour', 'mv', 'pick'] as GroupBy[]).map(g => (
             <button key={g} aria-pressed={by === g} onClick={() => setBy(g)}>{t(GROUP_NAMES[g])}</button>
@@ -413,7 +452,7 @@ function PickSection({ title, held, by, cards, onDrop, move }: {
             <h4>{heading}<span>{group.length}</span></h4>
             {cards
               ? <div class="pick-stack">{group.map(h => (
-                  <img key={h.index} alt={h.card.name} title={t('ttWebDraftDoubleClickToMoveCard', h.card.name)} src={imageUrl(h.card.image)}
+                  <img key={h.index} alt={h.card.name} title={t('ttWebDraftDoubleClickToMove')} src={imageUrl(h.card.image)}
                     data-image={h.card.image} {...pickData(h)} data-pick={h.index} draggable onDragStart={e => startDrag(e, { from: 'pick', index: h.index })}
                     onClick={tap(h)} onDblClick={() => move(h)} />
                 ))}</div>

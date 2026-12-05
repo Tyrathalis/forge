@@ -5,6 +5,7 @@ import forge.deck.CardPool;
 import forge.deck.CommanderOptions;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
+import forge.deck.FormatChoices;
 import forge.game.GameFormat;
 import forge.game.GameType;
 import forge.gamemodes.match.GameLobby;
@@ -19,13 +20,13 @@ import forge.model.FModel;
 import forge.util.ImageUtil;
 import forge.util.Localizer;
 import forge.util.MyRandom;
-import forge.util.NameGenerator;
 import forge.web.WebGuiBase;
 import forge.web.deck.DeckCatalog;
+import forge.web.deck.DeckFacts;
 import forge.web.deck.ExtraSections;
 import forge.web.deck.ExtraSections.Extra;
 import forge.web.images.SkinSprites;
-import forge.web.match.LocalGame;
+import forge.web.match.NetplaySeat;
 import forge.web.protocol.BrowserChannel;
 import forge.web.protocol.FromBrowser.*;
 import forge.web.protocol.ToBrowser;
@@ -45,26 +46,24 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
-/** Match setup, read from the engine's lobby. A browser changes its own seat as a client, and the host sets up the rest of the table. */
+/**
+ * Match setup, read from the engine's lobby. A browser changes its own seat as a client, and the host sets up the rest of the table.
+ * This class builds the deck lists a seat may choose from and sends each seat's chosen deck to the table. It sets the format, card
+ * pool, variants and teams, adds and changes seats, and keeps a hosted table's seats so that the next table starts the same way.
+ */
 public final class Lobby {
     private static final int MOST_TEAMS = 4;
-    static final int MAX_SEATS = 8;
-    static final int MAX_POD = 8;
+    private static final int GIANT_SEATS = 4;
     private final DeckCatalog catalog = new DeckCatalog();
-    /** Each seat's planar deck, scheme deck and avatar, for the seats whose decks this browser sends. */
-    private final Map<Integer, Map<DeckSection, Extra>> extras = new ConcurrentHashMap<>();
-    /** The deck last sent for each of those seats, with main deck and extras together. This is the deck that counts. */
-    private final Map<Integer, Deck> composed = new ConcurrentHashMap<>();
-    /** The commanders that a seat's player chose to lead its deck, by name. They are kept until another deck is chosen. */
-    private final Map<Integer, List<String>> commanderPicks = new ConcurrentHashMap<>();
-    private final LocalGame local;
-    private final LobbyEvents events;
-    /** Which deck each seat was given, by catalogue key. The lobby slot holds the deck itself, and this map holds the choice. */
-    private final Map<Integer, String> deckKeys = new ConcurrentHashMap<>();
+    /** This browser's choices for each seat whose deck it sends, by seat. Only the host UI thread and settle() change them. */
+    private final Map<Integer, SeatChoice> choices = new ConcurrentHashMap<>();
+    private final NetplaySeat local;
+    private final LimitedEvents events;
     /** True once the game was opened for others to join. Only then is a link worth showing. */
     private volatile boolean shareable;
-    /** Whether this browser is a guest's. A guest's own decks are the ones its browser stores. */
+    /** Whether this browser belongs to a guest. A guest's own decks are the ones its browser stores. */
     private final BooleanSupplier guest;
     /** The UI whose thread is the only one that changes the table. */
     private final WebGuiBase ui;
@@ -85,10 +84,10 @@ public final class Lobby {
     /** Whether another player had a seat when the deck list was last built, so their arrival is noticed only once. */
     private volatile boolean othersSeated;
 
-    public Lobby(final LocalGame local, final BooleanSupplier guest, final Map<String, DeckCatalog.OnDevice> device, final WebGuiBase ui) {
+    public Lobby(final NetplaySeat local, final BooleanSupplier guest, final Map<String, DeckCatalog.OnDevice> device, final WebGuiBase ui) {
         this.local = local;
         this.ui = ui;
-        this.events = new LobbyEvents(this, local);
+        this.events = new LimitedEvents(this, local);
         this.guest = guest;
         this.device = device;
     }
@@ -117,12 +116,7 @@ public final class Lobby {
         if (limited(lobby)) {
             return GameType.Draft;
         }
-        for (final GameType variant : LobbyFormats.FORMATS) {
-            if (variant != GameType.Constructed && lobby.hasVariant(variant)) {
-                return variant;
-            }
-        }
-        return GameType.Constructed;
+        return lobby.getFormatChoice() instanceof GameType type ? type : GameType.Constructed;
     }
 
     public void setBrowseFormat(final GameType format) {
@@ -142,15 +136,14 @@ public final class Lobby {
         return catalog;
     }
 
-    public LobbyEvents events() {
+    public LimitedEvents events() {
         return events;
     }
 
     /** The card pool every deck must come from, or null. Only Constructed has one. */
     public GameFormat cardPool() {
         final GameLobby lobby = view();
-        final String name = lobby == null ? null : lobby.getData().getCardPool();
-        return name == null ? null : FModel.getFormats().getFormat(name);
+        return lobby == null ? null : lobby.getFormat();
     }
 
     /** The card pool belongs to the game, so only the host sets it, and only for Constructed. */
@@ -159,27 +152,20 @@ public final class Lobby {
         if (lobby == null || format() != GameType.Constructed) {
             return;
         }
-        final boolean known = name != null && FModel.getFormats().getFormat(name) != null;
-        lobby.setCardPool(known ? name : null);
+        final GameFormat pool = name == null ? null : FModel.getFormats().getFormat(name);
+        lobby.setFormatChoice(pool == null ? GameType.Constructed : pool);
+        lobby.saveSetup();
     }
 
-    private static List<String> names(final Iterable<GameFormat> formats) {
-        final List<String> out = new ArrayList<>();
-        for (final GameFormat f : formats) {
-            out.add(f.getName());
-        }
-        return out;
-    }
-
-    /** Skips the send when this browser already has this exact list. The list is always rebuilt, because building it records what the lobby shows. */
+    /** Skips the send when this browser already has this exact list. The list is always rebuilt, because refresh also rebuilds the keys that deck lookups read. */
     public void sendDecks(final BrowserChannel to) {
         settle();
         sendBuilt(to);
     }
 
     /**
-     * Like sendDecks, but the list is built and sent through build, where it may wait in a queue. The table changes the list implies
-     * are made now, in order with the browser's other commands. A Ready pressed after the request is then not undone by a later list.
+     * Like sendDecks, but the list is built and sent through build, where it may wait in a queue. Any table changes that the new list
+     * needs are made now, in order with the browser's other commands, so a Ready pressed after the request is not undone by a later list.
      */
     public void queueDecks(final BrowserChannel to, final Executor build) {
         settle();
@@ -202,29 +188,27 @@ public final class Lobby {
     private Decks decks() {
         synchronized (DeckCatalog.DECKS) {
             final GameFormat cardPool = cardPool();
-            return new Decks(catalog.refresh(format(), cardPool, guest.getAsBoolean(), device, eventFilter()), names(FModel.getFormats().getSanctionedList()),
+            return new Decks(catalog.refresh(format(), cardPool, guest.getAsBoolean(), device, eventFilter()),
                     cardPool == null ? null : cardPool.getName(), guest.getAsBoolean() ? null
                             : new ToBrowser.DeckGenOptions(FModel.getPreferences().getPrefBoolean(FPref.DECKGEN_SINGLETONS),
                                     FModel.getPreferences().getPrefBoolean(FPref.DECKGEN_ARTIFACTS)));
         }
     }
 
-    /** Updates the table to the format, card pool and rules that a list is about to be built for. This is quick. */
+    /** Updates the table to the format, card pool and rules that a list is about to be built for. */
     private void settle() {
         final boolean newPool;
         final boolean newRules;
         synchronized (DeckCatalog.DECKS) {
             final GameType format = format();
-            final GameFormat cardPool = cardPool();
-            final String poolName = cardPool == null ? null : cardPool.getName();
             // A deck key names a deck in one format's lists, so it means nothing in another format
             if (seenFormat != null && format != seenFormat) {
-                deckKeys.clear();
+                choices.replaceAll((i, c) -> c.withDeckKey(null));
             }
-            newPool = format == seenFormat && !Objects.equals(poolName, seenCardPool);
-            newRules = format != seenFormat || !rules().equals(seenRules);
+            newPool = format == seenFormat && newCardPool();
+            newRules = format != seenFormat || newRules();
             seenFormat = format;
-            seenCardPool = poolName;
+            seenCardPool = cardPoolName();
             seenRules = rules();
         }
         // Any thread may ask for the list, but the table changes it implies are made only on the host UI thread
@@ -277,16 +261,17 @@ public final class Lobby {
         return false;
     }
 
-    /** A slot keeps the generated deck that was built from the old card pool. So a new pool deals this browser's seats the same generator again. */
+    /** A slot keeps the generated deck that was built from the old card pool, so a new pool deals this browser's seats the same generator again. */
     private void dealGeneratorsAgain() {
         final GameLobby lobby = view();
         if (lobby == null) {
             return;
         }
-        for (final Map.Entry<Integer, String> e : Map.copyOf(deckKeys).entrySet()) {
+        for (final Map.Entry<Integer, SeatChoice> e : Map.copyOf(choices).entrySet()) {
             final int i = e.getKey();
-            if (i < lobby.getNumberOfSlots() && e.getValue().startsWith("gen:") && dealsFor(lobby, i)) {
-                setDeck(i, e.getValue());
+            final String key = e.getValue().deckKey();
+            if (i < lobby.getNumberOfSlots() && key != null && key.startsWith("gen:") && dealsFor(lobby, i)) {
+                setDeck(i, key);
             }
         }
     }
@@ -313,7 +298,7 @@ public final class Lobby {
 
     private static List<String> variantsOn(final GameLobby lobby) {
         final List<String> out = new ArrayList<>();
-        for (final GameType v : LobbyFormats.VARIANTS) {
+        for (final GameType v : FormatChoices.VARIANTS) {
             if (lobby.hasVariant(v)) {
                 out.add(v.name());
             }
@@ -346,8 +331,12 @@ public final class Lobby {
         return out;
     }
 
-    private Map<DeckSection, Extra> extrasAt(final int index) {
-        return extras.computeIfAbsent(index, i -> Collections.synchronizedMap(new EnumMap<>(DeckSection.class)));
+    private SeatChoice choice(final int index) {
+        return choices.getOrDefault(index, SeatChoice.NONE);
+    }
+
+    private void change(final int index, final UnaryOperator<SeatChoice> how) {
+        choices.compute(index, (i, c) -> how.apply(c == null ? SeatChoice.NONE : c));
     }
 
     private void composeMine() {
@@ -362,11 +351,11 @@ public final class Lobby {
     /** A seat that lacks a section its variants need gets generated planes or schemes, or a random avatar. */
     private void fillDefaults(final GameLobby lobby, final int index) {
         for (final DeckSection section : sectionsFor(lobby, index)) {
-            if (!extrasAt(index).containsKey(section)) {
+            if (!choice(index).extras().containsKey(section)) {
                 final Extra fallback = ExtraSections.resolveExtra(section,
-                        section == DeckSection.Avatar ? ExtraSections.RANDOM : ExtraSections.GENERATE, forComputer(lobby, index));
+                        section == DeckSection.Avatar ? ExtraSections.RANDOM : ExtraSections.GENERATE, forComputer(lobby, index), device);
                 if (fallback != null) {
-                    extrasAt(index).put(section, fallback);
+                    change(index, c -> c.withExtra(section, fallback));
                 }
             }
         }
@@ -387,7 +376,7 @@ public final class Lobby {
             deck = main == null ? new Deck(Localizer.getInstance().getMessage("lblWebLobbyDealtDeck"))
                     : leaders == null ? new Deck(main) : CommanderOptions.withCommanders(main, leaders);
             for (final DeckSection section : sectionsFor(lobby, index)) {
-                final Extra extra = extrasAt(index).get(section);
+                final Extra extra = choice(index).extras().get(section);
                 final CardPool cards = extra == null ? null : extra.cards() != null ? extra.cards()
                         : main == null ? null : main.get(section);
                 if (cards != null) {
@@ -395,17 +384,14 @@ public final class Lobby {
                 }
             }
         }
-        if (deck == null) {
-            composed.remove(index);
-        } else {
-            composed.put(index, deck);
-        }
+        final Deck sent = deck;
+        change(index, c -> c.withComposed(sent));
         final String planes = labelOf(index, DeckSection.Planes);
         final String schemes = labelOf(index, DeckSection.Schemes);
         final String avatar = labelOf(index, DeckSection.Avatar);
         if (index == local.webSeat()) {
             local.updateOwnSeat(UpdateLobbyPlayerEvent.deckUpdate(deck));
-            // A deck readies a seat that is alone. With others seated, the seat waits for Ready. Sent only on a change, because the chat reports each one
+            // Sent only on a change, because the chat reports each one
             final boolean ready = deck != null && !withOthers(lobby);
             if (lobby.getSlot(index).isReady() != ready) {
                 local.updateOwnSeat(UpdateLobbyPlayerEvent.isReadyUpdate(ready));
@@ -423,8 +409,7 @@ public final class Lobby {
     }
 
     private String labelOf(final int index, final DeckSection section) {
-        // Read without creating an entry, because this runs while the table is drawn, on whichever thread draws it
-        final Extra extra = extras.getOrDefault(index, Map.of()).get(section);
+        final Extra extra = choice(index).extras().get(section);
         return extra == null ? null : extra.label();
     }
 
@@ -435,9 +420,9 @@ public final class Lobby {
         if (lobby == null || section == null || !dealsFor(lobby, index)) {
             return;
         }
-        final Extra extra = ExtraSections.resolveExtra(section, choice, forComputer(lobby, index));
+        final Extra extra = ExtraSections.resolveExtra(section, choice, forComputer(lobby, index), device);
         if (extra != null) {
-            extrasAt(index).put(section, extra);
+            change(index, c -> c.withExtra(section, extra));
             compose(index);
         }
     }
@@ -448,8 +433,10 @@ public final class Lobby {
         if (lobby == null || section == null || index < 0 || index >= lobby.getNumberOfSlots()) {
             return null;
         }
+        final Extra extra = choice(index).extras().get(section);
         return new ToBrowser.ExtraChoices(section.name(), index,
-                ExtraSections.extraChoices(section, forComputer(lobby, index), catalog.deck(key(index))));
+                ExtraSections.extraChoices(section, forComputer(lobby, index), catalog.deck(key(index)), guest.getAsBoolean(), device),
+                extra == null ? null : extra.key());
     }
 
     private static DeckSection extraSection(final String name) {
@@ -462,33 +449,55 @@ public final class Lobby {
     }
 
     /** A casual variant belongs to the game, so only the host turns one on or off. The engine removes any variants that it excludes. */
-    public void setVariant(final String id, final boolean on) {
+    public void setVariant(final String id, final boolean on, final boolean open) {
         final ServerGameLobby lobby = host();
         if (lobby == null) {
             return;
         }
-        for (final GameType v : LobbyFormats.VARIANTS) {
+        for (final GameType v : FormatChoices.VARIANTS) {
             if (v.name().equals(id)) {
                 if (on) {
                     lobby.applyVariant(v);
                 } else {
                     lobby.removeVariant(v);
                 }
-                // The archenemy's role set the teams. Without it, every seat goes back to a team of its own
-                if (v == GameType.Archenemy && !on) {
+                // The archenemy's role or the giant's pairs set the teams. Without them, every seat goes back to a team of its own
+                if ((v == GameType.Archenemy || v == GameType.TwoHeadedGiant) && !on) {
                     for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
                         lobby.getSlot(i).setTeam(i);
                     }
                 }
+                if (fixedPairs(lobby)) {
+                    setPlayerCount(GIANT_SEATS, open);
+                }
+                lobby.saveSetup();
                 local.pushLobby();
                 return;
             }
         }
     }
 
+    /** Opens a new table with the format, card pool and variants that the host last chose, here or in desktop Forge. */
+    public void restoreSetup(final boolean open) {
+        final ServerGameLobby lobby = host();
+        if (lobby == null) {
+            return;
+        }
+        lobby.restoreSetup();
+        if (fixedPairs(lobby)) {
+            setPlayerCount(GIANT_SEATS, open);
+        }
+        local.pushLobby();
+    }
+
     /** Whether seats can be put on teams. They cannot when a draft's pairings or the archenemy's role already decide the sides. */
     private static boolean teamsAllowed(final GameLobby lobby) {
         return !limited(lobby) && !lobby.hasVariant(GameType.Archenemy) && !lobby.hasVariant(GameType.ArchenemyRumble);
+    }
+
+    /** Two-Headed Giant is four seats paired in order, so the seat count and the teams are shown but cannot be changed. */
+    private static boolean fixedPairs(final GameLobby lobby) {
+        return lobby.hasVariant(GameType.TwoHeadedGiant);
     }
 
     /** How many teams the table is split into, or 0 for a free-for-all, where every seat is a team of its own. */
@@ -510,7 +519,7 @@ public final class Lobby {
     /** The team counts the host may split the seats into. There are fewer teams than seats, because one team per seat is a free-for-all. */
     private static List<Integer> teamChoices(final GameLobby lobby) {
         final List<Integer> out = new ArrayList<>();
-        for (int n = 2; teamsAllowed(lobby) && n < lobby.getNumberOfSlots() && n <= MOST_TEAMS; n++) {
+        for (int n = 2; teamsAllowed(lobby) && !fixedPairs(lobby) && n < lobby.getNumberOfSlots() && n <= MOST_TEAMS; n++) {
             out.add(n);
         }
         return out;
@@ -519,7 +528,7 @@ public final class Lobby {
     /** Deals the seats into that many teams in turn. With 0, every seat goes back to a team of its own. */
     public void setTeams(final int count) {
         final ServerGameLobby lobby = host();
-        if (lobby == null || (count != 0 && !teamChoices(lobby).contains(count))) {
+        if (lobby == null || fixedPairs(lobby) || (count != 0 && !teamChoices(lobby).contains(count))) {
             return;
         }
         for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
@@ -531,7 +540,7 @@ public final class Lobby {
     /** Moves a seat to another of the table's teams. A player may move their own seat, and the host may move any seat. */
     public void setTeam(final int index, final int team) {
         final GameLobby table = view();
-        if (table == null || index < 0 || index >= table.getNumberOfSlots() || team < 0 || team >= teams(table)) {
+        if (table == null || fixedPairs(table) || index < 0 || index >= table.getNumberOfSlots() || team < 0 || team >= teams(table)) {
             return;
         }
         if (index == local.webSeat()) {
@@ -571,7 +580,7 @@ public final class Lobby {
         local.pushLobby();
     }
 
-    /** Downloads a net deck category and adds it to the catalogue. Core asks the browser which category to load. */
+    /** Downloads a net deck category and adds it to the catalogue. NetDeckCategory asks the host's browser which category to load. */
     public void loadNetDecks(final BrowserChannel to) {
         catalog.loadNetDecks(format());
         sendDecks(to);
@@ -598,7 +607,6 @@ public final class Lobby {
             if (lobby == null) {
                 return new LobbyMessage(null);
             }
-            final List<Format> formats = LobbyFormats.FORMATS.stream().map(LobbyFormats::explained).toList();
             final List<Seat> seats = new ArrayList<>();
             for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
                 seats.add(seat(lobby, i));
@@ -607,12 +615,12 @@ public final class Lobby {
             final List<String> problems = problems(illegal);
             final GameFormat cardPool = cardPool();
             // Only the machine running the game can start it. Everyone else waits for the host
-            return new LobbyMessage(new LobbyTable(local.isHost(), local.webSeat(), shareable, format().name(), formats,
+            return new LobbyMessage(new LobbyTable(local.isHost(), local.webSeat(), shareable, format().name(),
                     cardPool == null ? null : cardPool.getName(),
-                    LobbyFormats.VARIANTS.stream().map(LobbyFormats::explainedVariant).toList(), variantsOn(lobby),
-                    maxSeats(), FModel.getPreferences().getPrefInt(FPref.UI_MATCHES_PER_GAME), seats, problems,
+                    FormatChoices.VARIANTS.stream().map(LobbyFormats::explainedVariant).toList(), variantsOn(lobby),
+                    lobby.getSlotLimit(), FModel.getPreferences().getPrefInt(FPref.UI_MATCHES_PER_GAME), seats, problems,
                     local.isHost() && problems.isEmpty(), illegal, FModel.getPreferences().getPrefBoolean(FPref.ENFORCE_DECK_LEGALITY),
-                    events.limitedTable(lobby), maxBracket(), overBracket(lobby), teams(lobby),
+                    events.limitedTable(lobby), maxBracket(), overBracket(lobby), teams(lobby), fixedPairs(lobby),
                     local.isHost() ? teamChoices(lobby) : List.of(),
                     local.isHost() ? AiProfileUtil.getAvailableProfiles() : List.of()));
         }
@@ -623,24 +631,25 @@ public final class Lobby {
         final Deck deck = deckAt(index);
         // A player may edit their own seat, and the host may also edit the computer's seats. Another player's seat belongs to that player
         final boolean mayEdit = index == local.webSeat() || (local.isHost() && slot.getType() == LobbySlotType.AI);
+        final List<DeckSection> extras = sectionsFor(lobby, index);
         return new Seat(slot.getName(), slot.getType(), index == local.webSeat(), mayEdit,
                 slot.isReady(), slot.getAvatarIndex(), slot.getSleeveIndex(), key(index),
                 deck == null ? null : deck.getName(),
-                deck == null ? 0 : DeckCatalog.played(deck),
-                deck == null ? "" : DeckCatalog.colors(deck),
-                deck == null || format().isAutoGenerated() ? null : DeckCatalog.problemAt(deck, format(), cardPool()),
+                deck == null ? 0 : DeckFacts.played(deck),
+                deck == null ? "" : DeckFacts.colors(deck),
+                deck == null || format().isAutoGenerated() ? null : DeckFacts.problemAt(deck, format(), cardPool()),
                 // A deck with a card-art sleeve overrides the numbered sleeve, as in every other client
                 deck == null ? "" : deck.getSleeveArtKey(),
                 deck == null ? 0 : deck.getSleeveArtOffset(),
                 lobby.hasVariant(GameType.ArchenemyRumble) ? "archenemy"
                         : lobby.hasVariant(GameType.Archenemy) ? (slot.isArchenemy() ? "archenemy" : "hero") : null,
-                sectionsFor(lobby, index).contains(DeckSection.Planes) ? seatExtra(lobby, index, deck, DeckSection.Planes) : null,
-                sectionsFor(lobby, index).contains(DeckSection.Schemes) ? seatExtra(lobby, index, deck, DeckSection.Schemes) : null,
-                sectionsFor(lobby, index).contains(DeckSection.Avatar) ? seatExtra(lobby, index, deck, DeckSection.Avatar) : null,
+                extras.contains(DeckSection.Planes) ? seatExtra(lobby, index, deck, DeckSection.Planes) : null,
+                extras.contains(DeckSection.Schemes) ? seatExtra(lobby, index, deck, DeckSection.Schemes) : null,
+                extras.contains(DeckSection.Avatar) ? seatExtra(lobby, index, deck, DeckSection.Avatar) : null,
                 slot.isSittingOut(),
                 deck == null || !format().getDeckFormat().hasCommander() || deck.getCommanders().isEmpty() ? null
                         : deck.getCommanders().get(0).getImageKey(false),
-                deck == null || format() != GameType.Commander ? null : DeckCatalog.bracketOf(deck),
+                deck == null || format() != GameType.Commander ? null : DeckFacts.bracketOf(deck),
                 teams(lobby) > 0 ? slot.getTeam() : null, commanderChoices(index, mayEdit, deck),
                 slot.getType() == LobbySlotType.AI ? aiProfile(slot) : null);
     }
@@ -664,10 +673,10 @@ public final class Lobby {
         }
         for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
             final Deck deck = deckAt(i);
-            if (lobby.getSlot(i).isSittingOut() || deck == null || DeckCatalog.bracketOf(deck) <= most) {
+            if (lobby.getSlot(i).isSittingOut() || deck == null || DeckFacts.bracketOf(deck) <= most) {
                 continue;
             }
-            final String why = String.join(", ", DeckCatalog.bracket(deck).reasons().stream()
+            final String why = String.join(", ", DeckFacts.bracket(deck).reasons().stream()
                     .filter(r -> r.raises() > most).map(ToBrowser.BracketReason::brief).toList());
             out.add(Localizer.getInstance().getMessage("lblWebLobbyAboveBracket", String.valueOf(lobby.getSlot(i).getName()), most, why));
         }
@@ -694,11 +703,13 @@ public final class Lobby {
             case Schemes -> slot.getSchemeDeckName();
             default -> slot.getAvatarVanguard();
         };
-        final String label = dealsFor(lobby, index) && labelOf(index, section) != null ? labelOf(index, section) : published;
+        final Extra mine = dealsFor(lobby, index) ? choice(index).extras().get(section) : null;
+        final String label = mine != null ? mine.label() : published;
+        final boolean hidden = mine != null ? mine.hidden() : ExtraSections.randomLabel().equals(published);
         final CardPool cards = deck == null ? null : deck.get(section);
         final int count = cards == null ? 0 : cards.countAll();
         String detail = null;
-        if (section == DeckSection.Avatar && count > 0 && !ExtraSections.randomLabel().equals(label)) {
+        if (section == DeckSection.Avatar && count > 0 && !hidden) {
             final var rules = cards.iterator().next().getKey().getRules();
             detail = Localizer.getInstance().getMessage("lblWebLobbyAvatarMods", signed(rules.getHand()), signed(rules.getLife()));
         }
@@ -713,12 +724,12 @@ public final class Lobby {
     }
 
     private String key(final int index) {
-        return deckKeys.get(index);
+        return choice(index).deckKey();
     }
 
     /** A deck that this browser chose for a seat is found by its key. Another player's deck arrives with their seat. */
     private Deck deckAt(final int index) {
-        final Deck made = composed.get(index);
+        final Deck made = choice(index).composed();
         if (made != null) {
             return made;
         }
@@ -727,18 +738,15 @@ public final class Lobby {
             return chosen;
         }
         final GameLobby lobby = view();
-        return lobby != null && index < lobby.getNumberOfSlots() ? lobby.getSlot(index).getDeck() : null;
+        return lobby != null && index >= 0 && index < lobby.getNumberOfSlots() ? lobby.getSlot(index).getDeck() : null;
     }
 
-    /**
-     * What stops the match from starting: all of startGame's own refusals, then the checks only the page makes, such as an open seat or a
-     * deck outside the card pool. startGame still runs as the final check.
-     */
+    /** What stops the match from starting: all of startGame's own refusals, then an open seat or a planar deck with no planes, which only the page refuses. startGame still runs as the final check. */
     public List<String> problems() {
         return problems(new ArrayList<>());
     }
 
-    /** Adds to illegal the decks that break their format's rules. These do not stop the match, but the host is asked whether to play anyway. */
+    /** Adds to illegal the decks that break their format's rules. When deck legality is enforced, startGame asks the host whether to play them anyway. */
     private List<String> problems(final List<String> illegal) {
         synchronized (DeckCatalog.DECKS) {
             final GameLobby lobby = view();
@@ -746,7 +754,7 @@ public final class Lobby {
                 return new ArrayList<>();
             }
             final List<String> out = new ArrayList<>(lobby.startProblems(this::deckAt));
-            int playing = 0;
+            illegal.addAll(lobby.legalityProblems(this::deckAt));
             for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
                 final LobbySlot slot = lobby.getSlot(i);
                 // A seat that sits out is not in the match, so nothing about it stops the match
@@ -757,32 +765,10 @@ public final class Lobby {
                     out.add(Localizer.getInstance().getMessage("lblWebLobbySeatOpen"));
                     continue;
                 }
-                playing++;
                 final Deck deck = deckAt(i);
-                // Momir Basic and MoJhoSto deal every seat its deck at the start, as startGame does
-                if (!format().isAutoGenerated() && deck != null) {
-                    final String problem = DeckCatalog.problemAt(deck, format(), cardPool());
-                    if (problem != null) {
-                        illegal.add(deck.getName() + ": " + problem);
-                    }
+                if (deck != null && sectionsFor(lobby, i).contains(DeckSection.Planes) && ExtraSections.noPlanes(deck.get(DeckSection.Planes))) {
+                    out.add(Localizer.getInstance().getMessage("lblWebLobbyNoPlanes", slot.getName()));
                 }
-                // A missing avatar always stops the match, as in startGame. With legality checks on, a planar or scheme deck fault is listed as illegal
-                if (lobby.hasVariant(GameType.Vanguard)
-                        && (deck == null || deck.get(DeckSection.Avatar) == null || deck.get(DeckSection.Avatar).isEmpty())) {
-                    out.add(Localizer.getInstance().getMessage("lblNoSelectedVanguardAvatarForPlayer", String.valueOf(slot.getName())));
-                }
-                if (FModel.getPreferences().getPrefBoolean(FPref.ENFORCE_DECK_LEGALITY)) {
-                    for (final DeckSection section : sectionsFor(lobby, i)) {
-                        final String fault = section == DeckSection.Avatar ? null
-                                : ExtraSections.sectionProblem(section, deck == null ? null : deck.get(section));
-                        if (fault != null) {
-                            illegal.add(Localizer.getInstance().getMessage(section == DeckSection.Planes ? "lblWebLobbyPlanarDeckFault" : "lblWebLobbySchemeDeckFault", String.valueOf(slot.getName()), fault));
-                        }
-                    }
-                }
-            }
-            if (playing > MAX_SEATS) {
-                out.add(0, Localizer.getInstance().getMessage("lblWebLobbyTooManyPlayers", MAX_SEATS, playing - MAX_SEATS));
             }
             return out;
         }
@@ -791,10 +777,7 @@ public final class Lobby {
     /** Drops the deck choices, because a new lobby's slots hold no decks and the two must agree. */
     public void forget() {
         table++;
-        deckKeys.clear();
-        extras.clear();
-        composed.clear();
-        commanderPicks.clear();
+        choices.clear();
         // settle() reads the seen values under the same lock, from whichever thread asked for the list
         synchronized (DeckCatalog.DECKS) {
             seenFormat = null;
@@ -815,20 +798,18 @@ public final class Lobby {
             final LobbySlot slot = lobby.getSlot(i);
             seats.add(new KeptSeat(slot.getType(), slot.getName(), slot.getAvatarIndex(), slot.getSleeveIndex(), slot.getTeam(), slot.getAiProfile()));
         }
-        final GameFormat pool = cardPool();
-        return new Kept(format(), pool == null ? null : pool.getName(), variantsOn(lobby), teams(lobby), seats,
-                Map.copyOf(deckKeys), Map.copyOf(extras), Map.copyOf(commanderPicks));
+        return new Kept(teams(lobby), seats, Map.copyOf(choices));
     }
 
-    /** Sets up a new table the same way as a kept one. A seat that a person held is left open for them to take again, with whatever deck they bring. */
+    /**
+     * Sets up a new table's seats the same way as a kept one. Its format and variants come from {@link #restoreSetup}. A seat that a person
+     * held is left open for them to take again, with whatever deck they bring.
+     */
     public void restore(final Kept kept) {
         final ServerGameLobby lobby = host();
         if (lobby == null) {
             return;
         }
-        setFormat(kept.format().name());
-        setCardPool(kept.cardPool());
-        kept.variants().forEach(v -> setVariant(v, true));
         setPlayerCount(kept.seats().size(), false);
         // The archenemy's role sets the teams by itself
         final boolean teamed = kept.teams() > 0 && !lobby.hasVariant(GameType.Archenemy);
@@ -856,67 +837,65 @@ public final class Lobby {
             }
         }
         for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
-            if (dealsFor(lobby, i) && (kept.deckKeys().containsKey(i) || kept.extras().containsKey(i))) {
-                deckKeys.compute(i, (k, v) -> kept.deckKeys().get(k));
-                extras.compute(i, (k, v) -> kept.extras().get(k));
-                commanderPicks.compute(i, (k, v) -> kept.commanderPicks().get(k));
+            if (dealsFor(lobby, i) && kept.choices().containsKey(i)) {
+                choices.put(i, kept.choices().get(i));
                 compose(i);
             }
         }
         local.pushLobby();
     }
 
-    /** True when the format, card pool or rules differ from those the last deck list was built for. */
-    public boolean restrictionsChanged() {
-        synchronized (DeckCatalog.DECKS) {
-            final GameFormat cardPool = cardPool();
-            return format() != seenFormat || !Objects.equals(cardPool == null ? null : cardPool.getName(), seenCardPool)
-                    || !rules().equals(seenRules);
+    /** A new format, card pool or variant can change which decks a seat may use, so the list is sent again, through build as for queueDecks. */
+    public void relistDecks(final BrowserChannel to, final Executor build) {
+        if (restrictionsChanged()) {
+            queueDecks(to, build);
         }
     }
 
-    /** The format belongs to the game, so only the host sets it. */
+    /** True when the format, card pool or rules differ from those the last deck list was built for. */
+    private boolean restrictionsChanged() {
+        synchronized (DeckCatalog.DECKS) {
+            return format() != seenFormat || newCardPool() || newRules();
+        }
+    }
+
+    private boolean newCardPool() {
+        return !Objects.equals(cardPoolName(), seenCardPool);
+    }
+
+    private boolean newRules() {
+        return !rules().equals(seenRules);
+    }
+
+    private String cardPoolName() {
+        final GameFormat pool = cardPool();
+        return pool == null ? null : pool.getName();
+    }
+
+    /** The format belongs to the game, so only the host sets it. The choice is saved for the next table, as desktop saves it. */
     public void setFormat(final String id) {
         final ServerGameLobby lobby = host();
-        if (lobby == null) {
-            return;
-        }
         for (final GameType wanted : LobbyFormats.FORMATS) {
-            if (!wanted.name().equals(id) || wanted == format()) {
-                continue;
+            if (lobby != null && wanted.name().equals(id)) {
+                applyFormat(wanted);
+                lobby.saveSetup();
+                return;
             }
-            // Clear it first, so that no update ever announces another format that still has a Constructed card pool
-            if (wanted != GameType.Constructed) {
-                lobby.setCardPool(null);
-            }
-            // Decks are cleared before the variants change. That change is announced at once, and the seats are then dealt their new decks
-            deckKeys.clear();
-            composed.clear();
-            commanderPicks.clear();
-            for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
-                lobby.getSlot(i).setDeck(null);
-            }
-            // Constructed means no format variant. It is not a variant of its own
-            for (final GameType other : LobbyFormats.FORMATS) {
-                if (other != GameType.Constructed) {
-                    lobby.removeVariant(other);
-                }
-            }
-            if (wanted != GameType.Constructed) {
-                lobby.applyVariant(wanted);
-            }
-            local.pushLobby();
-            return;
         }
     }
 
-    /** The most seats the table takes: a full pod at a Limited table, or fewer once a configured draft limits its pod size. */
-    int maxSeats() {
-        final GameLobby lobby = view();
-        if (lobby == null) {
-            return MAX_SEATS;
+    void applyFormat(final GameType wanted) {
+        final ServerGameLobby lobby = host();
+        if (lobby == null || wanted == format()) {
+            return;
         }
-        return limited(lobby) ? Math.min(MAX_POD, lobby.getSlotLimit()) : MAX_SEATS;
+        // Decks are cleared before the variants change. That change is announced at once, and the seats are then dealt their new decks
+        choices.replaceAll((i, c) -> c.withDeckKey(null).withComposed(null));
+        for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
+            lobby.getSlot(i).setDeck(null);
+        }
+        lobby.setFormatChoice(wanted);
+        local.pushLobby();
     }
 
     static boolean limited(final GameLobby lobby) {
@@ -943,10 +922,10 @@ public final class Lobby {
     /** New seats are added at the end, open when others can join and AI otherwise. Removal takes open seats first, then AI seats, from the end, and never a person's seat. */
     public void setPlayerCount(final int count, final boolean open) {
         final ServerGameLobby lobby = host();
-        if (lobby == null || drafting(lobby)) {
+        if (lobby == null || drafting(lobby) || (fixedPairs(lobby) && count != GIANT_SEATS)) {
             return;
         }
-        final int wanted = Math.min(maxSeats(), Math.max(2, count));
+        final int wanted = Math.min(lobby.getSlotLimit(), Math.max(2, count));
         while (lobby.getNumberOfSlots() < wanted) {
             final int before = lobby.getNumberOfSlots();
             addSeat(open);
@@ -975,7 +954,7 @@ public final class Lobby {
 
     private void addSeat(final boolean open) {
         final ServerGameLobby lobby = host();
-        if (lobby != null && !drafting(lobby) && lobby.getNumberOfSlots() < maxSeats()) {
+        if (lobby != null && !drafting(lobby) && lobby.getNumberOfSlots() < lobby.getSlotLimit()) {
             // The engine puts a new seat on the team with its index number, which another seat may already use
             final int team = teamForNewSeat(lobby, teams(lobby));
             lobby.addSlot();
@@ -998,10 +977,7 @@ public final class Lobby {
             slot.setIsReady(false);
             slot.setDeck(null);
             // Whoever sits here brings their own choices, so this browser's choices for the seat are dropped
-            deckKeys.remove(index);
-            extras.remove(index);
-            composed.remove(index);
-            commanderPicks.remove(index);
+            choices.remove(index);
             local.pushLobby();
         }
     }
@@ -1011,16 +987,11 @@ public final class Lobby {
         if (lobby != null && !drafting(lobby) && index != local.webSeat() && index < lobby.getNumberOfSlots()) {
             final LobbySlot slot = lobby.getSlot(index);
             slot.setType(LobbySlotType.AI);
-            slot.setName(computerName(lobby));
+            slot.setName(lobby.randomName());
             slot.setIsReady(true);
             local.pushLobby();
             compose(index);
         }
-    }
-
-    /** A name for the computer as desktop gives one: random, and not one already at the table. */
-    public static String computerName(final GameLobby lobby) {
-        return NameGenerator.getRandomName("Any", "Any", seatNames(lobby, -1));
     }
 
     private static List<String> seatNames(final GameLobby lobby, final int except) {
@@ -1035,25 +1006,18 @@ public final class Lobby {
 
     public void removeSeat(final int index) {
         final ServerGameLobby lobby = host();
-        if (lobby != null && !drafting(lobby) && index != local.webSeat() && lobby.getNumberOfSlots() > 2) {
+        if (lobby != null && !drafting(lobby) && !fixedPairs(lobby) && index != local.webSeat() && lobby.getNumberOfSlots() > 2) {
             lobby.removeSlot(index);
-            shiftDown(deckKeys, index);
-            shiftDown(extras, index);
-            shiftDown(composed, index);
-            shiftDown(commanderPicks, index);
+            // The later seats move up by one, as the lobby's slots move
+            final Map<Integer, SeatChoice> moved = new HashMap<>();
+            choices.forEach((i, c) -> {
+                if (i != index) {
+                    moved.put(i > index ? i - 1 : i, c);
+                }
+            });
+            choices.clear();
+            choices.putAll(moved);
         }
-    }
-
-    /** Drops a removed seat's entry and moves the later seats up by one, as the lobby's slots move. */
-    private static <T> void shiftDown(final Map<Integer, T> bySeat, final int removed) {
-        final Map<Integer, T> moved = new HashMap<>();
-        bySeat.forEach((i, v) -> {
-            if (i != removed) {
-                moved.put(i > removed ? i - 1 : i, v);
-            }
-        });
-        bySeat.clear();
-        bySeat.putAll(moved);
     }
 
     /** The named seats of one kind at this table, such as those people hold from another browser or an app. */
@@ -1083,7 +1047,7 @@ public final class Lobby {
         } else if (host() != null && index >= 0 && index < host().getNumberOfSlots()
                 && host().getSlot(index).getType() == LobbySlotType.AI
                 && seatNames(host(), index).stream().noneMatch(name.trim()::equalsIgnoreCase)) {
-            host().getSlot(index).setName(name.isBlank() ? computerName(host()) : name.trim());
+            host().getSlot(index).setName(name.isBlank() ? host().randomName() : name.trim());
             local.pushLobby();
         }
     }
@@ -1093,14 +1057,7 @@ public final class Lobby {
         if (lobby == null || index < 0 || index >= lobby.getNumberOfSlots()) {
             return;
         }
-        if (!Objects.equals(key(index), key)) {
-            commanderPicks.remove(index);
-        }
-        if (key == null) {
-            deckKeys.remove(index);
-        } else {
-            deckKeys.put(index, key);
-        }
+        change(index, c -> c.withDeckKey(key));
         compose(index);
     }
 
@@ -1115,12 +1072,12 @@ public final class Lobby {
         if (option < 0 || option >= options.size()) {
             return;
         }
-        commanderPicks.put(index, names(options.get(option).getCommanders()));
+        change(index, c -> c.withCommanders(names(options.get(option).getCommanders())));
         compose(index);
     }
 
     private List<PaperCard> pickedCommanders(final int index, final Deck main) {
-        final List<String> picked = commanderPicks.get(index);
+        final List<String> picked = choice(index).commanders();
         if (picked == null || !format().getDeckFormat().hasCommander()) {
             return null;
         }
@@ -1249,7 +1206,7 @@ public final class Lobby {
     /** Writes a card-art sleeve onto the seat's deck, which every client reads it from. */
     public void setSleeveArt(final int index, final String imageKey, final int offset) {
         final GameLobby lobby = view();
-        // The deck file and the saved sleeves belong to the host, and the key is written into that file unchanged
+        // Only the host writes the deck file, and the key is written unchanged, so it must name a real card
         if (lobby == null || guest.getAsBoolean() || !dealsFor(lobby, index) || imageKey == null
                 || (!imageKey.isEmpty() && ImageUtil.getPaperCardFromImageKey(imageKey) == null)) {
             return;
@@ -1266,18 +1223,9 @@ public final class Lobby {
         if (lobby == null || !local.isHost()) {
             return;
         }
-        final StringBuilder avatars = new StringBuilder();
-        final StringBuilder sleeves = new StringBuilder();
-        for (int i = 0; i < lobby.getNumberOfSlots(); i++) {
-            if (i > 0) {
-                avatars.append(',');
-                sleeves.append(',');
-            }
-            avatars.append(lobby.getSlot(i).getAvatarIndex());
-            sleeves.append(lobby.getSlot(i).getSleeveIndex());
-        }
-        FModel.getPreferences().setPref(FPref.UI_AVATARS, avatars.toString());
-        FModel.getPreferences().setPref(FPref.UI_SLEEVES, sleeves.toString());
+        // Desktop and mobile store the first two seats only, and the mobile lobby fails on a longer list
+        FModel.getPreferences().setPref(FPref.UI_AVATARS, lobby.getSlot(0).getAvatarIndex() + "," + lobby.getSlot(1).getAvatarIndex());
+        FModel.getPreferences().setPref(FPref.UI_SLEEVES, lobby.getSlot(0).getSleeveIndex() + "," + lobby.getSlot(1).getSleeveIndex());
         final int mine = local.webSeat();
         if (mine >= 0 && lobby.getSlot(mine).getName() != null) {
             FModel.getPreferences().setPref(FPref.PLAYER_NAME, lobby.getSlot(mine).getName());
@@ -1285,9 +1233,37 @@ public final class Lobby {
         FModel.getPreferences().save();
     }
 
-    /** A table as its host set it up. It is kept across a match, so the next table opens with the same settings. */
-    public record Kept(GameType format, String cardPool, List<String> variants, int teams, List<KeptSeat> seats, Map<Integer, String> deckKeys,
-            Map<Integer, Map<DeckSection, Extra>> extras, Map<Integer, List<String>> commanderPicks) { }
+    /** A table's seats as its host set them up. They are kept across a match, so the next table opens with the same seats and decks. */
+    public record Kept(int teams, List<KeptSeat> seats, Map<Integer, SeatChoice> choices) { }
 
     private record KeptSeat(LobbySlotType type, String name, int avatar, int sleeve, int team, String aiProfile) { }
+
+    /**
+     * This browser's choices for one seat. The lobby slot holds the deck itself, and this holds the choice: the deck by catalogue key,
+     * the planar deck, scheme deck and avatar, and the commanders picked to lead the deck, by name. composed is the deck last sent, with
+     * main deck and extras together. deckAt reads it before the catalogue deck.
+     */
+    private record SeatChoice(String deckKey, Map<DeckSection, Extra> extras, List<String> commanders, Deck composed) {
+        static final SeatChoice NONE = new SeatChoice(null, Map.of(), null, null);
+
+        /** The commanders are kept until another deck is chosen. */
+        SeatChoice withDeckKey(final String key) {
+            return new SeatChoice(key, extras, Objects.equals(key, deckKey) ? commanders : null, composed);
+        }
+
+        SeatChoice withExtra(final DeckSection section, final Extra extra) {
+            final Map<DeckSection, Extra> more = new EnumMap<>(DeckSection.class);
+            more.putAll(extras);
+            more.put(section, extra);
+            return new SeatChoice(deckKey, Collections.unmodifiableMap(more), commanders, composed);
+        }
+
+        SeatChoice withCommanders(final List<String> names) {
+            return new SeatChoice(deckKey, extras, names, composed);
+        }
+
+        SeatChoice withComposed(final Deck deck) {
+            return new SeatChoice(deckKey, extras, commanders, deck);
+        }
+    }
 }

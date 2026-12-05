@@ -1,14 +1,15 @@
 import { Shelf as Cards } from '../shelf';
 import { ui } from '../ui';
-import type { QuestTab } from '../campaign/register';
+import type { QuestTab } from './register';
 import { CampaignPages, CampaignShelf, CampaignShell, Purse, Stats, slideTab } from '../campaign/campaign';
-import { Duels } from './questduels';
-import { Decks } from './questdecks';
-import { Shop } from './questshop';
-import { Challenges } from './questchallenges';
-import { Bazaar } from './questbazaar';
-import { Tournaments } from './questtournaments';
-import { NewQuest } from './questnew';
+import { Reveal } from '../campaign/reward';
+import { Duels } from './duels';
+import { Decks } from './decks';
+import { Shop } from './shop';
+import { Challenges } from './challenges';
+import { Bazaar } from './bazaar';
+import { Tournaments } from './tournaments';
+import { NewQuest } from './new';
 import { CREDITS } from './credits';
 import type { Actions } from '../actions';
 import type { Model } from '../model';
@@ -36,9 +37,9 @@ export function Quest({ model, actions }: { model: Model; actions: Actions }) {
 
 function Saves({ saves, current, actions, create }: { saves: QuestSave[]; current: string | null; actions: Actions; create: () => void }) {
   return (
-    <Cards rows={saves} cls={s => (s.name === current ? 'ev qu-save current' : 'ev qu-save')}
+    <Cards rows={saves} createLast cls={s => (s.name === current ? 'ev qu-save current' : 'ev qu-save')}
       create={{ title: t('lblWebQuestNew'), line: t('lblWebQuestNewLine'), go: create }}
-      rename={{ field: t('lblQuestName'), go: (s, to) => actions.campaignRename(s.name, to) }}
+      rename={{ field: t('lblWebQuestName'), go: (s, to) => actions.campaignRename(s.name, to) }}
       remove={{ item: t('lblDelete'), ask: s => t('lblAreYouSuerDeleteConquest', s.name), keep: t('lblCancel'), go: s => actions.campaignDelete(s.name) }}
       sub={s => <span class="sub">{s.difficulty ? `${s.mode} · ${s.difficulty}` : s.mode}</span>}
       mid={s => <>
@@ -64,7 +65,7 @@ function Campaign({ model, actions }: { model: Model; actions: Actions }) {
   const tabs = fantasy ? TABS : TABS.filter(([id]) => !FANTASY_ONLY.includes(id));
   return (
     <CampaignPages model={model} actions={actions} tabs={tabs} tab={ui.questTab}
-      setTab={tab => slideTab(tabs, ui.questTab, tab, u => { u.questTab = tab; })}
+      setTab={tab => slideTab(tabs, ui.questTab, tab, u => { u.questTab = tab; })} Reveal={Reveal}
       page={key => <Page key={key} tab={ui.questTab} fantasy={fantasy} model={model} actions={actions} />} />
   );
 }

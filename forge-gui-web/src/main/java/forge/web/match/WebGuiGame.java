@@ -1,5 +1,6 @@
 package forge.web.match;
 
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import com.google.common.primitives.Ints;
@@ -10,6 +11,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import forge.ImageKeys;
 import forge.LobbyPlayer;
+import forge.card.CardTypeView;
 import forge.card.MagicColor;
 import forge.deck.CardPool;
 import forge.game.DrawOffer;
@@ -54,22 +56,23 @@ import forge.util.Lang;
 import forge.util.Localizer;
 import forge.util.MessageUtil;
 import forge.web.PlayerSettings;
-import forge.web.WebSettings;
+import forge.web.Options;
 import forge.web.images.Foil;
 import forge.web.protocol.BrowserChannel;
 import forge.web.protocol.Commands;
 import forge.web.protocol.Commands.Handler;
 import forge.web.protocol.FromBrowser.*;
-import forge.web.protocol.JsonCodec;
+import forge.web.protocol.PropertyJson;
 import forge.web.protocol.ToBrowser;
 import forge.web.protocol.ToBrowser.*;
-import forge.web.protocol.Wire;
+import forge.web.protocol.MessageJson;
+import org.apache.commons.lang3.StringUtils;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -80,8 +83,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
-/** One player's view of a match for the browser. Game calls run on one dispatch thread. Browser replies arrive on the socket thread. */
+/**
+ * One player's view of a match for the browser. Game calls run on one dispatch thread. Browser replies arrive on the socket thread.
+ * The waiting timer also changes the prompt from the host UI thread.
+ * This class sends the browser the game's full state and then each change, with the events and sounds the change caused. It also shows the
+ * prompt, asks the game's questions and waits for the answers, keeps the phase stops and yields, and runs the browser's commands.
+ */
 public class WebGuiGame extends NetworkGuiGame {
     public static final Commands<WebGuiGame> COMMANDS = new Commands<WebGuiGame>()
             .on(Reply.class, (g, ch, r) -> g.requests.complete(r.id(), r.value()))
@@ -114,7 +123,7 @@ public class WebGuiGame extends NetworkGuiGame {
             .on(Plain.macroRecord, play((g, controller, c) -> controller.macros().setRememberedActions()))
             .on(Plain.macroRepeat, play((g, controller, c) -> controller.macros().repeatRememberedActions()))
             .on(Plain.autoPass, play((g, controller, c) -> {
-                WebSettings.set(g.settings, controller, "autoPassNoActions", String.valueOf(!g.settings.getBoolean(FPref.YIELD_AUTO_PASS_NO_ACTIONS)));
+                Options.set(g.settings, controller, "autoPassNoActions", String.valueOf(!g.settings.getBoolean(FPref.YIELD_AUTO_PASS_NO_ACTIONS)));
                 g.send(g.controlsMessage());
             }))
             .on(PhaseCommand.class, play((g, controller, p) -> {
@@ -134,40 +143,44 @@ public class WebGuiGame extends NetworkGuiGame {
                 }
             }))
             .on(AutoYieldTop.class, play((g, controller, y) -> g.autoYieldTop(controller, y.yes())))
-            .on(NextGame.class, play((g, controller, n) -> controller.nextGameDecision(n.decision())));
+            .on(NextGame.class, play((g, controller, n) -> {
+                if (!g.oneGame || n.decision() == NextGameDecision.QUIT) {
+                    controller.nextGameDecision(n.decision());
+                }
+            }));
     private final ReentrantLock mirrorLock = new ReentrantLock();
     private final ExecutorService dispatch = Executors.newSingleThreadExecutor(
             new ThreadFactoryBuilder().setNameFormat("WebClient").setDaemon(true).build());
-    private final BrowserModel model = new BrowserModel();
-    private final PendingRequests requests = new PendingRequests(this::send,
+    private volatile boolean seesAll;
+    /** Every card key the browser was sent in this game. The visible list is chosen from these. */
+    private final Set<Integer> cardKeys = new LinkedHashSet<>();
+    private List<Integer> localPlayerKeys = List.of();
+    private final MatchQuestions requests = new MatchQuestions(this::send,
             () -> getCurrentPlayer() == null ? "a player" : getCurrentPlayer().getName());
     private final DeltaSyncManager snapshotter = new DeltaSyncManager();
     private final AtomicInteger skippedProperties = new AtomicInteger();
-    // Netplay drops the trigger event of a click before it reaches the host. So the ability menu reads the click from here
+    /** Netplay drops a click's trigger event, so getAbilityToPlay reads the click from here. */
     private final AtomicReference<BrowserClick> lastClick = new AtomicReference<>();
+    private final ShownZones zones = new ShownZones(this::send, this::isLocalPlayer);
     private final PromptState prompt = new PromptState(p -> {
-        flushZones();
+        zones.flush();
         send(p);
     });
     /** A number the browser gave that was not in the list offered. It is kept for the typed prompt that follows. */
     private Integer typedNumber;
-    // The dispatch thread shows and hides zones. The socket thread resends them to a reloading browser
-    private final Object zonesLock = new Object();
-    private final Map<String, ShownZone> shownZones = new LinkedHashMap<>();
-    /** Zones opened for the current choice and for the cards revealed with the current prompt. They close when those end. */
-    private final List<PlayerZoneUpdate> selectionZonesShown = new ArrayList<>();
-    private final List<PlayerZoneUpdate> revealZonesShown = new ArrayList<>();
-    /** Whether zones have closed since the browser was last told. The browser is told with the next prompt or question. */
-    private boolean zonesClosedUnsent;
-    // Written on the dispatch thread. The socket thread resends it to a reloading browser
+    /** Written on the dispatch thread. The socket thread resends it to a reloading browser. */
     private final WebGameLog gameLog;
-    private final BrowserSounds sounds = new BrowserSounds(this::getCurrentPlayer, this::isLocalPlayer);
+    private final BrowserSounds sounds = new BrowserSounds(this::getCurrentPlayer);
     /** The settings of the player this GUI shows the match to. Only the host's settings are the shared preferences. */
     private final PlayerSettings settings;
     private volatile BrowserChannel browser;
     private volatile boolean gameOver;
+    private volatile boolean oneGame;
     /** Each player's games won in the match. It is read from the engine's outcome of the game that just ended. */
     private volatile List<MatchScore> score = List.of();
+    // The last of each that the browser was sent. A reloading browser gets them again, because they are sent only when they change
+    private volatile Playable playable;
+    private volatile ToBrowser.DrawOffer drawOffer;
     /** Run once, when this seat's game ends. */
     private volatile Runnable onGameOver;
     /** What the game did since the last state message, in order. Only the dispatch thread fills and empties it. */
@@ -179,9 +192,9 @@ public class WebGuiGame extends NetworkGuiGame {
         onGameOver = listener;
     }
 
-    /** A GUI for the host's own seat. Its settings are Forge's preferences. */
-    public WebGuiGame() {
-        this(PlayerSettings.saved());
+    /** Refuses another game of this match. The host would start one when asked, even after the match is over. */
+    public void oneGameOnly() {
+        oneGame = true;
     }
 
     public WebGuiGame(final PlayerSettings settings) {
@@ -189,10 +202,35 @@ public class WebGuiGame extends NetworkGuiGame {
         this.gameLog = new WebGameLog(this::mayView, settings);
     }
 
-    /** Stops the thread that sends to the browser and stops the waiting timer. Called when the match is over. */
+    /** Answers any open request with its default, stops the waiting timer and shuts down the dispatch thread. Called when this GUI is no longer used. */
     public void close() {
         cancelAwaitNextInput();
+        // A question the browser can no longer answer would keep the dispatch thread waiting forever
+        requests.cancelAll();
         dispatch.shutdown();
+    }
+
+    /**
+     * Turns dev mode's "see every card" on or off for this seat. The host's player controller holds the same switch, but this GUI
+     * is a netplay client, and a netplay client's controller always answers that it may not look at every card.
+     */
+    public void seeAll(final boolean on) {
+        seesAll = on;
+    }
+
+    @Override
+    public boolean mayView(final CardView c) {
+        return seesAll || super.mayView(c);
+    }
+
+    /** Sends the whole board again, so a change in which cards this seat may see reaches the browser. */
+    public void resendState() {
+        dispatchExecutor().execute(() -> {
+            final JsonObject state = fullState();
+            if (state != null) {
+                send(state);
+            }
+        });
     }
 
     public Executor dispatchExecutor() {
@@ -208,27 +246,37 @@ public class WebGuiGame extends NetworkGuiGame {
         });
     }
 
-    /** Sends on the caller's thread. The dispatch thread can be blocked on a request that only the new browser can answer. */
+    /** Holds the mirror lock, so no delta reaches the browser before the full state that holds it. A waiting request releases that lock. */
     public void attach(final BrowserChannel channel) {
-        sendFullState(channel);
+        mirrorLock.lock();
+        try {
+            browser = channel;
+            final JsonObject state = fullState();
+            if (state != null) {
+                channel.send(state);
+            }
+            final Playable p = playable;
+            if (p != null) {
+                channel.send(p);
+            }
+            final ToBrowser.DrawOffer d = drawOffer;
+            if (d != null) {
+                channel.send(d);
+            }
+            prompt.sendTo(channel::send);
+            zones.sendTo(channel::send);
+            channel.send(controlsMessage());
+            channel.send(gameLog.all());
+            requests.replay(channel::send);
+            if (gameOver) {
+                channel.send(new GameOver(score));
+            }
+        } finally {
+            mirrorLock.unlock();
+        }
     }
 
-    private void sendFullState(final BrowserChannel channel) {
-        browser = channel;
-        channel.send(model.fullState());
-        prompt.sendTo(channel::send);
-        synchronized (zonesLock) {
-            zonesClosedUnsent = false;
-            channel.send(zonesMessage());
-        }
-        channel.send(controlsMessage());
-        channel.send(gameLog.all());
-        requests.replay(channel::send);
-        if (gameOver) {
-            channel.send(new GameOver(score));
-        }
-    }
-
+    /** Stops sending to that browser, unless another browser was attached since. */
     public void detach(final BrowserChannel channel) {
         if (browser == channel) {
             browser = null;
@@ -243,7 +291,7 @@ public class WebGuiGame extends NetworkGuiGame {
     }
 
     private void send(final Record message) {
-        send(Wire.encode(message));
+        send(MessageJson.encode(message));
     }
 
     /** How many properties were dropped because they have no JSON form. Tests check that it stays at zero. */
@@ -251,20 +299,40 @@ public class WebGuiGame extends NetworkGuiGame {
         return skippedProperties.get();
     }
 
-    /** The model a browser would hold if it were sent the whole game now. Tests compare it with the model the sent deltas built. Call on the dispatch thread. */
-    BrowserModel freshSnapshot() {
-        final GameView gv = getGameView();
-        final BrowserModel fresh = new BrowserModel();
-        final Map<Integer, Map<TrackableProperty, Object>> snapshot = snapshotter.snapshot(gv);
-        if (gv != null && snapshot != null) {
-            fresh.reset(rootKey(gv));
-            fresh.apply(encode(snapshot), Map.of());
+    /** The whole game as one state message, built from this client's game view. Null with no game or a failed snapshot. Call while holding the mirror lock. */
+    JsonObject fullState() {
+        final Map<Integer, Map<TrackableProperty, Object>> snapshot = snapshotter.snapshot(getGameView());
+        if (snapshot == null) {
+            return null;
         }
-        return fresh;
+        final Map<Integer, JsonObject> objects = encode(snapshot);
+        cardKeys.clear();
+        addCardKeys(objects);
+        return stateMessage(true, -1, objects, Map.of(), List.of());
+    }
+
+    private void addCardKeys(final Map<Integer, JsonObject> objects) {
+        for (final int key : objects.keySet()) {
+            if (DeltaPacket.getTypeFromDeltaKey(key) == DeltaPacket.TYPE_CARD_VIEW) {
+                cardKeys.add(key);
+            }
+        }
+    }
+
+    private JsonObject stateMessage(final boolean full, final long seq, final Map<Integer, JsonObject> newObjects,
+            final Map<Integer, JsonObject> deltas, final List<Record> happened) {
+        return MessageJson.encode(new StateMessage(full, seq, rootKey(getGameView()), byKey(newObjects), byKey(deltas),
+                visibleCardKeys(), localPlayerKeys, happened));
+    }
+
+    private static Map<String, JsonObject> byKey(final Map<Integer, JsonObject> objects) {
+        final Map<String, JsonObject> out = new LinkedHashMap<>();
+        objects.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
     }
 
     private Map<Integer, JsonObject> encode(final Map<Integer, Map<TrackableProperty, Object>> objects) {
-        return JsonCodec.encodeAll(objects, name -> {
+        return PropertyJson.encodeAll(objects, name -> {
             skippedProperties.incrementAndGet();
             netLog.warn("Web client: no JSON form for property {}", name);
         });
@@ -298,24 +366,22 @@ public class WebGuiGame extends NetworkGuiGame {
     @Override
     public void setGameView(final GameView gameView) {
         super.setGameView(gameView);
-        final GameView gv = getGameView();
-        if (gv == null) {
+        if (getGameView() == null) {
             return;
         }
-        final Map<Integer, Map<TrackableProperty, Object>> snapshot = snapshotter.snapshot(gv);
-        if (snapshot == null) {
-            // A failed snapshot must never clear the browser. The old model is more accurate than an empty one
-            netLog.warn("Web client: game view snapshot failed; keeping the previous browser model");
+        final JsonObject state = fullState();
+        if (state == null) {
+            // A failed snapshot must never clear the browser. The old state is more accurate than an empty one
+            netLog.warn("Web client: game view snapshot failed; keeping the previous browser state");
             return;
         }
         gameOver = false;
         score = List.of();
+        playable = null;
+        drawOffer = null;
         // A full new state has no earlier state to animate from, so the queued events are dropped
         events.clear();
-        model.reset(rootKey(gv));
-        model.apply(encode(snapshot), Map.of());
-        model.setVisible(visibleCardKeys());
-        send(model.fullState());
+        send(state);
     }
 
     @Override
@@ -329,11 +395,10 @@ public class WebGuiGame extends NetworkGuiGame {
         final Map<Integer, JsonObject> newObjects = encode(asRootGame(packet.getNewObjects(), root));
         final Map<Integer, JsonObject> deltas = encode(asRootGame(packet.getObjectDeltas(), root));
         if (!newObjects.isEmpty() || !deltas.isEmpty() || !events.isEmpty()) {
-            model.apply(newObjects, deltas);
-            model.setVisible(visibleCardKeys());
+            addCardKeys(newObjects);
             final List<Record> happened = List.copyOf(events);
             events.clear();
-            send(model.stateMessage(false, packet.getSequenceNumber(), newObjects, deltas, happened));
+            send(stateMessage(false, packet.getSequenceNumber(), newObjects, deltas, happened));
         }
         if (gv.isGameOver() && !gameOver) {
             // Replaces finishGame from FControlGameEventHandler, which does not run here
@@ -357,7 +422,7 @@ public class WebGuiGame extends NetworkGuiGame {
         for (final PlayerView p : getLocalPlayers()) {
             p.getCards(ZoneType.Flashback).forEach(c -> playable.add(c.getId()));
         }
-        for (final int key : model.keysOfType(DeltaPacket.TYPE_CARD_VIEW)) {
+        for (final int key : cardKeys) {
             final CardView card = tracker.getObj(TrackableTypes.CardViewType, DeltaPacket.getIdFromDeltaKey(key));
             if (card != null && (mayView(card) || playable.contains(card.getId()))) {
                 visible.add(key);
@@ -366,6 +431,7 @@ public class WebGuiGame extends NetworkGuiGame {
         return visible;
     }
 
+    /** Sets what runs on the dispatch thread once openView has sent this seat's first state. */
     public void whenOpened(final Runnable action) {
         onOpen = action;
     }
@@ -376,14 +442,19 @@ public class WebGuiGame extends NetworkGuiGame {
         for (final PlayerView p : myPlayers) {
             keys.add(DeltaPacket.makeDeltaKey(p));
         }
-        model.setLocalPlayers(keys);
-        send(model.fullState());
+        localPlayerKeys = keys;
+        // Each game has a new player controller, which starts with "see every card" off
+        seesAll = false;
+        final JsonObject state = fullState();
+        if (state != null) {
+            send(state);
+        }
         // For a remote seat, the host skips phases only by the state the client seeds (PlayerControllerHuman.isUiSetToSkipPhase)
         seedYieldStateOnHost();
-        // The seed used the shared preferences for all other settings. So this player's own settings are applied after it
+        // The seed reads the shared preferences, so this player's own settings are applied after it
         final IGameController controller = getGameController();
         if (controller != null) {
-            WebSettings.applyAll(settings, controller);
+            Options.applyAll(settings, controller);
         }
         onOpen.run();
     }
@@ -391,15 +462,15 @@ public class WebGuiGame extends NetworkGuiGame {
     @Override
     public boolean isUiSetToSkipPhase(final PlayerView playerTurn, final PhaseType phase) {
         // The first phase has no stop of its own
-        return phase.ordinal() > 0 && !settings.getBoolean(WebSettings.stopKey(phase, isLocalPlayer(playerTurn)));
+        return phase.ordinal() > 0 && !settings.getBoolean(Options.stopKey(phase, isLocalPlayer(playerTurn)));
     }
 
     @Override
     public void handleGameEvent(final GameEvent event) {
-        // FControlGameEventHandler would post to the host UI thread. So the log, the sound and the animations are sent from here
+        // FControlGameEventHandler would post to the host UI thread, so the log, sounds and animations are sent from here
         if (event instanceof GameEventGameOutcome outcome) {
             score = matchScore(outcome.matchSummary());
-            // The outcome can arrive after the game is already over. So the game-over message is sent again with the score
+            // The outcome can arrive after the game is over, so the game-over message is sent again with the score
             if (gameOver) {
                 send(new GameOver(score));
             }
@@ -426,7 +497,7 @@ public class WebGuiGame extends NetworkGuiGame {
         }
     }
 
-    /** The event for a card that just moved holds only its name and picture. So the sound is chosen from this client's copy of the card. */
+    /** The event for a moved card holds only its name and picture, so the sound is chosen from this client's copy of the card. */
     private static GameEvent withKnownCard(final GameEvent event, final GameView gv) {
         if (!(event instanceof GameEventZone zone) || zone.card() == null) {
             return event;
@@ -437,7 +508,7 @@ public class WebGuiGame extends NetworkGuiGame {
 
     /**
      * Finds each seated player's name in the engine's match summary ("Alice: 1 Bob: 0 "). A name that contains a colon or space is still read whole.
-     * The outcome event carries only this summary, and it is not translated, so this works in every language.
+     * The outcome event carries only this untranslated summary. Every web seat runs in the host's process, so its names match the player views.
      */
     private List<MatchScore> matchScore(final String summary) {
         final GameView gv = getGameView();
@@ -456,22 +527,22 @@ public class WebGuiGame extends NetworkGuiGame {
                 end++;
             }
             if (end > at + name.length()) {
-                out.add(new MatchScore(Ref.player(p.getId()), Integer.parseInt(summary.substring(at + name.length(), end))));
+                out.add(new MatchScore(p, Integer.parseInt(summary.substring(at + name.length(), end))));
             }
         }
         return out;
     }
 
-    // Phase stops are the desktop preferences. One row is for the local player's turns and one is for all other turns
+    // Phase stops use the desktop preference keys. One row is for the local player's turns and one for all other turns
     private Controls controlsMessage() {
         final IGameController controller = getGameController();
         final YieldController yields = controller == null ? null : controller.getYieldController();
         final YieldMarker marker = yields == null ? null : yields.getAutoPassUntilMarker();
-        return new Controls(WebSettings.stops(settings, FPref.PHASES_HUMAN), WebSettings.stops(settings, FPref.PHASES_AI),
+        return new Controls(Options.stops(settings, FPref.PHASES_HUMAN), Options.stops(settings, FPref.PHASES_AI),
                 settings.getBoolean(FPref.YIELD_AUTO_PASS_NO_ACTIONS), getDayTime(),
                 marker == null ? null : new TurnMarker(marker.getPhase(), isLocalPlayer(marker.getPhaseOwner())),
                 yields != null && yields.autoPassUntilEndOfTurn(), yields != null && yields.autoPassUntilStackEmpty(),
-                WebSettings.values(settings));
+                Options.values(settings));
     }
 
     @Override
@@ -487,12 +558,12 @@ public class WebGuiGame extends NetworkGuiGame {
 
     private void toggleStop(final PhaseType phase, final boolean mine) {
         if (phase.ordinal() > 0) {
-            setStop(phase, mine, !settings.getBoolean(WebSettings.stopKey(phase, mine)));
+            setStop(phase, mine, !settings.getBoolean(Options.stopKey(phase, mine)));
         }
     }
 
     private void setStop(final PhaseType phase, final boolean mine, final boolean stop) {
-        settings.set(WebSettings.stopKey(phase, mine), stop);
+        settings.set(Options.stopKey(phase, mine), stop);
         settings.save();
         pushStop(phase, mine);
     }
@@ -577,7 +648,7 @@ public class WebGuiGame extends NetworkGuiGame {
     protected void updateCurrentPlayer(final PlayerView player) {
     }
 
-@Override
+    @Override
     public void showPromptMessage(final PlayerView playerView, final String message, final CardView card) {
         cancelAwaitNextInput();
         prompt.message(message, card);
@@ -598,12 +669,10 @@ public class WebGuiGame extends NetworkGuiGame {
         final Selection before = getSelection();
         super.setSelection(selection);
         if (!selection.cards().equals(before.cards()) || selection.max() != before.max()) {
-            synchronized (zonesLock) {
-                hideZones(selectionZonesShown);
-                selectionZonesShown.clear();
-                if (selection.max() > 0) {
-                    selectionZonesShown.addAll(showZones(getZonesHolding(selection.cards())));
-                }
+            if (selection.max() > 0) {
+                zones.showForSelection(getZonesHolding(selection.cards()));
+            } else {
+                zones.hideSelection();
             }
         }
         if (!selection.actionable().equals(before.actionable())) {
@@ -612,17 +681,18 @@ public class WebGuiGame extends NetworkGuiGame {
         prompt.selection(selection);
     }
 
-    // Cards the engine says the player can act on now. Cards at strength two are also the ones the Auto button would tap
+    // Cards the engine says the player can act on now. Cards at strength two or more are the ones the Auto button would tap
     private void sendPlayable(final List<CardView> cards) {
-        final List<Ref> playable = new ArrayList<>();
-        final List<Ref> autoTap = new ArrayList<>();
+        final List<CardView> playable = new ArrayList<>();
+        final List<CardView> autoTap = new ArrayList<>();
         for (final CardView c : Sets.newHashSet(cards)) {
-            playable.add(PromptState.cardRef(c));
+            playable.add(c);
             if (getActionableStrength(c) >= 2) {
-                autoTap.add(PromptState.cardRef(c));
+                autoTap.add(c);
             }
         }
-        send(new Playable(playable, autoTap));
+        this.playable = new Playable(playable, autoTap);
+        send(this.playable);
     }
 
     @Override
@@ -634,17 +704,12 @@ public class WebGuiGame extends NetworkGuiGame {
                 hands.add(new PlayerZoneUpdate(update.getPlayer(), ZoneType.Hand));
             }
         }
-        synchronized (zonesLock) {
-            revealZonesShown.addAll(showZones(hands));
-        }
+        zones.showRevealed(hands);
     }
 
     @Override
     public void hideRevealedCards() {
-        synchronized (zonesLock) {
-            hideZones(revealZonesShown);
-            revealZonesShown.clear();
-        }
+        zones.hideRevealed();
     }
 
     @Override
@@ -667,71 +732,15 @@ public class WebGuiGame extends NetworkGuiGame {
         send(new Notice(title, message, true));
     }
 
-    private Zones zonesMessage() {
-        return new Zones(List.copyOf(shownZones.values()));
-    }
-
-    private static String zoneKey(final PlayerView player, final ZoneType zone) {
-        return player.getId() + "/" + zone.name();
-    }
-
-    /** Call while holding zonesLock. Returns only the zones this call opened, so closing them leaves open the zones something else opened. */
-    private List<PlayerZoneUpdate> showZones(final Iterable<PlayerZoneUpdate> zones) {
-        final List<PlayerZoneUpdate> opened = new ArrayList<>();
-        for (final PlayerZoneUpdate update : zones) {
-            for (final ZoneType zone : update.getZones()) {
-                // The browser always shows the battlefield and the viewer's own hand
-                if (zone == ZoneType.Battlefield || (zone == ZoneType.Hand && isLocalPlayer(update.getPlayer()))) {
-                    continue;
-                }
-                final String key = zoneKey(update.getPlayer(), zone);
-                if (!shownZones.containsKey(key)) {
-                    shownZones.put(key, new ShownZone(Ref.player(update.getPlayer().getId()), zone));
-                    opened.add(new PlayerZoneUpdate(update.getPlayer(), zone));
-                }
-            }
-        }
-        if (!opened.isEmpty() || zonesClosedUnsent) {
-            zonesClosedUnsent = false;
-            send(zonesMessage());
-        }
-        return opened;
-    }
-
-    /**
-     * Closes zones that showZones opened. Call while holding zonesLock. The browser is told with the next prompt or question.
-     * So an effect that reopens the zone for its next step, as Telling Time does, never shows it closing and opening again.
-     */
-    private void hideZones(final List<PlayerZoneUpdate> zones) {
-        if (zones.isEmpty()) {
-            return;
-        }
-        for (final PlayerZoneUpdate update : zones) {
-            for (final ZoneType zone : update.getZones()) {
-                shownZones.remove(zoneKey(update.getPlayer(), zone));
-            }
-        }
-        zonesClosedUnsent = true;
-    }
-
-    private void flushZones() {
-        synchronized (zonesLock) {
-            if (zonesClosedUnsent) {
-                zonesClosedUnsent = false;
-                send(zonesMessage());
-            }
-        }
-    }
-
     @Override public void showCombat() { }
     @Override public void finishGame() { }
     @Override public void alertUser() { }
     @Override public void setPanelSelection(final CardView hostCard) { }
     @Override public void setPlayerAvatar(final LobbyPlayer player, final IHasIcon ihi) { }
 
-    // While the player decides, the mirror lock is released so browser actions and replies can still run
+    // While the player decides, the mirror lock is released so browser commands and a reconnecting browser can still run
     private JsonElement ask(final Record request, final Predicate<JsonElement> valid) {
-        flushZones();
+        zones.flush();
         final int holds = mirrorLock.getHoldCount();
         for (int i = 0; i < holds; i++) {
             mirrorLock.unlock();
@@ -746,8 +755,11 @@ public class WebGuiGame extends NetworkGuiGame {
     }
 
     private boolean isInMirror(final CardView card) {
-        final GameView gv = getGameView();
-        return gv != null && gv.getTracker() != null && gv.getTracker().getObj(TrackableTypes.CardViewType, card.getId()) == card;
+        return lookup(DeltaPacket.makeDeltaKey(card), TrackableTypes.CardViewType) == card;
+    }
+
+    private static boolean sideways(final CardTypeView type) {
+        return type.isPlane() || type.isPhenomenon();
     }
 
     private <T> List<RequestOption> options(final List<T> items, final FSerializableFunction<T, String> display) {
@@ -757,23 +769,24 @@ public class WebGuiGame extends NetworkGuiGame {
             if (item instanceof CardView card) {
                 // Temporary views (pile splits, getCardForUi copies, LKI) have no mirror entry to refer to
                 out.add(isInMirror(card)
-                        ? new RequestOption(label, PromptState.cardRef(card), null, null, null, null, null)
+                        ? new RequestOption(label, card, null, null, null, null, null, false)
                         : new RequestOption(label, null, card.getName(),
-                                card.getCurrentState() == null ? null : Foil.key(card, card.getCurrentState()), null, null, null));
+                                card.getCurrentState() == null ? null : Foil.key(card, card.getCurrentState()), null, null, null,
+                                card.getCurrentState() != null && sideways(card.getCurrentState().getType())));
             } else if (item instanceof PlayerView player) {
-                out.add(new RequestOption(label, null, null, null, Ref.player(player.getId()), null, null));
+                out.add(new RequestOption(label, null, null, null, player, null, null, false));
             } else if (item instanceof PaperCard paper) {
-                out.add(new RequestOption(label, null, paper.getName(), Foil.key(paper), null, null, null));
+                out.add(new RequestOption(label, null, paper.getName(), Foil.key(paper), null, null, null, sideways(paper.getRules().getType())));
             } else if (item instanceof CardFaceView face) {
                 // Naming a card offers every card in the game, so the names are a list of words and only a hovered one loads its picture
-                out.add(new RequestOption(label, null, null, ImageKeys.CARD_PREFIX + face.getName(), null, null, null));
+                out.add(new RequestOption(label, null, null, ImageKeys.CARD_PREFIX + face.getName(), null, null, null, false));
             } else if (item instanceof SpellAbilityView ability && ability.getHostCard() != null && isInMirror(ability.getHostCard())) {
-                out.add(new RequestOption(label, null, null, null, null, PromptState.cardRef(ability.getHostCard()), null));
+                out.add(new RequestOption(label, null, null, null, null, ability.getHostCard(), null, false));
             } else {
                 // A colour is offered as a colour value or, by some effects, as its English name
                 final MagicColor.Color colour = item instanceof MagicColor.Color c ? c
                         : item instanceof String s ? MagicColor.Color.fromName(s) : null;
-                out.add(new RequestOption(label, null, null, null, null, null, colour == null ? null : colour.getShortName()));
+                out.add(new RequestOption(label, null, null, null, null, null, colour == null ? null : colour.getShortName(), false));
             }
         }
         return out;
@@ -793,8 +806,11 @@ public class WebGuiGame extends NetworkGuiGame {
             // AbstractGuiGame.reveal only displays the cards. The return value is ignored
             final ChoicesRequest shown = choicesRequest(ChoiceKind.reveal, message, min, max, choices, selected, display, null, null, List.of());
             final PlayerView skipper = aiSkipsOwner(message);
-            ask(skipper == null ? shown : shown.warningOf(Ref.player(skipper.getId())), v -> true);
+            ask(skipper == null ? shown : shown.warningOf(skipper), v -> true);
             return new ArrayList<>();
+        }
+        if (asksOptionalCosts(message)) {
+            return askCosts(message, choices);
         }
         final int need = Math.min(Math.max(min, 0), choices.size());
         // Choices the host labels, such as stickers offered by their place in a list, are read as labels, not as numbers
@@ -804,13 +820,13 @@ public class WebGuiGame extends NetworkGuiGame {
         }
         // Spells being chosen are already drawn on the stack, so the player picks them there instead of from a list
         final ChoicesRequest request = choicesRequest(ChoiceKind.choices, message, need, max, choices, selected, display,
-                stackKeysFor(choices), null, Answers.range(0, need));
+                stackKeysFor(choices), null, IntStream.range(0, need).boxed().toList());
         return Answers.pick(choices, ask(request, Answers.indexList(choices.size(), need, max)));
     }
 
     /**
      * The player whose deck the AI will not play all of, as a reveal warns. Null for any other reveal. The host sends no owner,
-     * so the host's title is rebuilt for each player. It matches because host and client share one locale.
+     * so the host's title is rebuilt for each player. Every web seat runs in the host's process with the host's Localizer, so the text matches.
      */
     private PlayerView aiSkipsOwner(final String message) {
         final GameView gv = getGameView();
@@ -894,6 +910,17 @@ public class WebGuiGame extends NetworkGuiGame {
                 at == null ? null : at.x(), at == null ? null : at.y(), onDefault, null);
     }
 
+    /** Whether the host is asking for a spell's optional costs, told by its title because every web seat uses the host's Localizer. */
+    private static boolean asksOptionalCosts(final String title) {
+        return Localizer.getInstance().getMessage("lblChooseOptionalCosts").equals(title);
+    }
+
+    /** Asks for any of a spell's optional costs, where none is an answer because the spell is already being cast. */
+    private <T> List<T> askCosts(final String message, final List<T> costs) {
+        final ChoicesRequest request = choicesRequest(ChoiceKind.costs, message, 0, costs.size(), costs, null, null, null, null, List.of());
+        return Answers.pick(costs, ask(request, Answers.indexList(costs.size(), 0, costs.size())));
+    }
+
     /** Asks the browser to pick from a list. {@code onDefault} is the answer used when the browser cannot answer. */
     private <T> List<T> askChoices(final String message, final int min, final int max, final List<T> items,
             final List<T> selected, final FSerializableFunction<T, String> display, final List<Integer> onDefault) {
@@ -904,6 +931,10 @@ public class WebGuiGame extends NetworkGuiGame {
 
     @Override
     public <T> OrderResult<T> order(final String title, final String top, final int remainingObjectsMin, final int remainingObjectsMax, final List<T> sourceChoices, final List<T> destChoices, final CardView referenceCard, final boolean sideboardingMode, final boolean showRememberCheckbox) {
+        // The host asks for two or more optional costs as an order with no order to choose
+        if (asksOptionalCosts(title) && (destChoices == null || destChoices.isEmpty())) {
+            return new OrderResult<>(askCosts(title, sourceChoices), false);
+        }
         final List<T> items = new ArrayList<>(sourceChoices);
         if (destChoices != null) {
             items.addAll(destChoices);
@@ -911,13 +942,14 @@ public class WebGuiGame extends NetworkGuiGame {
         final int remainingMax = remainingObjectsMax < 0 ? items.size() : Math.min(remainingObjectsMax, items.size());
         final int min = Math.max(0, items.size() - remainingMax);
         final int max = Math.max(min, items.size() - Math.max(remainingObjectsMin, 0));
-        final List<Integer> preselected = destChoices == null || destChoices.isEmpty() ? Answers.range(0, min) : Answers.range(sourceChoices.size(), items.size());
-        // The engine labels a library, graveyard or planar deck order at its top, and the page labels the bottom
+        final List<Integer> preselected = destChoices == null || destChoices.isEmpty() ? IntStream.range(0, min).boxed().toList()
+                : IntStream.range(sourceChoices.size(), items.size()).boxed().toList();
+        // The engine labels a library, graveyard or planar deck order at its top, and the page labels the bottom. Web seats share the host's Localizer
         final Localizer loc = Localizer.getInstance();
         final String bottom = loc.getMessage("lblClosestToTop").equals(top) ? loc.getMessage("lblClosestToBottom")
                 : loc.getMessage("lblClosestToBottom").equals(top) ? loc.getMessage("lblClosestToTop") : null;
         final OrderRequest request = new OrderRequest(title, top, bottom, min, max, options(items, null), preselected,
-                showRememberCheckbox, PromptState.cardRef(referenceCard), new OrderAnswer(preselected, false));
+                showRememberCheckbox, referenceCard, new OrderAnswer(preselected, false));
         final Predicate<JsonElement> indicesOk = Answers.indexList(items.size(), min, max);
         final JsonElement reply = ask(request, v -> v.isJsonObject() && v.getAsJsonObject().has("indices") && indicesOk.test(v.getAsJsonObject().get("indices")));
         final JsonObject r = reply.getAsJsonObject();
@@ -925,26 +957,30 @@ public class WebGuiGame extends NetworkGuiGame {
     }
 
     @Override
-    public List<CardView> manipulateCardList(final String title, final Iterable<CardView> cards, final Iterable<CardView> manipulable, final boolean toTop, final boolean toBottom, final boolean toAnywhere) {
+    public List<CardView> manipulateCardList(final String title, final Iterable<CardView> cards, final Iterable<CardView> manipulable, final ZoneType secondPile) {
         final List<CardView> list = Lists.newArrayList(cards);
         // The original order is always a valid answer. arrangeForMove throws on an empty list
         final ManipulateRequest request = new ManipulateRequest(title, options(list, null),
-                Answers.indicesOf(list, Lists.newArrayList(manipulable)), toTop, toBottom, Answers.range(0, list.size()));
+                Answers.indicesOf(list, Lists.newArrayList(manipulable)), true, true, IntStream.range(0, list.size()).boxed().toList());
         return Answers.pick(list, ask(request, Answers.indexList(list.size(), list.size(), list.size())));
     }
 
     private int askOption(final String title, final String message, final CardView card, final List<String> labels, final int defaultIndex) {
         final int def = Math.max(0, Math.min(defaultIndex, labels.size() - 1));
-        final OptionRequest request = new OptionRequest(title, message, card != null && isInMirror(card) ? PromptState.cardRef(card) : null,
+        final OptionRequest request = new OptionRequest(title, message, card != null && isInMirror(card) ? card : null,
                 new ArrayList<>(labels), def);
         return ask(request, Answers.singleIndex(labels.size())).getAsInt();
     }
 
     @Override
     public boolean confirm(final CardView c, final String question, final boolean defaultIsYes, final List<String> options) {
-        final Localizer loc = Localizer.getInstance();
-        final List<String> labels = options == null || options.size() < 2 ? List.of(loc.getMessage("lblYes"), loc.getMessage("lblNo")) : options;
-        return askOption("", question, c, labels, defaultIsYes ? 0 : 1) == 0;
+        return askOption("", question, c, options, defaultIsYes ? 0 : 1) == 0;
+    }
+
+    /** Only a libgdx client is asked this way (InputConfirm). The web is not one, so this asks about the host card as confirm does. */
+    @Override
+    public boolean confirmWithCards(final CardView host, final List<CardView> affected, final String question, final boolean defaultIsYes, final List<String> options) {
+        return confirm(host, question, defaultIsYes, options);
     }
 
     @Override
@@ -984,7 +1020,7 @@ public class WebGuiGame extends NetworkGuiGame {
         revealFirst(delayedReveal);
         final List<GameEntityView> list = new ArrayList<>(optionList);
         final int need = isOptional || list.isEmpty() ? 0 : 1;
-        final List<GameEntityView> picked = askChoices(title, need, 1, list, null, null, Answers.range(0, need));
+        final List<GameEntityView> picked = askChoices(title, need, 1, list, null, null, IntStream.range(0, need).boxed().toList());
         return picked.isEmpty() ? null : picked.get(0);
     }
 
@@ -993,7 +1029,7 @@ public class WebGuiGame extends NetworkGuiGame {
         revealFirst(delayedReveal);
         final List<GameEntityView> list = new ArrayList<>(optionList);
         final int need = Math.min(Math.max(min, 0), list.size());
-        return askChoices(title, need, max, list, null, null, Answers.range(0, need));
+        return askChoices(title, need, max, list, null, null, IntStream.range(0, need).boxed().toList());
     }
 
     /** Lists, forgets or switches off remembered decisions through the controller, as desktop's dialog does. */
@@ -1015,12 +1051,11 @@ public class WebGuiGame extends NetworkGuiGame {
             case disableTriggers -> controller.setDisableAutoTriggers(command.on());
             case list -> { }
         }
-        final List<ToBrowser.AutoDecision> entries = new ArrayList<>();
-        yields.getAutoYields().forEach(key -> entries.add(new ToBrowser.AutoDecision(key, ToBrowser.AutoDecisionKind.yield)));
-        yields.getAutoTriggers().forEach(e -> entries.add(new ToBrowser.AutoDecision(e.getKey(),
-                e.getValue() == TriggerDecision.ACCEPT ? ToBrowser.AutoDecisionKind.accept : ToBrowser.AutoDecisionKind.decline)));
-        entries.sort(Comparator.comparing(ToBrowser.AutoDecision::key, String.CASE_INSENSITIVE_ORDER));
-        send(new ToBrowser.AutoDecisions(entries, yields.getDisableAutoYields(), yields.getDisableAutoTriggers()));
+        final List<String> yielded = new ArrayList<>();
+        yields.getAutoYields().forEach(yielded::add);
+        final Map<String, TriggerDecision> triggers = new LinkedHashMap<>();
+        yields.getAutoTriggers().forEach(e -> triggers.put(e.getKey(), e.getValue()));
+        send(new ToBrowser.AutoDecisions(yielded, triggers, yields.getDisableAutoYields(), yields.getDisableAutoTriggers()));
     }
 
     private static void forget(final IGameController controller, final YieldController yields, final String key,
@@ -1028,11 +1063,10 @@ public class WebGuiGame extends NetworkGuiGame {
         if (key == null) {
             return;
         }
-        if (Lists.newArrayList(yields.getAutoYields()).contains(key)) {
+        if (Iterables.contains(yields.getAutoYields(), key)) {
             controller.setShouldAutoYield(key, false, abilityScope);
         }
-        final boolean decided = Lists.newArrayList(yields.getAutoTriggers()).stream().anyMatch(e -> key.equals(e.getKey()));
-        if (decided) {
+        if (Iterables.any(yields.getAutoTriggers(), e -> key.equals(e.getKey()))) {
             controller.setTriggerDecision(key, TriggerDecision.ASK, abilityScope);
         }
     }
@@ -1047,7 +1081,8 @@ public class WebGuiGame extends NetworkGuiGame {
         final boolean mine = offerer != null && isLocalPlayer(offerer);
         final boolean waitingOnMe = open && update.entries().stream()
                 .anyMatch(e -> isLocalPlayer(e.player()) && e.vote() == DrawOffer.Vote.PENDING);
-        send(new ToBrowser.DrawOffer(offerer == null ? null : Ref.player(offerer.getId()), open, mine, waitingOnMe));
+        drawOffer = new ToBrowser.DrawOffer(offerer, open, mine, waitingOnMe);
+        send(drawOffer);
         if (open) {
             return;
         }
@@ -1058,16 +1093,9 @@ public class WebGuiGame extends NetworkGuiGame {
         }
         final List<String> declined = update.entries().stream()
                 .filter(e -> e.vote() == DrawOffer.Vote.DECLINED && e.player() != null)
-                .map(e -> isLocalPlayer(e.player()) ? loc.getMessage("lblWebLobbyKindYou") : e.player().getName()).toList();
+                .map(e -> isLocalPlayer(e.player()) ? StringUtils.capitalize(loc.getMessage("lblYou")) : e.player().getName()).toList();
         send(new Notice(loc.getMessage("lblWebGameDrawDeclined"), declined.isEmpty() ? loc.getMessage("lblWebGameGoesOn")
                 : loc.getMessage("lblWebGameDeclined", String.join(", ", declined)), false));
-    }
-
-    /** An ability as a menu item: its first line, as desktop's menu shows it. */
-    private static String firstLine(final SpellAbilityView ability) {
-        final String text = String.valueOf(ability);
-        final int end = text.indexOf('\n');
-        return end < 0 ? text : text.substring(0, end);
     }
 
     @Override
@@ -1076,7 +1104,7 @@ public class WebGuiGame extends NetworkGuiGame {
         if (abilities.isEmpty()) {
             return null;
         }
-        // A single ability needs no question, unless the ability itself says to ask, as on desktop
+        // A single ability needs no question unless it says to ask. canPlay is not checked, because an engine question such as a trigger can arrive with a remembered click
         if (abilities.size() == 1 && (triggerEvent == null || !abilities.get(0).promptIfOnlyPossibleAbility())) {
             return abilities.get(0);
         }
@@ -1090,8 +1118,9 @@ public class WebGuiGame extends NetworkGuiGame {
             return offered.get(0);
         }
         // No answer means no ability is chosen. A cancelled click gives the same result
+        // Each ability is listed by its first line, as desktop's menu lists it
         final ChoicesRequest request = choicesRequest(ChoiceKind.choices, hostCard == null ? "" : hostCard.getName(), 0, 1,
-                offered, null, WebGuiGame::firstLine, null, triggerEvent instanceof BrowserClick click ? click : null, List.of());
+                offered, null, a -> StringUtils.substringBefore(String.valueOf(a), "\n"), null, triggerEvent instanceof BrowserClick click ? click : null, List.of());
         final List<SpellAbilityView> picked = Answers.pick(offered, ask(request, Answers.indexList(offered.size(), 0, 1)));
         return picked.isEmpty() ? null : picked.get(0);
     }
@@ -1102,17 +1131,20 @@ public class WebGuiGame extends NetworkGuiGame {
         if (defender != null) {
             recipients.add(defender);
         }
-        // Desktop's title: "Assign damage dealt by" the attacker
         final String title = Localizer.getInstance().getMessage("lbLAssignDamageDealtBy").replace("%s", attacker == null ? "" : attacker.getName());
+        // As on desktop, one damage from a deathtouch attacker is lethal
+        final boolean deathtouch = attacker != null && attacker.getCurrentState().hasDeathtouch();
         final List<Integer> lethal = new ArrayList<>();
         for (final CardView blocker : blockers) {
-            lethal.add(Math.max(0, blocker.getLethalDamage()));
+            final int toKill = Math.max(0, blocker.getLethalDamage());
+            lethal.add(deathtouch ? Math.min(toKill, 1) : toKill);
         }
+        final int[] split = Answers.defaultCombatSplit(lethal, damage, defender != null);
         if (defender != null) {
             lethal.add(0);
         }
         final DistributeRequest request = new DistributeRequest(title, damage, 0,
-                options(recipients, null), PromptState.cardRef(attacker), maySkip, Ints.asList(Answers.defaultCombatSplit(blockers, damage, defender != null)), lethal);
+                options(recipients, null), attacker, maySkip, Ints.asList(split), lethal);
         final JsonElement reply = ask(request, Answers.amounts(recipients.size(), damage, 0, maySkip));
         if (reply.isJsonNull()) {
             return null;
@@ -1139,11 +1171,11 @@ public class WebGuiGame extends NetworkGuiGame {
         if (def.length > 0) {
             def[0] += Math.max(0, remaining);
         }
-        // Desktop's title, such as "Assign damage by" the spell. amountLabel is the engine's lower-case name for what is assigned
+        // amountLabel is the engine's lower-case name for what is assigned
         final String title = Localizer.getInstance().getMessage("lbLAssignAmountForEffect", amountLabel,
                 effectSource == null ? "" : effectSource.getName());
         final DistributeRequest request = new DistributeRequest(title, amount, perMin, options(recipients, null),
-                PromptState.cardRef(effectSource), false, Ints.asList(def), null);
+                effectSource, false, Ints.asList(def), null);
         final JsonArray reply = ask(request, Answers.amounts(recipients.size(), amount, perMin, false)).getAsJsonArray();
         final Map<Object, Integer> result = new LinkedHashMap<>();
         for (int i = 0; i < recipients.size(); i++) {
@@ -1203,6 +1235,7 @@ public class WebGuiGame extends NetworkGuiGame {
         };
     }
 
+    /** Runs a browser command on the socket thread. A reply to an open question is handled at once. Other commands take the mirror lock, as game calls do. */
     public void onCommand(final BrowserChannel channel, final Record command) {
         if (command instanceof Reply) {
             COMMANDS.run(this, channel, command);
@@ -1211,7 +1244,7 @@ public class WebGuiGame extends NetworkGuiGame {
         final boolean leaving = command instanceof Bare b && b.t() == Plain.concede
                 || command instanceof NextGame n && n.decision() == NextGameDecision.QUIT;
         if (leaving) {
-            // The host's engine thread waits on an open request with no timeout. So the request is answered before leaving
+            // The host's engine thread waits on an open request with no timeout, so the request is answered before leaving
             requests.cancelAll();
         }
         mirrorLock.lock();
@@ -1258,11 +1291,11 @@ public class WebGuiGame extends NetworkGuiGame {
         }
     }
 
-    /** A setting belongs to the player, not the game. So a setting sent before the game has a controller still applies. */
+    /** A setting belongs to the player, not the game, so a setting sent before the game has a controller still applies. */
     public void setSetting(final SetSetting setting) {
         mirrorLock.lock();
         try {
-            WebSettings.set(settings, getGameController(), setting.key(), setting.value());
+            Options.set(settings, getGameController(), setting.key(), setting.value());
             send(controlsMessage());
         } finally {
             mirrorLock.unlock();
@@ -1273,7 +1306,7 @@ public class WebGuiGame extends NetworkGuiGame {
     public void setStops(final SetStops stops) {
         mirrorLock.lock();
         try {
-            for (final PhaseType phase : WebSettings.setStops(settings, stops.mine(), stops.phases())) {
+            for (final PhaseType phase : Options.setStops(settings, stops.mine(), stops.phases())) {
                 pushStop(phase, stops.mine());
             }
             send(controlsMessage());
@@ -1308,7 +1341,7 @@ public class WebGuiGame extends NetworkGuiGame {
         }
     }
 
-    /** A command run through the player's controller. It runs only once the controller exists. */
+    /** A command run through the player's controller. It is ignored while there is no controller. */
     private interface Play<T> {
         void run(WebGuiGame gui, IGameController controller, T command);
     }

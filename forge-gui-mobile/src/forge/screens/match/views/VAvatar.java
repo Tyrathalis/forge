@@ -148,9 +148,15 @@ public class VAvatar extends FDisplayObject {
     }
 
     public Vector2 getTargetingArrowOrigin() {
+        return getTargetingArrowOrigin(false);
+    }
+
+    public Vector2 getTargetingArrowOrigin(boolean panelOnRight) {
+        if (!isVisible() || getWidth() <= 0f || getHeight() <= 0f) { return null; }
         Vector2 origin = new Vector2(this.screenPos.x, this.screenPos.y);
-        origin.x += getWidth()-getWidth()/8f;
-        origin.y += getWidth()-getWidth()/8f;
+        //Use the edge facing the battlefield, not the outer edge beside the player's labels.
+        origin.x += panelOnRight ? getWidth() / 8f : getWidth() - getWidth() / 8f;
+        origin.y += getHeight() - getHeight() / 8f;
         return origin;
     }
 
@@ -185,8 +191,8 @@ public class VAvatar extends FDisplayObject {
         }
     }
     private void drawPlayerIndicator(Graphics g, float w, float h, float alphaModifier) {
-        //turn indicator — gold outer ring on the turn player
-        if (player == MatchController.instance.getGameView().getPlayerTurn()) {
+        //turn indicator — gold outer ring on the turn player's team
+        if (player.sharesTeamWith(MatchController.instance.getGameView().getPlayerTurn())) {
             float alpha = alphaModifier < 1 ? alphaModifier : 0.9f;
             g.drawRect(ringWidth(w) * 8f / 7f, FSkinColor.getStandardColor(TURN_COLOR).alphaColor(alpha), 0, 0, w, h);
         }

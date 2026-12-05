@@ -2,28 +2,26 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { skinIconUrl, imageUrl } from '../images';
-import { mountPack, type Pack } from '../conquest/conquestpack';
-import { mountWheel, spotFor, type Wheel, type WheelOutcome } from '../conquest/conquestwheel';
-import { pendingAmounts } from '../conquest/conquestpending';
-import type { Reward, RewardStep } from '../protocol';
+import { mountPack, type Pack } from './rewardpack';
+import { mountWheel, spotFor, type Wheel, type WheelOutcome } from './rewardwheel';
+import { pendingAmounts } from './rewardpending';
+import type { RewardStep } from '../protocol';
 import { t, formatNumber } from '../text';
-import { byId, make, reducedMotion } from '../dom';
+import { byId } from '../dom';
 import { Backdrop } from '../dialog';
 import { boundKeys } from '../settings';
 import { keyName } from '../keys';
-
-/** The amounts the reveal has not shown yet, by the icon of the balance they were paid into. */
-export type Owed = Record<string, number>;
+import { flyShards, type RevealProps } from './campaign';
 
 export const wheelLabels = (): Record<WheelOutcome, string> => ({
-  CHAOS: t('lblChaos'), BOOSTER: t('lblWebConquestWheelBooster'), DOUBLE_BOOSTER: t('lblWebConquestWheelBoosters'),
-  SHARDS: t('lblWebConquestWheelShards'), DOUBLE_SHARDS: t('lblWebConquestWheelDoubleShards'), PLANESWALK: t('lblWebConquestWheelEmblems'),
+  CHAOS: t('lblChaos'), BOOSTER: t('lblWebCampaignWheelBooster'), DOUBLE_BOOSTER: t('lblWebCampaignWheelBoosters'),
+  SHARDS: t('lblWebCampaignWheelShards'), DOUBLE_SHARDS: t('lblWebCampaignWheelDoubleShards'), PLANESWALK: t('lblWebCampaignWheelEmblems'),
 });
 
 /** A step with nothing of its own to show. The packs before it have already shown the shards their duplicates became. */
 const silent = (step: RewardStep): boolean => step.kind === 'DUPLICATE_SHARDS';
 
-export function Reveal({ reward, onOwed, done }: { reward: Reward; onOwed: (owed: Owed) => void; done: () => void }) {
+export function Reveal({ reward, onOwed, done }: RevealProps) {
   const steps = reward.steps;
   // A first conquest's emblems are shown above the wheel that follows, so the two steps are shown as one
   const first = steps[0]?.kind === 'CONQUER_EMBLEMS' && steps[1]?.kind === 'WHEEL' ? 1 : 0;
@@ -68,17 +66,17 @@ export function Reveal({ reward, onOwed, done }: { reward: Reward; onOwed: (owed
 
   if (!step) return null;
   return (
-    <Backdrop cls="cq-reveal">
+    <Backdrop cls="camp-reveal">
       {step.kind === 'WHEEL' && <WheelStop key={at} step={step} emblem={first === 1 && at === 1 ? steps[0].amount : 0} next={next} />}
       {step.kind === 'BOOSTER' && <PackStop key={at} step={step} release={n => setReleased(r => r + n)} next={next} />}
       {step.kind === 'CONQUER_EMBLEMS' && <Gift icon="IMG_PW_BADGE_COMMON" amount={step.amount} title={t('lblWebConquestFirstConquest')} button={t('lblGreat')} next={next} />}
       {step.kind === 'SHARDS' && <Gift icon="IMG_AETHER_SHARD" amount={step.amount} title={t('lblReceivedAetherShards')} button={t('lblGreat')} next={next} />}
       {step.kind === 'EMBLEMS' && <Gift icon="IMG_PW_BADGE_COMMON" amount={step.amount} title={t('lblReceivedBonusPlaneswalkEmblems')} button={t('lblGreat')} next={next} />}
       {step.kind === 'ALL_PLANES_UNLOCKED' && <Gift icon="IMG_PW_BADGE_COMMON" title={t('lblAllPlanesUnlocked')} text={t('lblAllPlanesUnlockedNotify')} button={t('lblOK')} next={next} />}
-      {step.kind === 'CHAOS_BATTLE' && <Gift icon="IMG_MULTIVERSE" title={t('lblChaosApproaching')} text={t('lblWebConquestNoRefusal')} button={t('lblOK')} next={next} />}
+      {step.kind === 'CHAOS_BATTLE' && <Gift icon="IMG_MULTIVERSE" title={t('lblChaosApproaching')} text={t('lblWebCampaignNoRefusal')} button={t('lblOK')} next={next} />}
       {step.kind === 'MESSAGE' && <Gift icon={step.icon} title={step.title ?? ''} text={step.text} lines={step.lines} button={t('lblOK')} next={next} />}
       {(step.kind === 'CARDS' || step.kind === 'REGION_COMMANDER') && <CardsStop key={at} step={step} zoom={setZoom} next={next} />}
-      {zoom && <div class="backdrop cq-zoom-layer" onClick={e => { e.stopPropagation(); setZoom(null); }}><img class="cq-zoom" alt="" src={imageUrl(zoom)} /></div>}
+      {zoom && <div class="backdrop camp-zoom-layer" onClick={e => { e.stopPropagation(); setZoom(null); }}><img class="camp-zoom" alt="" src={imageUrl(zoom)} /></div>}
     </Backdrop>
   );
 }
@@ -90,7 +88,7 @@ function useOkKey(run: (() => void) | null): string {
     if (!run) return;
     const onKey = (e: KeyboardEvent) => {
       // A held key would run through every step. A zoomed card takes the key first
-      if (e.key !== key || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.target instanceof HTMLInputElement || document.querySelector('.cq-zoom-layer')) return;
+      if (e.key !== key || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.target instanceof HTMLInputElement || document.querySelector('.camp-zoom-layer')) return;
       // Space would also press a focused button, so the button is not pressed twice
       e.preventDefault();
       run();
@@ -109,12 +107,12 @@ function Gift({ icon, amount, title, text, lines, button, next }: {
   icon?: string; amount?: number; title: string; text?: string; lines?: string[]; button: string; next: () => void;
 }) {
   return (
-    <div class="dialog cq-gift">
+    <div class="dialog camp-gift">
       <h3>{title}</h3>
-      {icon && <div class="cq-gift-what"><img alt="" src={skinIconUrl(icon)} />{amount !== undefined && <b>{formatNumber(amount)}</b>}</div>}
+      {icon && <div class="camp-gift-what"><img alt="" src={skinIconUrl(icon)} />{amount !== undefined && <b>{formatNumber(amount)}</b>}</div>}
       {text && <p>{text}</p>}
       {lines && (
-        <ul class="cq-gift-lines">
+        <ul class="camp-gift-lines">
           {lines.map((line, i) => {
             const credit = CREDIT_LINE.exec(line);
             return <li key={i}>{credit ? <><span>{credit[1]}</span><b>{credit[2]}</b></> : <span>{line}</span>}</li>;
@@ -131,18 +129,18 @@ function CardsStop({ step, zoom, next }: { step: RewardStep; zoom: (image: strin
   const cards = step.cards ?? [];
   const duplicates = cards.reduce((sum, c) => sum + c.shards, 0);
   return (
-    <div class="cq-pack-stop">
+    <div class="camp-pack-stop">
       <h3>{step.title}</h3>
-      <div class={lost ? 'cq-cards lost' : 'cq-cards'}>
+      <div class={lost ? 'camp-cards lost' : 'camp-cards'}>
         {cards.map((c, i) => (
-          <button key={i} class="cq-cards-card" aria-label={c.name} onClick={() => zoom(c.image)}><img alt={c.name} src={imageUrl(c.image)} /></button>
+          <button key={i} class="camp-cards-card" aria-label={c.name} onClick={() => zoom(c.image)}><img alt={c.name} src={imageUrl(c.image)} /></button>
         ))}
       </div>
-      <div class="cq-reveal-foot">
+      <div class="camp-reveal-foot">
         {duplicates > 0 && (
-          <span class="cq-dup-line">{t('lblReceivedAetherShardsForDuplicateCards')}<img alt="" src={skinIconUrl('IMG_AETHER_SHARD')} /><b>{formatNumber(duplicates)}</b></span>
+          <span class="camp-dup-line">{t('lblReceivedAetherShardsForDuplicateCards')}<img alt="" src={skinIconUrl('IMG_AETHER_SHARD')} /><b>{formatNumber(duplicates)}</b></span>
         )}
-        <button class="primary cq-big" onClick={next}>{t('lblOK')} <kbd>{useOkKey(next)}</kbd></button>
+        <button class="primary camp-big" onClick={next}>{t('lblOK')} <kbd>{useOkKey(next)}</kbd></button>
       </div>
     </div>
   );
@@ -160,36 +158,18 @@ function WheelStop({ step, emblem, next }: { step: RewardStep; emblem: number; n
   };
   const key = useOkKey(phase === 'ready' ? spin : phase === 'stopped' ? next : null);
   return (
-    <div class="cq-wheel-stop">
-      {emblem > 0 && <p class="cq-wheel-first"><img alt="" src={skinIconUrl('IMG_PW_BADGE_COMMON')} />{t('lblWebConquestFirstConquest')}</p>}
-      <div class="cq-wheel-host" ref={host} />
-      {/* The name fades in under the dial once it stops (conquest.css) */}
-      <p class="cq-wheel-name">{phase === 'stopped' ? wheelLabels()[step.outcome as WheelOutcome] : ''}</p>
-      <div class="cq-reveal-foot">
+    <div class="camp-wheel-stop">
+      {emblem > 0 && <p class="camp-wheel-first"><img alt="" src={skinIconUrl('IMG_PW_BADGE_COMMON')} />{t('lblWebConquestFirstConquest')}</p>}
+      <div class="camp-wheel-host" ref={host} />
+      {/* The name fades in under the dial once it stops (campaign.css) */}
+      <p class="camp-wheel-name">{phase === 'stopped' ? wheelLabels()[step.outcome as WheelOutcome] : ''}</p>
+      <div class="camp-reveal-foot">
         {phase === 'stopped'
-          ? <button class="primary cq-big" onClick={next}>{t('lblGreat')} <kbd>{key}</kbd></button>
-          : <button class="primary cq-big" disabled={phase === 'spinning'} onClick={spin}>{t('lblWebConquestSpin')} <kbd>{key}</kbd></button>}
+          ? <button class="primary camp-big" onClick={next}>{t('lblGreat')} <kbd>{key}</kbd></button>
+          : <button class="primary camp-big" disabled={phase === 'spinning'} onClick={spin}>{t('lblWebCampaignSpin')} <kbd>{key}</kbd></button>}
       </div>
     </div>
   );
-}
-
-/** Animates an amount from a card to the bar's balance with that icon. The bar counts the amount when it arrives. */
-export function flyShards(from: DOMRect, arrived: () => void, icon = 'IMG_AETHER_SHARD'): void {
-  const to = document.querySelector(`.cq-purse .cq-coin[data-icon="${icon}"]`)?.getBoundingClientRect();
-  if (!to || reducedMotion()) {
-    arrived();
-    return;
-  }
-  const mote = make('img', 'cq-mote');
-  mote.alt = '';
-  mote.src = skinIconUrl(icon);
-  mote.dataset.icon = icon;
-  document.body.append(mote);
-  const x0 = from.left + from.width / 2, y0 = from.top + from.height * .4;
-  mote.animate([{ transform: `translate(${x0}px, ${y0}px) scale(1.4)`, opacity: 1 },
-    { transform: `translate(${to.left + 14}px, ${to.top + to.height / 2}px) scale(.8)`, opacity: .9 }],
-    { duration: 600, easing: 'cubic-bezier(.5,0,.3,1)' }).finished.then(() => { mote.remove(); arrived(); }, () => mote.remove());
 }
 
 function PackStop({ step, release, next }: { step: RewardStep; release: (shards: number) => void; next: () => void }) {
@@ -204,9 +184,9 @@ function PackStop({ step, release, next }: { step: RewardStep; release: (shards:
   useEffect(() => {
     pack.current = mountPack(host.current!, {
       name: step.chaos ? t('lblChaos') : step.pack ?? '', sub: step.chaos ? step.pack ?? '' : t('lblBoosterPack'),
-      art: step.chaos ? null : step.art ?? null, chaos: step.chaos, cards, hint: t('lblWebConquestClickToOpen'),
+      art: step.chaos ? null : step.art ?? null, chaos: step.chaos, booster: step.packImage ?? null, cards, hint: t('lblWebCampaignClickToOpen'),
     }, {
-      flipped: (card, rect) => { if (card.shards) flyShards(rect, () => { if (here.current) release(card.shards); }); },
+      flipped: (card, rect) => { if (card.shards) flyShards(rect, () => { if (here.current) release(card.shards); }, 'IMG_AETHER_SHARD'); },
       opening: () => setPhase('opening'),
       shown: () => setPhase('shown'),
     });
@@ -215,15 +195,15 @@ function PackStop({ step, release, next }: { step: RewardStep; release: (shards:
   const title = step.total > 1 ? t('lblReceivedBoosterPackNOfTotal', step.number, step.total).replace('\n', ' ') : t('lblReceivedBoosterPack');
   return (
     // A click anywhere while the cards are moving or flipping shows them all at once
-    <div class="cq-pack-stop" onClick={() => { if (phase === 'opening') pack.current?.finish(); }}>
+    <div class="camp-pack-stop" onClick={() => { if (phase === 'opening') pack.current?.finish(); }}>
       <h3>{title}</h3>
-      <div class="cq-pack-host" ref={host} />
-      <div class="cq-reveal-foot">
+      <div class="camp-pack-host" ref={host} />
+      <div class="camp-reveal-foot">
         {phase === 'shown' && duplicates > 0 && (
-          <span class="cq-dup-line">{t('lblReceivedAetherShardsForDuplicateCards')}<img alt="" src={skinIconUrl('IMG_AETHER_SHARD')} /><b>{formatNumber(duplicates)}</b></span>
+          <span class="camp-dup-line">{t('lblReceivedAetherShardsForDuplicateCards')}<img alt="" src={skinIconUrl('IMG_AETHER_SHARD')} /><b>{formatNumber(duplicates)}</b></span>
         )}
         {phase === 'shown'
-          ? <button class="primary cq-big" onClick={e => { e.stopPropagation(); next(); }}>{t('lblGreat')} <kbd>{key}</kbd></button>
+          ? <button class="primary camp-big" onClick={e => { e.stopPropagation(); next(); }}>{t('lblGreat')} <kbd>{key}</kbd></button>
           : <button onClick={e => { e.stopPropagation(); pack.current?.finish(); }}>{t('lblSkip')}</button>}
       </div>
     </div>

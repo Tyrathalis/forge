@@ -6,14 +6,14 @@ import { changeUi, ui } from '../ui';
 import { sheet, swipeDown } from '../sheet';
 import { inspectPlayer } from '../preview';
 import { players, type Model } from '../model';
-import { playerAvatarUrl } from '../looks';
-import type { Actions } from '../actions';
-import { t } from '../text';
+import { playerAvatarUrl } from '../avatarsleeves';
+import { t, tSentence } from '../text';
+import { askConcede, concedeLabel } from './gamemenu';
 
 const TABS = ['log', 'chat', 'players'] as const;
 type Tab = typeof TABS[number];
 
-export function MenuSheet({ model, actions }: { model: Model; actions: Actions }) {
+export function MenuSheet({ model }: { model: Model }) {
   const root = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const shown = TABS.filter(x => x !== 'chat' || model.networked);
@@ -67,11 +67,11 @@ export function MenuSheet({ model, actions }: { model: Model; actions: Actions }
         ))}
       </div>
       <div class="menu-foot">
-        <button type="button" onClick={() => changeUi(u => { u.menuSheet = null; u.optionsOpen = true; })}>{t('lblWebHeadOptions')}</button>
-        <button type="button" class="concede" disabled={model.spectating} onClick={() => {
+        <button type="button" onClick={() => changeUi(u => { u.menuSheet = null; u.optionsOpen = true; })}>{tSentence('lblOptions')}</button>
+        <button type="button" class="concede" onClick={() => {
           close();
-          changeUi(u => { u.concedeAsk = true; });
-        }}>{t('lblConcede')}</button>
+          askConcede(model);
+        }}>{t(concedeLabel(model))}</button>
       </div>
     </div>
   );

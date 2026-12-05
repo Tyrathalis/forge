@@ -2,14 +2,8 @@
 
 import type { ComponentChild } from 'preact';
 import type { TextKey } from './text.gen';
-import type { CardPoolGroup } from './protocol';
 
 export type { TextKey };
-
-/** The headings of Forge's format files, as the card pool pickers show them. */
-export const CARD_POOL_NAMES: Record<CardPoolGroup['kind'], TextKey> = {
-  Sanctioned: 'lblSanctioned', Casual: 'lblWebMatchBarCasual', Archived: 'lblArchived', Block: 'lblBlock',
-};
 
 type Arg = string | number;
 
@@ -30,7 +24,8 @@ export async function loadText(): Promise<void> {
 
 /** Sets the page's text directly. The tests use this. */
 export function setText(lang: string, text: Record<string, string>): void {
-  patterns = text;
+  // Forge's keys end an unfinished label with three dots and the page's with an ellipsis, so the page shows only the ellipsis
+  patterns = Object.fromEntries(Object.entries(text).map(([key, value]) => [key, value.replace(/\.\.\.$/, '…')]));
   language = lang;
   numbers = new Intl.NumberFormat(lang);
 }
@@ -54,6 +49,20 @@ export function shortDay(iso?: string): string {
 /** The text for a key, with {0}, {1}… filled from the arguments as Forge's Localizer fills them. */
 export function t(key: TextKey, ...args: Arg[]): string {
   return pieces(key, args).join('');
+}
+
+/** Like t(), with the first letter in upper case, for a Forge key written in lower case to sit inside a sentence. */
+export function tCap(key: TextKey, ...args: Arg[]): string {
+  const text = t(key, ...args);
+  return text.charAt(0).toLocaleUpperCase(language) + text.slice(1);
+}
+
+/** Like t(), in sentence case when the text is all capitals, as some of desktop's panel headings are. */
+export function tSentence(key: TextKey, ...args: Arg[]): string {
+  const text = t(key, ...args);
+  if (text !== text.toLocaleUpperCase(language)) return text;
+  const lower = text.toLocaleLowerCase(language);
+  return lower.charAt(0).toLocaleUpperCase(language) + lower.slice(1);
 }
 
 /** Like t(), but the arguments can be markup. An element can then go inside a sentence without splitting its words. */

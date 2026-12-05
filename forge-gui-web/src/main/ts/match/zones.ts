@@ -1,13 +1,15 @@
 // The zones panel, for a graveyard, exile or other zone opened over the board.
 // It folds to a bar instead of closing. So the player can look at the board during a prompt and come back to the same place.
 
+import { h, render } from 'preact';
 import { reconcile } from './reconcile';
 import { createCard, has, markPicked, updateCard, type CardClick } from './cards';
+import { commandKind } from './command';
 import { fitCards } from './fit';
 import { isLocal, stateOf, zone, type Model } from '../model';
 import { byId, q, make, reducedMotion } from '../dom';
 import { setImage, setSymbolText } from '../images';
-import { playerAvatarUrl } from '../looks';
+import { playerAvatarUrl } from '../avatarsleeves';
 import { sourceName, splitQuestion } from './asking';
 import { changeUi, ui, type ZoneSort } from '../ui';
 import { normalize, rankByName } from '../search';
@@ -16,9 +18,10 @@ import { sheet } from '../sheet';
 import type { Actions } from '../actions';
 import { keyName } from '../keys';
 import { boundKeys } from '../settings';
-import type { CardView, PlayerView, PromptButton, ZoneType } from '../protocol';
-import { t, type TextKey } from '../text';
-import { manaValue } from './rules';
+import type { CardStateView, CardView, PlayerView, PromptButton, ZoneType } from '../protocol';
+import { t, tCap, type TextKey } from '../text';
+import { Select } from '../select';
+import { manaValue } from './gamerules';
 
 // One open zone. It is either a zone the game asks to show or a pile the player opened by clicking
 interface Panel {
@@ -41,21 +44,21 @@ export function shownZones(model: Model): Model['zones'] {
   return answered && model.prompt === answered ? [] : model.zones;
 }
 
-const SORTS: [ZoneSort, TextKey][] = [['order', 'lblWebZoneSortOrder'], ['name', 'lblWebZoneSortName'], ['type', 'lblWebZoneSortType'],
-  ['mana', 'lblWebZoneSortManaValue']];
+const SORTS: [ZoneSort, TextKey][] = [['order', 'lblWebZoneSortOrder'], ['name', 'lblName'], ['type', 'lblType'],
+  ['mana', 'lblCMC']];
 
 const ZONE_NAMES: Record<ZoneType, TextKey> = {
-  Hand: 'lblWebZoneHand', Library: 'lblLibrary', Graveyard: 'lblGraveyard', Battlefield: 'lblWebZoneBattlefield',
-  Exile: 'lblExile', Flashback: 'lblWebZoneFlashback', Command: 'lblWebZoneCommand', Stack: 'lblStack',
-  Sideboard: 'lblSideboard', Ante: 'lblWebZoneAnte', Merged: 'lblWebZoneMerged', SchemeDeck: 'lblSchemeDeck',
-  PlanarDeck: 'lblPlanarDeck', AttractionDeck: 'lblWebZoneAttractionDeck', Junkyard: 'lblWebZoneJunkyard',
-  ContraptionDeck: 'lblWebZoneContraptionDeck', Subgame: 'lblWebZoneSubgame', ExtraHand: 'lblWebZoneExtraHand',
+  Hand: 'lblHandZone', Library: 'lblLibrary', Graveyard: 'lblGraveyard', Battlefield: 'lblBattlefieldZone',
+  Exile: 'lblExile', Flashback: 'lblWebZoneFlashback', Command: 'lblCommandZone', Stack: 'lblStack',
+  Sideboard: 'lblSideboard', Ante: 'lblAnteZone', Merged: 'lblWebZoneMerged', SchemeDeck: 'lblSchemeDeck',
+  PlanarDeck: 'lblPlanarDeck', AttractionDeck: 'lblAttractionDeckZone', Junkyard: 'lblJunkyardZone',
+  ContraptionDeck: 'lblContraptionDeckZone', Subgame: 'lblSubgameZone', ExtraHand: 'lblWebZoneExtraHand',
   StickerSheets: 'lblStickerSheets', None: 'lblNone',
 };
 
 export function zoneTitle(zoneName: ZoneType): string {
   const key = ZONE_NAMES[zoneName];
-  return key ? t(key) : zoneName;
+  return key ? tCap(key) : zoneName;
 }
 
 export function togglePile(playerKey: number, zoneName: ZoneType): void {
@@ -163,7 +166,7 @@ function createPanel(): HTMLElement {
   const el = make('section', 'zone-panel');
   el.innerHTML = '<p class="zone-ask"><span class="ask-source"></span><span class="ask-sep" aria-hidden="true">·</span><span class="ask-text"></span></p><div class="zone-chips" role="group"></div><header><b class="zone-who"></b><span class="zone-count"></span><span class="zone-gap"></span>'
     + '<input class="zone-find" type="search">'
-    + '<label class="zone-sort"><select></select></label>'
+    + '<span class="zone-sort"></span>'
     + '<button class="zone-fold"></button></header>'
     + '<div class="cards"></div>'
     + '<footer><span class="zone-hint"></span><button class="zone-done primary"></button>'
@@ -171,33 +174,28 @@ function createPanel(): HTMLElement {
   const find = q<HTMLInputElement>(el, '.zone-find');
   find.placeholder = t('lblWebZoneSearch');
   find.setAttribute('aria-label', t('lblWebZoneSearch'));
-  q(el, '.zone-sort').prepend(t('lblSort'));
   q(el, '.zone-fold').textContent = t('lblWebZoneShowBoard');
   q(el, '.zone-done').textContent = t('lblDone');
-  const sort = q<HTMLSelectElement>(el, '.zone-sort select');
-  for (const [id, name] of SORTS) sort.append(new Option(t(name), id));
   return el;
 }
 
 /** chips are the keys of the zones shown together for one question, and chosen is the one drawn. Both are empty for a single zone. */
 function updatePanel(el: HTMLElement, model: Model, actions: Actions, p: Panel, select: CardClick, chips: string[], chosen: string | null): void {
   const player = model.objects.get(p.player);
-  const cards = shown(model, zone(model, player, p.zone));
+  const cards = shown(model, listed(model, player, p.zone));
   const among = p.forced && chips.length > 1;
   renderChips(q(el, '.zone-chips'), model, among ? chips : [], chosen);
   // Among several zones the chip already shows the avatar, so the line names the player in words
-  q(el, '.zone-who').textContent = `${among && player && isLocal(model, player) ? t('lblWebLobbyKindYou') : player?.Name ?? ''} \u00b7 ${zoneTitle(p.zone)}`;
+  q(el, '.zone-who').textContent = `${among && player && isLocal(model, player) ? tCap('lblYou') : player?.Name ?? ''} \u00b7 ${zoneTitle(p.zone)}`;
   q(el, '.zone-count').textContent = t(cards.length === 1 ? 'lblWebOneCard' : 'lblWebNCards', cards.length);
   const find = q<HTMLInputElement>(el, '.zone-find');
   if (find.value !== ui.zoneSearch) {
     find.value = ui.zoneSearch;
   }
   find.oninput = () => changeUi(u => { u.zoneSearch = find.value; });
-  const sort = q<HTMLSelectElement>(el, '.zone-sort select');
-  sort.value = ui.zoneSort;
   // A search orders the zone by how well each name matches, so the sort is disabled until the search is cleared
-  sort.disabled = !!normalize(ui.zoneSearch);
-  sort.onchange = () => changeUi(u => { u.zoneSort = sort.value as ZoneSort; });
+  render(h(Select<ZoneSort>, { label: t('lblSort'), value: ui.zoneSort, disabled: !!normalize(ui.zoneSearch),
+    change: sort => changeUi(u => { u.zoneSort = sort; }), choices: SORTS.map(([id, name]) => ({ value: id, label: t('lblWebSortBy', t(name)) })) }), q(el, '.zone-sort'));
   const fold = q(el, '.zone-fold');
   fold.onclick = () => changeUi(u => { u.zonesMinimised = true; });
   // A pile the player opened already has Done to close it
@@ -268,7 +266,7 @@ function renderChips(box: HTMLElement, model: Model, keys: string[], chosen: str
     if (player) setImage(q<HTMLImageElement>(chip, 'img'), playerAvatarUrl(player));
     q(chip, 'b').textContent = name;
     const you = q(chip, 'em');
-    you.textContent = t('lblWebLobbyKindYou');
+    you.textContent = tCap('lblYou');
     you.hidden = !player || !isLocal(model, player);
     const badge = q(chip, 'i');
     badge.textContent = String(got || can);
@@ -298,9 +296,17 @@ function answer(el: HTMLElement, button: PromptButton | undefined, run: () => vo
   el.onclick = run;
 }
 
+/** A zone's cards. The planes, the planar die and the schemes in the command zone are left out, because the board draws them in places of their own. */
+function listed(model: Model, player: PlayerView | undefined, zoneName: ZoneType): CardView[] {
+  const cards = zone(model, player, zoneName);
+  return zoneName === 'Command' ? cards.filter(c => !['plane', 'dice', 'scheme'].includes(commandKind(c, stateOf(model, c)))) : cards;
+}
+
 /** The zone's cards in dialog order. While searching, the best match is first. Otherwise they follow the chosen sort. */
 function shown(model: Model, cards: CardView[]): CardView[] {
-  const name = (c: CardView) => stateOf(model, c).Name ?? '';
+  // The page also has the cards the player may not see. Finding or sorting them would tell the player what they are
+  const state = (c: CardView): Partial<CardStateView> => (model.visible.has(c.$key) ? stateOf(model, c) : {});
+  const name = (c: CardView) => state(c).Name ?? '';
   if (normalize(ui.zoneSearch)) {
     return rankByName(cards.map(name), ui.zoneSearch).map(i => cards[i]);
   }
@@ -309,11 +315,11 @@ function shown(model: Model, cards: CardView[]): CardView[] {
     return kept.sort((a, b) => name(a).localeCompare(name(b)));
   }
   if (ui.zoneSort === 'type') {
-    const type = (c: CardView) => stateOf(model, c).Type ?? '';
+    const type = (c: CardView) => state(c).Type ?? '';
     return kept.sort((a, b) => type(a).localeCompare(type(b)) || name(a).localeCompare(name(b)));
   }
   if (ui.zoneSort === 'mana') {
-    const value = (c: CardView) => manaValue(stateOf(model, c).ManaCost);
+    const value = (c: CardView) => manaValue(state(c).ManaCost);
     return kept.sort((a, b) => value(a) - value(b) || name(a).localeCompare(name(b)));
   }
   return kept;
@@ -323,7 +329,7 @@ function shown(model: Model, cards: CardView[]): CardView[] {
 function drawBar(root: HTMLElement, model: Model, panels: Panel[]): void {
   const first = panels[0];
   const player = model.objects.get(first.player);
-  const count = panels.length > 1 ? t('lblWebZoneNZones', panels.length) : t('lblWebNCards', zone(model, player, first.zone).length);
+  const count = panels.length > 1 ? t('lblWebZoneNZones', panels.length) : t('lblWebNCards', listed(model, player, first.zone).length);
   // Kept across renders, so a render between press and release does not lose the click
   let bar = root.querySelector<HTMLElement>(':scope > .zone-bar');
   if (!bar) {

@@ -24,34 +24,34 @@
 .backdrop.on-board.closing, .backdrop.on-board.closing > * { animation-duration: .2s; }
 /* A screen rises in when it opens, as a box does (index.html holds a root for each screen) */
 :is(#menu, #lobby, #editor, #limited, #drafting, #campaign) > * { animation: box-in .18s ease-out; }
-/* A page that starts a match dims and blurs under the rising coin. The board then fades in over it when its seats are drawn (match/entry.ts).
+/* A page that starts a match dims and blurs under the rising coin. The board then fades in over it when its seats are drawn (match/matchentry.ts).
    The page is fixed where it was scrolled to, so the board can be drawn while it dims. The board comes later in the page, so it is drawn on top */
-.to-match { position: fixed; inset: var(--scrolled, 0) 0 auto; pointer-events: none; animation: to-match .5s ease-out forwards; }
+.to-match { position: fixed; inset: var(--scrolled, 0) 0 auto; pointer-events: none; animation: to-match .3s ease-out forwards; }
 @keyframes to-match { to { filter: blur(6px) brightness(.3); } }
 html:has(.to-match) { overflow: hidden; }
 #match.held { opacity: 0; }
-/* The delay lets the board's first full draw pass before it starts to fade in */
-#match.arriving { animation: match-arrive .7s ease-out .12s both; }
+#match.arriving { animation: match-arrive .35s ease-out both; }
 @keyframes match-arrive { from { opacity: 0; } }
 /* Going back to an earlier screen shows it at once (screens.tsx) */
-html[data-back] :is(#menu, #lobby, #editor, #limited, #drafting, #campaign) > *, html[data-back] .modes .mode.plaque { animation: none; }
-/* A move through an ordered set, such as a Conquest tab or a step of the start menu, slides in the direction of the order (ui.ts eased) */
-html[data-way]::view-transition-old(page) { animation: .3s cubic-bezier(.2,.7,.3,1) both page-out; }
-html[data-way]::view-transition-new(page) { animation: .32s cubic-bezier(.2,.7,.3,1) both page-in; }
-html[data-way="back"]::view-transition-old(page) { animation-name: page-out-back; }
-html[data-way="back"]::view-transition-new(page) { animation-name: page-in-back; }
-/* A move to another page slides the same way, deeper pages to the left (main.ts render). The header has its own name, so it stays in place while the page under it slides */
+html[data-back] :is(#menu, #lobby, #editor, #limited, #drafting, #campaign) > *, html[data-back] :is(.modes .mode, .kind-card).plaque { animation: none; }
+/* A move to another page (main.ts render), or through an ordered set such as a campaign's tabs or a step of the start menu (ui.ts eased), slides in the direction of the order, deeper pages to the left. The header has its own name, so it stays in place while the page under it slides */
 :is(#menu, #lobby, #limited, #drafting, #campaign) { view-transition-name: screen; }
 :is(#menu, #lobby, #limited, #drafting, #campaign) :is(.page-head, .ph) { view-transition-name: head; }
+/* The links fixed at the foot of the start menu stay in place too, so they do not slide with the page */
+html:not([data-form="portrait"]) .forge-links.foot { view-transition-name: forge-links; }
 /* The name makes the header a stacking context, so it is raised for its popups to stay above the page */
 :where(.page-head, .ph) { position: relative; z-index: 30; }
-html[data-screen]::view-transition-old(screen), html[data-screen]::view-transition-old(page) { animation: .3s cubic-bezier(.2,.7,.3,1) both page-out; }
-html[data-screen]::view-transition-new(screen), html[data-screen]::view-transition-new(page) { animation: .32s cubic-bezier(.2,.7,.3,1) both page-in; }
-html[data-screen="back"]::view-transition-old(screen), html[data-screen="back"]::view-transition-old(page) { animation-name: page-out-back; }
-html[data-screen="back"]::view-transition-new(screen), html[data-screen="back"]::view-transition-new(page) { animation-name: page-in-back; }
+/* A dialog's close button is a quiet square with a drawn X, like the page's other icon buttons */
+.dk-close { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 9px; background: var(--surface-2); color: var(--muted); }
+.dk-close:hover { background: var(--line); color: var(--text); }
+.dk-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+html[data-way]::view-transition-old(page), html[data-screen]::view-transition-old(screen), html[data-screen]::view-transition-old(page) { animation: .3s cubic-bezier(.2,.7,.3,1) both page-out; }
+html[data-way]::view-transition-new(page), html[data-screen]::view-transition-new(screen), html[data-screen]::view-transition-new(page) { animation: .32s cubic-bezier(.2,.7,.3,1) both page-in; }
+html[data-way="back"]::view-transition-old(page), html[data-screen="back"]::view-transition-old(screen), html[data-screen="back"]::view-transition-old(page) { animation-name: page-out-back; }
+html[data-way="back"]::view-transition-new(page), html[data-screen="back"]::view-transition-new(screen), html[data-screen="back"]::view-transition-new(page) { animation-name: page-in-back; }
 html[data-screen]::view-transition-group(head) { animation-duration: .3s; }
 /* The slide replaces the rise. A zero duration, not none, so the rise does not play when the attribute is removed */
-html[data-screen] :is(#menu, #lobby, #limited, #drafting, #campaign) > *, html[data-screen] .modes .mode.plaque { animation-duration: 0s; animation-delay: 0s; }
+html[data-screen] :is(#menu, #lobby, #limited, #drafting, #campaign) > *, html[data-screen] :is(.modes .mode, .kind-card).plaque { animation-duration: 0s; animation-delay: 0s; }
 @keyframes page-out { to { opacity: 0; translate: -40px 0; } }
 @keyframes page-in { from { opacity: 0; translate: 40px 0; } }
 @keyframes page-out-back { to { opacity: 0; translate: 40px 0; } }
@@ -65,7 +65,7 @@ html[data-rail="back"]::view-transition-new(rail-page) { animation-name: rail-in
 @keyframes rail-in { from { opacity: 0; translate: 0 16px; } }
 @keyframes rail-out-back { to { opacity: 0; translate: 0 16px; } }
 @keyframes rail-in-back { from { opacity: 0; translate: 0 -16px; } }
-html[data-motion="reduced"] :is(.backdrop, .backdrop > *, .dialog, .card-menu, .deck-menu, .host-choice, .zone-panel, .zone-bar,
+html[data-motion="reduced"] :is(.backdrop, .backdrop > *, .dialog, .card-menu, .deck-menu, .land-set-menu, .host-choice, .zone-panel, .zone-bar,
   #menu > *, #lobby > *, #editor > *, #limited > *, #drafting > *, #campaign > *) { animation: none; }
 .backdrop[hidden] { display: none; }
 .backdrop { position: fixed; inset: 0; background: #0009; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 16px; z-index: 50; }
@@ -187,7 +187,6 @@ html:not([data-form="portrait"]) .dialog .dist-row .po-avatar { width: 78px; hei
 .dialog :is(.ordered-item, .lib-card).carried > :not(.order-number, .order-end) { visibility: hidden; }
 .dialog .order-ghost { position: fixed; z-index: 90; display: block; margin: 0; padding: 0; pointer-events: none; scale: 1.07; }
 .dialog .order-ghost.sb-list { overflow: visible; }
-/* Stops a drag from selecting text */
 .dialog :is(.ordered-item, .lib-card, .sb-row) { user-select: none; -webkit-user-select: none; }
 .dialog .order-ghost :is(.ordered-item, .lib-card, .sb-row) { cursor: grabbing; box-shadow: 0 20px 34px #000b, 0 4px 10px #0008; }
 .dialog .order-ghost :is(.order-number, .order-end, .order-nudge) { display: none; }
@@ -241,7 +240,7 @@ html:not([data-form="portrait"]) .dialog .ordered:not(.listed) { --fit: 1.5; }
 .dialog .listed .ordered-item.selected { transform: none; outline: none; background: color-mix(in srgb, var(--accent-2) 9%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent-2); }
 .dialog .listed .order-number { position: static; grid-area: 1 / 1; width: 24px; height: 24px; box-sizing: border-box; }
 .dialog .listed .card-host { grid-area: 1 / 2; display: flex; }
-.dialog .listed .card { --fit: 1; width: 40px; height: 56px; }
+.dialog .listed .card { --fit: 1; --card-w: 40px; --card-h: 56px; }
 /* At this size the card only shows which card it is. The board's marks on it would cover the picture. */
 .dialog .listed .card :is(.pt, .badges, .sick, .count, .corner, .cost-badge, .kind-tag) { display: none; }
 .dialog .listed .ability { grid-area: 1 / 3; min-width: 0; display: grid; gap: 2px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: inherit; }
@@ -318,31 +317,26 @@ html:has(:is(.backdrop.on-board, .reveal-back.on-board):not([hidden])) :is(.back
 .backdrop.on-board .options:not(.ordered) { max-height: calc(100vh - 230px); overflow-y: auto; justify-content: center; gap: 14px; padding: 22px 14px 14px; scrollbar-width: thin; scrollbar-color: #ffffff4d #ffffff0d; }
 .backdrop.on-board .options.more { -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 60px), transparent); mask-image: linear-gradient(180deg, #000 calc(100% - 60px), transparent); }
 /* On the board, a row of abilities shows each card large enough to recognise */
-.backdrop.on-board .listed .card { width: 54px; height: 76px; }
+.backdrop.on-board .listed .card { --card-w: 54px; --card-h: 76px; }
 
 /* A card drawn by the board's own code is placed in its own holder. The holder takes no part in the layout. */
 .card-host { display: contents; }
 
-/* Putting cards back on the library. The top and the bottom are on each side of the pile. A card further from the pile is nearer to that end. */
+/* Putting cards back on the library. The top and the bottom of the library are panels. Between them is the number of library cards that stay where they are. */
 .manipulate { display: grid; gap: 12px; justify-items: center; }
-.lib-row { --fit: 1.3; display: flex; align-items: flex-start; justify-content: center; gap: 22px; padding: 4px 6px 30px; }
-.lib-side { display: grid; justify-items: center; }
-.lib-cards { display: flex; flex-wrap: wrap; gap: 14px; }
+.lib-row { --fit: 1.3; display: flex; align-items: stretch; justify-content: center; gap: 18px; padding: 4px 6px 8px; }
+.lib-side { display: grid; align-content: start; justify-items: center; padding: 12px 16px 18px; border: 1px solid var(--line-bright); border-radius: 12px; background: #ffffff07; }
+.lib-head { margin: 0 0 12px; font-size: 13px; font-weight: 700; text-align: center; }
+.lib-head small { display: block; margin-top: 2px; white-space: nowrap; font-size: 11px; font-weight: 500; color: var(--muted); }
+.lib-cards { display: flex; gap: 14px; }
 .lib-card { position: relative; cursor: grab; }
 .lib-card:active { cursor: grabbing; }
 .dialog .lib-side.top .lib-card:first-child .order-number { background: var(--brass); border-color: var(--accent); color: var(--on-brass); }
-.dialog .lib-side.bottom .order-end { color: var(--muted); }
 /* An empty end is shown as a drop target the size of a card */
 .lib-slot { display: block; box-sizing: border-box; width: calc(var(--card-w) * var(--fit)); height: calc(var(--card-h) * var(--fit)); border: 1px dashed var(--line-bright); border-radius: var(--radius); }
-.lib-pile { position: relative; flex: none; width: calc(var(--card-w) * var(--fit, 1)); height: calc(var(--card-h) * var(--fit, 1)); }
-.lib-pile i { position: absolute; inset: 0; box-sizing: border-box; border-radius: var(--radius); border: 2px solid var(--back-edge);
-  background: var(--sleeve, none) center / cover, repeating-linear-gradient(45deg, var(--back-a) 0 6px, var(--back-b) 6px 12px); }
-.lib-pile i:nth-child(1) { translate: -6px 6px; filter: brightness(.45); }
-.lib-pile i:nth-child(2) { translate: -3px 3px; filter: brightness(.7); }
-.lib-pile i:nth-child(3) { box-shadow: 0 10px 22px #000c; }
-.lib-count { position: absolute; z-index: 2; right: -8px; bottom: -8px; min-width: 24px; height: 22px; box-sizing: border-box; padding: 0 6px; display: grid; place-items: center;
-  border-radius: 11px; background: var(--surface); border: 1px solid var(--line-bright); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.lib-name { position: absolute; left: 50%; top: calc(100% + 9px); transform: translateX(-50%); font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; color: var(--muted); }
+.lib-rest { flex: none; align-self: center; max-width: 96px; margin: 0; display: grid; justify-items: center; gap: 6px; font-size: 11.5px; line-height: 1.25; text-align: center; color: var(--muted); }
+.lib-rest i { width: 1px; height: 46px; background: linear-gradient(var(--line-bright) 50%, transparent 0) 0 0 / 1px 6px; }
+.lib-rest b { font-size: 20px; color: var(--text); }
 /* The actions for one clicked card are a menu at the pointer, as on desktop, not a dialog */
 .card-menu { position: fixed; min-width: 220px; max-width: min(420px, calc(100vw - 16px)); padding: 6px; display: grid; gap: 1px; background: var(--surface); border: 1px solid var(--line-bright); border-radius: 10px; box-shadow: 0 14px 36px #000c; }
 .card-menu-title { margin: 2px 8px 5px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -382,14 +376,43 @@ html:not([data-form="portrait"]) .game-menu.dev { overflow: visible; }
 .playmat-choice .brightness { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
 .playmat-choice .seg { border-radius: 7px; }
 .playmat-choice .seg button { padding: 5px 12px; font-size: 12.5px; }
-.playmat-picker .mats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.playmat-picker { width: 400px; overflow-y: auto; }
+.playmat-picker .mats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .game-menu .card-menu-item.on { background: var(--surface-3); }
 /* The game menu's rows are shaded only under the pointer. Divider lines group them: the table, passing, the match, dev mode. */
 .game-menu .card-menu-item { align-items: center; }
 .game-menu .card-menu-item:nth-of-type(even):not(:hover, :focus-visible, .on) { background: none; }
 .card-menu-sep { height: 1px; margin: 5px 4px; background: var(--line); }
+/* A spell's optional costs are ticked in the menu, then cast with its button (match/questions.tsx CostMenu) */
+.card-menu-item:has(> input[type="checkbox"]) { align-items: center; cursor: pointer; }
+.card-menu-item > input[type="checkbox"] { margin: 0; accent-color: var(--accent-2); }
+.card-menu-actions { display: flex; justify-content: flex-end; padding: 8px 4px 2px; }
 .menu-icon { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
 .menu-icon.end { margin-left: auto; color: var(--faint); }
 .game-menu .concede { color: var(--concede); }
 .game-menu .concede .menu-icon { color: currentColor; }
 .game-menu .dev-entry { color: var(--muted); }
+
+/* The page's dropdown (select.tsx). Its menu is placed against the window, so no panel clips it */
+.select { display: inline-flex; min-width: 0; }
+.select-button { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; background: var(--surface-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 5px 10px 5px 12px; font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
+.select-button .pre { color: var(--muted); }
+.select-button .val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.select-button svg { flex: none; width: 9px; height: 9px; fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.select-button:hover:not(:disabled) { border-color: var(--line-bright); }
+.select-button[aria-expanded="true"] { border-color: var(--accent-2); box-shadow: 0 0 0 3px var(--accent-soft); }
+.select-button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.select-button:disabled { opacity: .5; cursor: default; }
+.select-button.pill { background: var(--accent-soft); border-color: var(--accent-2); border-radius: 999px; }
+.select-button.pill svg { stroke: var(--accent-2); }
+.select-menu { position: fixed; z-index: 70; box-sizing: border-box; max-width: calc(100vw - 16px); max-height: min(360px, 60vh); overflow-y: auto; padding: 5px;
+  display: grid; gap: 1px; background: var(--surface); border: 1px solid var(--line-bright); border-radius: 10px; box-shadow: 0 12px 32px #000a; animation: menu-in .12s cubic-bezier(.2,.7,.3,1); }
+.select-menu .head { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); padding: 6px 8px 2px; }
+.select-menu .opt { display: flex; align-items: center; gap: 6px; text-align: left; background: none; border: 0; border-radius: 7px; padding: 6px 10px 6px 6px;
+  font: inherit; font-size: 13px; color: var(--text); white-space: nowrap; cursor: pointer; }
+.select-menu .opt .tick { flex: none; width: 14px; color: var(--accent-2); font-size: 12px; }
+.select-menu .opt.active { background: var(--surface-2); }
+.select-menu .opt[aria-selected="true"] { color: var(--accent-2); font-weight: 700; }
+html[data-form="portrait"] .select-menu .opt { min-height: 40px; font-size: 15px; }
+html[data-motion="reduced"] .select-menu { animation: none; }

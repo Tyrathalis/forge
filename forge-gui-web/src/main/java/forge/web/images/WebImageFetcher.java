@@ -1,5 +1,6 @@
 package forge.web.images;
 
+import forge.gui.FThreads;
 import forge.gui.GuiBase;
 import forge.localinstance.properties.ForgeConstants;
 import forge.util.IHasForgeLog;
@@ -13,42 +14,55 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 
 /**
  * Downloads missing card images into the shared image cache, like the desktop and mobile fetchers. It saves the bytes as they
- * arrive, because the browser decodes the picture itself. So neither desktop's ImageIO re-encoding nor mobile's FileHandle writing fits.
+ * arrive, because the browser decodes the picture itself, so neither desktop's ImageIO re-encoding nor mobile's FileHandle writing fits.
  */
 public final class WebImageFetcher extends ImageFetcher implements IHasForgeLog {
     @Override
     protected Runnable getDownloadTask(final String[] downloadUrls, final String destPath, final Runnable notifyObservers) {
         return () -> {
+            // As in desktop and mobile, observers hear only of a picture that arrived
             for (final String url : downloadUrls) {
-                try {
-                    if (download(url.replace("PLANECHASEBG:", ""), destPath)) {
-                        GuiBase.getInterface().invokeInEdtLater(notifyObservers);
-                        return;
-                    }
-                } catch (final IOException e) {
-                    netLog.warn("Card image download failed for {}: {}", url, e.getMessage());
+                if (fetch(url.replace("PLANECHASEBG:", ""), destPath)) {
+                    FThreads.invokeInEdtLater(notifyObservers);
+                    return;
                 }
             }
         };
     }
 
-    private static boolean download(final String urlToDownload, final String destPath) throws IOException {
-        if ((disableHostedDownload && urlToDownload.startsWith(ForgeConstants.URL_CARDFORGE)) || ScryfallRateLimiter.shouldSkip(urlToDownload)) {
+    /** Like desktop, a token address that fails to connect is tried again without its set code. */
+    private boolean fetch(final String url, final String destPath) {
+        try {
+            return download(url, savedAt(url, destPath));
+        } catch (final IOException e) {
+            netLog.warn("Card image download failed for {}: {}", url, e.getMessage());
+        }
+        final int set = url.lastIndexOf('_');
+        final int type = url.lastIndexOf('.');
+        if (!url.contains("tokens") || set < 0 || set > type) {
             return false;
         }
-        final boolean scryfall = urlToDownload.startsWith(ForgeConstants.URL_PIC_SCRYFALL_DOWNLOAD) || urlToDownload.startsWith(ForgeConstants.URL_SCRYFALL_CDN);
-        String path = urlToDownload.contains(".fullborder.") || scryfall ? TextUtil.fastReplace(destPath, ".full.", ".fullborder.") : destPath;
-        // An art crop keeps its name, because renaming it to .fullborder hides it from the sleeve cache
-        if (!path.contains(".full") && !path.contains(".artcrop") && scryfall
-                && !destPath.startsWith(ForgeConstants.CACHE_TOKEN_PICS_DIR) && !destPath.startsWith(ForgeConstants.CACHE_PLANECHASE_PICS_DIR)) {
-            path = path.replace(".jpg", ".fullborder.jpg");
+        final String setless = url.substring(0, set) + url.substring(type);
+        try {
+            return download(setless, savedAt(setless, destPath));
+        } catch (final IOException e) {
+            netLog.warn("Card image download failed for {}: {}", setless, e.getMessage());
+            return false;
         }
-        ScryfallRateLimiter.acquire(urlToDownload);
-        final HttpURLConnection c = (HttpURLConnection) new URL(urlToDownload).openConnection();
+    }
+
+    /** Saves the picture at url to path. Returns false when the address is skipped, refused or empty. */
+    private static boolean download(final String url, final String path) throws IOException {
+        if ((disableHostedDownload && url.startsWith(ForgeConstants.URL_CARDFORGE)) || ScryfallRateLimiter.shouldSkip(url)) {
+            return false;
+        }
+        ScryfallRateLimiter.acquire(url);
+        final HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
             c.setRequestProperty("Accept", "*/*");
             c.setRequestProperty("User-Agent", GuiBase.getInterface().getUserAgent());
@@ -56,12 +70,12 @@ public final class WebImageFetcher extends ImageFetcher implements IHasForgeLog 
             c.setReadTimeout(30000);
             final int code = c.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {
-                ScryfallRateLimiter.noteIfRateLimited(code, urlToDownload, c.getHeaderField("Retry-After"));
+                ScryfallRateLimiter.noteIfRateLimited(code, url, c.getHeaderField("Retry-After"));
                 return false;
             }
             // Written to a temporary file first, so nothing reads a partial file
-            final Path target = Path.of(path);
-            final Path tmp = Path.of(path + ".tmp");
+            final Path target = Paths.get(path);
+            final Path tmp = Paths.get(path + ".tmp");
             Files.createDirectories(target.getParent());
             try (InputStream in = c.getInputStream()) {
                 Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
@@ -75,5 +89,17 @@ public final class WebImageFetcher extends ImageFetcher implements IHasForgeLog 
         } finally {
             c.disconnect();
         }
+    }
+
+    /** Scryfall's pictures have a border, so they are saved under the .fullborder name that Forge looks for first. */
+    private static String savedAt(final String url, final String destPath) {
+        final boolean scryfall = url.startsWith(ForgeConstants.URL_PIC_SCRYFALL_DOWNLOAD) || url.startsWith(ForgeConstants.URL_SCRYFALL_CDN);
+        final String path = url.contains(".fullborder.") || scryfall ? TextUtil.fastReplace(destPath, ".full.", ".fullborder.") : destPath;
+        // An art crop keeps its name, because renaming it to .fullborder hides it from the sleeve cache
+        if (!path.contains(".full") && !path.contains(".artcrop") && scryfall
+                && !destPath.startsWith(ForgeConstants.CACHE_TOKEN_PICS_DIR) && !destPath.startsWith(ForgeConstants.CACHE_PLANECHASE_PICS_DIR)) {
+            return path.replace(".jpg", ".fullborder.jpg");
+        }
+        return path;
     }
 }

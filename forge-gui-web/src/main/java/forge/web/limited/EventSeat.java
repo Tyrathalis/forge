@@ -6,20 +6,23 @@ import forge.gamemodes.match.GameLobby;
 import forge.gamemodes.net.EventFormat;
 import forge.gamemodes.net.NetworkEventView;
 import forge.gamemodes.net.server.ServerGameLobby;
+import forge.item.PaperCard;
 import forge.model.FModel;
 import forge.util.storage.IStorage;
 import forge.web.WebGuiBase;
 import forge.web.WebSession;
 import forge.web.WebSession.Setup;
 import forge.web.deck.DeckCatalog;
-import forge.web.deck.DeckSession;
+import forge.web.deck.DeckWorkspace;
 import forge.web.deck.DeckStore;
 import forge.web.lobby.Lobby;
-import forge.web.match.LocalGame;
+import forge.web.match.NetplaySeat;
 import forge.web.match.WebGuiGame;
 import forge.web.protocol.BrowserChannel;
 import forge.web.protocol.ToBrowser.DraftState;
+import forge.web.protocol.ToBrowser.PacksOpened;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 /** One session's seat in its table's draft or sealed event. It tracks the draft it picks in, the pool it is dealt, and its player leaving and returning. */
@@ -27,8 +30,8 @@ public final class EventSeat {
     private final WebSession session;
     private final WebGuiBase ui;
     private final Lobby lobby;
-    private final DeckSession decks;
-    private final LocalGame local;
+    private final DeckWorkspace decks;
+    private final NetplaySeat local;
     /** The host's table, for any seat. Every seat's session runs in the host's process, where the draft runs. */
     private final Supplier<ServerGameLobby> hostTable;
     private final Runnable seatsChanged;
@@ -38,7 +41,7 @@ public final class EventSeat {
     private volatile boolean reportedGone;
     private volatile boolean toldDrafting;
 
-    public EventSeat(final WebSession session, final WebGuiBase ui, final Lobby lobby, final DeckSession decks, final LocalGame local,
+    public EventSeat(final WebSession session, final WebGuiBase ui, final Lobby lobby, final DeckWorkspace decks, final NetplaySeat local,
             final Supplier<ServerGameLobby> hostTable, final Runnable seatsChanged) {
         this.session = session;
         this.ui = ui;
@@ -151,6 +154,11 @@ public final class EventSeat {
         final NetworkEventView event = eventView();
         final GameType type = event != null && event.getFormat() == EventFormat.SEALED ? GameType.Sealed : GameType.Draft;
         final BrowserChannel b = session.browser();
+        if (type == GameType.Sealed) {
+            final List<PaperCard> cards = pool.getAllCardsInASinglePool().toFlatList();
+            // An online event does not record how many packs a sealed pool opened. A pack holds about 14 cards
+            session.tell(new PacksOpened(event.getProductDescription(), Math.max(1, Math.round(cards.size() / 14f)), WebGuiBase.boosterImageOf(cards)));
+        }
         if (session.hosting()) {
             final IStorage<Deck> eventDecks = FModel.getDecks().getNetworkEventDecks();
             final Deck kept;

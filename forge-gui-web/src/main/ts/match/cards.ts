@@ -4,14 +4,14 @@ import { combatShown, commanderTax, deref, game, stateOf, type Model } from '../
 import { hoverable, inspectCard } from '../preview';
 import { longPress } from '../press';
 import { abilityUrl, cardImageSrc, hideOnError, noImageOnError, setImage, setSymbolText, smallImage } from '../images';
-import { playerSleeveUrl, cssUrl } from '../looks';
+import { playerSleeveUrl, cssUrl } from '../avatarsleeves';
 import { reconcile } from './reconcile';
 import { q, playOnce, replay, make, reducedMotion } from '../dom';
 import type { CardView, KeywordText, PlayerView, Ref } from '../protocol';
 import { t } from '../text';
 import { drawStickers } from './stickers';
 import { ICONS, iconSvg } from '../icons';
-import { frameColour, ptShift } from './rules';
+import { frameColour, ptShift } from './gamerules';
 
 /** A tapped card is drawn rotated and at this scale (board.css). */
 export const TAPPED_SCALE = 0.9;
@@ -95,7 +95,7 @@ export function updateCard(el: HTMLElement, model: Model, card: CardView): void 
   q(el, '.combat-tag').textContent = blockThis ? t('lblWebPortraitBlockingThis') : '';
   el.classList.toggle('blocking', !!card.Blocking);
   el.classList.toggle('phased', !!card.PhasedOut);
-  q(el, '.phase-tag').textContent = card.PhasedOut ? t('lblWebCardPhasedOut') : '';
+  q(el, '.phase-tag').textContent = card.PhasedOut ? t('lblPhasedOut') : '';
   // The chains animate on and off when the card is detained or released. A newly drawn board shows them without animation
   const detained = !!card.Detained;
   if (el.dataset.detained !== undefined && (el.dataset.detained === '1') !== detained && el.closest('.battlefield') && !reducedMotion()) {
@@ -103,9 +103,9 @@ export function updateCard(el: HTMLElement, model: Model, card: CardView): void 
   }
   el.dataset.detained = detained ? '1' : '';
   el.classList.toggle('detained', detained);
-  // The board shows a small copy of the image. The preview (data-zoom) uses the full image
+  // The board shows a small copy of the image, unless the board is zoomed (boardzoom.ts). The preview (data-zoom) uses the full image
   const src = cardImageSrc(model, card);
-  const small = visible ? smallImage(src) : '';
+  const small = !visible ? '' : el.closest('.seat.zoomed') ? src : smallImage(src);
   if (setImage(q<HTMLImageElement>(el, 'img'), small)) {
     el.classList.remove('noimg');
   }
@@ -123,19 +123,16 @@ export function updateCard(el: HTMLElement, model: Model, card: CardView): void 
   setCost(q(el, '.cost'), visible ? state.ManaCost ?? '' : '');
   // A commander in the command zone costs its tax extra, so the cost badge includes the tax
   const tax = card.Zone === 'Command' ? commanderTax(deref(model, card.Owner) as PlayerView | undefined, card) : 0;
-  const badge = q(el, '.cost-badge');
-  setCost(badge, visible ? withTax(state.ManaCost ?? '', tax) : '', true);
-  // Marks a cost changed from the printed cost by a perpetual effect or a commander's tax
-  const perpetual = state.OriginalManaCost !== undefined && (state.ManaCost ?? '') !== state.OriginalManaCost;
-  badge.classList.toggle('changed', visible && (tax > 0 || perpetual));
+  setCost(q(el, '.cost-badge'), visible ? withTax(state.ManaCost ?? '', tax) : '', true);
   q(el, '.type').textContent = type;
   el.dataset.frame = visible ? frameColour(state.Colors ?? 0, type) : '';
   const pt = q(el, '.pt');
   const creature = /Creature/.test(type);
   const damage = card.Damage ?? 0;
   const power = creature ? `${state.Power ?? 0}/` : '';
-  // A battle is drawn sideways, as it is printed and as every other client draws it
+  // A battle or a plane is drawn sideways, as it is printed
   el.classList.toggle('battle', /Battle/.test(type));
+  el.classList.toggle('sideways', /Battle/.test(type) || (visible && card.GamePieceType === 'PLANAR'));
   // Damage is subtracted from the toughness shown, as a player counts it. It is not listed separately
   const toughness = creature ? `${(state.Toughness ?? 0) - damage}`
     : /Planeswalker/.test(type) ? `${state.Loyalty ?? ''}`

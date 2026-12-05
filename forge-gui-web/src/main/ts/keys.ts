@@ -1,12 +1,13 @@
 // Decides what each key does, checking the top layer first, so a key does exactly one thing. Escape is the exception: a Preact dialog or menu closes on it by itself
 
 import { cardMenu, cardPrompt, oldestRequest, stackPick, type Model } from './model';
+import { modes } from './campaign/modes';
 import type { UiState } from './ui';
 
 export type KeyCommand =
   | 'closeOptions' | 'closeConcede' | 'closeGameMenu' | 'closeVolume' | 'closeStackMenu' | 'closeStops' | 'closeZones' | 'closePicker' | 'declineHostChoice'
   | 'ok' | 'cancel' | 'nextFace' | 'cardText' | 'startMatch'
-  | 'closeCardMenu' | `pickCardMenu${Digit}` | 'closeReveal' | 'confirmRequest' | 'foldRequest' | 'unfoldRequest' | 'editorUndo' | 'closeImporter' | 'closeBrowse'
+  | 'closeCardMenu' | `pickCardMenu${Digit}` | `pickChoice${Digit}` | 'continueScene' | 'castWithoutCost' | 'castWithCost' | 'closeReveal' | 'confirmRequest' | 'foldRequest' | 'unfoldRequest' | 'editorUndo' | 'closeImporter' | 'closeBrowse' | 'back'
   | ShortcutCommand;
 
 /** What each of Forge's shortcut preferences does on the web. Alpha strike is a prompt button, so it is handled with the prompt's keys. */
@@ -138,8 +139,8 @@ export function keyCommand(press: KeyPress, model: Model, ui: UiState, keys: Key
   if (ui.concedeAsk) {
     return escape ? 'closeConcede' : null;
   }
-  // The options can open on any page, and the yield dialog opened from them is drawn on top
-  if (ui.gameMenu === 'stops' || (model.screen === 'playing' && ui.gameMenu)) {
+  // The options can open on any page, and the yield and Excluded Sets dialogs opened from them are drawn on top
+  if (ui.gameMenu === 'stops' || ui.gameMenu === 'excludedSets' || (model.screen === 'playing' && ui.gameMenu)) {
     return escape ? 'closeGameMenu' : null;
   }
   if (ui.optionsOpen) {
@@ -154,6 +155,16 @@ export function keyCommand(press: KeyPress, model: Model, ui: UiState, keys: Key
     }
     if (model.screen === 'setup' && ui.picker) {
       return escape ? 'closePicker' : null;
+    }
+    // Escape outside a match goes back one step of the page's trail, as its Back button does
+    if (escape && !press.typing) {
+      return 'back';
+    }
+    // A campaign's scene takes the number keys and OK
+    const options = modes().map(m => m.sceneKeys?.(model, ui) ?? null).find(o => o !== null);
+    if (options && !press.typing && !ui.volumeOpen) {
+      if (/^[1-9]$/.test(key)) return options[Number(key) - 1]?.enabled ? `pickChoice${key as Digit}` : null;
+      if (ok && !options.length) return 'continueScene';
     }
     const table = model.lobby;
     return !press.typing && model.screen === 'setup' && key === 'Enter' && table?.host && table.canStart
@@ -190,6 +201,10 @@ export function keyCommand(press: KeyPress, model: Model, ui: UiState, keys: Key
     return /^[1-9]$/.test(key) && Number(key) <= menu.options.length ? `pickCardMenu${key as Digit}` : null;
   }
   const request = oldestRequest(model);
+  // Optional costs cannot be declined, so Escape does nothing, and a single cost's two items take 1 and 2
+  if (request?.kind === 'costs') {
+    return request.options.length !== 1 ? null : key === '1' ? 'castWithoutCost' : key === '2' ? 'castWithCost' : null;
+  }
   if (request?.kind === 'reveal' && (escape || ok)) {
     return 'closeReveal';
   }
@@ -200,8 +215,14 @@ export function keyCommand(press: KeyPress, model: Model, ui: UiState, keys: Key
   }
   // A request in a dialog is answered in the dialog. The prompt buttons under it get no keys
   const pick = stackPick(model);
-  if ((request && !pick) || model.spectating) {
+  if (request && !pick) {
     return null;
+  }
+  // A spectator's two buttons pause, step and change the speed, as on desktop. The concede shortcut asks to stop watching
+  if (model.spectating) {
+    if (ok && model.prompt?.ok?.enabled) return 'ok';
+    if (escape && model.prompt?.cancel?.enabled) return 'cancel';
+    return shortcut === 'SHORTCUT_CONCEDE' ? 'concede' : null;
   }
   // A pick from the stack is declined with the prompt's Cancel, if declining is allowed
   if (pick) {

@@ -7,22 +7,27 @@ import { changeUi, ui } from '../ui';
 import { normalize, rankByName } from '../search';
 import type { Actions } from '../actions';
 import type { Model } from '../model';
-import type { Bracket, DeckDetails, DeckMatches, DeckQuery, DeckSummary, Seat } from '../protocol';
+import type { Bracket, DeckDetails, DeckMatches, DeckQuery, DeckSummary, Format, Seat } from '../protocol';
 import { Between, FilterBar, type FilterKind, OneOf, rangeWords, Words, type Range } from './filters';
 import { t, type TextKey } from '../text';
-import { CardGroup, Curve, DECK_FORMATS, useDeckView } from './deckview';
+import { CardGroup, Curve, useDeckView } from './deckview';
+import { FormatMenu, groupsOf, isCardPool } from '../formatmenu';
 import { NewDeck } from './newdeck';
 import { NameTaken } from './nametaken';
 import { CloseButton } from '../dialog';
 import { useDebounced } from '../hooks';
+import { isPortrait } from '../form';
+import { Select } from '../select';
+import { artUrl } from '../images';
+import { cssUrl } from '../avatarsleeves';
 
 /** Each net-deck category is a separate source. They share one source button, which lists the categories under it. */
 const NET = 'net';
 const isNet = (source: string) => source.startsWith(`${NET} `);
 const netName = (source: string) => source.slice(NET.length + 1);
 type SortKey = 'name' | 'colors' | 'formats' | 'size' | 'legal' | 'bracket';
-const SORTS: [SortKey, TextKey][] = [['name', 'lblWebEditorSortName'], ['colors', 'lblWebEditorSortColour'], ['formats', 'lblWebFinderSortFormat'],
-  ['size', 'lblWebFinderSortSize'], ['legal', 'lblWebFinderSortLegalFirst'], ['bracket', 'lblWebFinderSortBracket']];
+const SORTS: [SortKey, TextKey][] = [['name', 'lblName'], ['colors', 'lblColor'], ['formats', 'lblFormat'],
+  ['size', 'lblWebFinderSortSize'], ['legal', 'lblWebFinderSortLegalFirst'], ['bracket', 'lblBracket']];
 
 /** The filters the server answers, because only the server reads every deck's cards. */
 type DeckQueryKind = DeckQuery['kind'];
@@ -55,9 +60,9 @@ interface DeckFilter {
   sort: SortKey;
 }
 
-/** The finder's starting filter. It covers every source, and only decks the lobby would accept. */
+/** The filter that Clear filters returns to: every source and every deck. */
 const FINDER_DEFAULTS: DeckFilter = {
-  query: '', source: 'all', colours: new Set(), cardFormat: 'any', legalOnly: true, bracket: null, card: null, sideboard: null,
+  query: '', source: 'all', colours: new Set(), cardFormat: 'any', legalOnly: false, bracket: null, card: null, sideboard: null,
   set: null, identity: null, colourCount: null, main: null, side: null, mana: null, folder: null, favourites: false, aiPlays: false, sort: 'name',
 };
 
@@ -149,7 +154,8 @@ export function DeckFinder({ model, actions, seat, close }: {
   const tableBracket = model.lobby?.format === 'Commander' && model.lobby.maxBracket < 5 ? model.lobby.maxBracket : null;
   // For a computer seat the finder opens on decks the computer plays in full. The player can widen this like any other filter
   const forComputer = seat?.seat.type === 'AI';
-  const [filter, setFilter] = useState<DeckFilter>(() => ({ ...FINDER_DEFAULTS, colours: new Set(), bracket: tableBracket, aiPlays: forComputer }));
+  // The finder opens on the player's own decks. With none yet, that source is not offered, so it opens on all of them
+  const [filter, setFilter] = useState<DeckFilter>(() => ({ ...FINDER_DEFAULTS, source: model.decks?.some(d => d.source === 'yours') ? 'yours' : 'all', colours: new Set(), bracket: tableBracket, aiPlays: forComputer }));
   const change = (part: Partial<DeckFilter>) => setFilter(f => ({ ...f, ...part }));
   const find = useRef<HTMLInputElement>(null);
 
@@ -168,9 +174,17 @@ export function DeckFinder({ model, actions, seat, close }: {
     setDeleting(false);
   }, [chosen]);
 
+  // From a seat, a double-click takes the deck. Away from a table it opens one of the player's own decks in the editor
   const use = (key = chosen) => {
-    if (key && seat) {
+    if (!key) return;
+    if (seat) {
       actions.setSeat(seat.index, { deck: key });
+      close();
+      return;
+    }
+    const deck = decks.find(d => d.key === key);
+    if (deck && !deck.readOnly && !deck.generated) {
+      actions.openEditor({ key, copy: false });
       close();
     }
   };
@@ -214,8 +228,10 @@ export function DeckFinder({ model, actions, seat, close }: {
     const m = model.deckMatches[kind];
     return m?.value === value ? keySet(m) : undefined;
   });
-  const kinds = finderKinds(model, decks, actions, format === 'Commander');
+  const kinds = finderKinds(model, decks, actions, format, !!seat);
   const sources = sourceCounts(decks);
+  // Net decks are always offered, as desktop lists them among its deck types. A Draft table plays only event pools
+  if (format !== 'Draft' && !sources.has(NET)) sources.set(NET, 0);
   const categories = new Map<string, number>();
   for (const d of decks) {
     if (isNet(d.source)) categories.set(d.source, (categories.get(d.source) ?? 0) + 1);
@@ -234,24 +250,21 @@ export function DeckFinder({ model, actions, seat, close }: {
     setChosen(pool[Math.floor(Math.random() * pool.length)].key);
     requestAnimationFrame(() => document.querySelector('.dk-hit[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' }));
   };
+  const listButtons = (
+    <>
+      <button class="random" disabled={!list.length} title={t('lblWebFinderRandomTip')} aria-label={t('lblRandomDeck')} onClick={random}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8.5" cy="8.5" r="1.2" /><circle cx="15.5" cy="15.5" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="15.5" cy="8.5" r="1.2" /><circle cx="8.5" cy="15.5" r="1.2" /></svg>
+        <span class="label">{t('lblRandomDeck')}</span>
+      </button>
+      <button class="new-deck" onClick={() => setAdding(true)}>+ {t('lblNewDeck')}</button>
+    </>
+  );
   return (
     <div class="finder-back">
       <div class="finder">
         <header class="finder-head">
           <h2>{seat ? t('lblWebLobbyChooseDeck') : t('lblDecks')}</h2>
           {forComputer && <span class="for-ai">{AI_ICON}{t('lblWebFinderForComputer', seat.seat.name ?? '')}</span>}
-          {!seat && (
-            <label class="legality set">
-              {t('lblFormat')}
-              <span class="pill-select"><select value={format} onChange={e => {
-                const next = e.currentTarget.value;
-                changeUi(u => { u.browse = { format: next }; });
-                actions.browseFormat(next);
-              }}>
-                {DECK_FORMATS.map(([id, name]) => <option key={id} value={id}>{t(name)}</option>)}
-              </select></span>
-            </label>
-          )}
           {/* A Limited table plays event pools. The host chooses whether pools from other events may also be played. */}
           {model.lobby?.limited?.activeEventId && (
             <label class="legality set">
@@ -259,8 +272,10 @@ export function DeckFinder({ model, actions, seat, close }: {
                 onChange={e => actions.eventDecksOnly(e.currentTarget.checked)} /> {t('lblWebFinderEventDecksOnly')}
             </label>
           )}
+          {/* A phone has no room for the source tabs, so it picks the source from a menu */}
+          <Select cls="source-pick" pill label={t('lblSource')} value={inNet ? NET : filter.source} change={source => change({ source })}
+            choices={[...sources].map(([id, count]) => ({ value: id, label: count > 0 ? `${sourceName(id)} ${count}` : sourceName(id) }))} />
           <span class="head-tools">
-            <button onClick={() => setAdding(true)}>{t('lblWebFinderNewDeck')}</button>
             <input ref={picker} type="file" accept=".dck" hidden onChange={e => {
               const picked = e.currentTarget.files?.[0];
               e.currentTarget.value = '';
@@ -277,23 +292,25 @@ export function DeckFinder({ model, actions, seat, close }: {
               {[...sources].map(([id, count]) => (
                 <button key={id} class="source" aria-pressed={id === NET ? inNet : id === filter.source}
                   onClick={() => change({ source: id })}>
-                  <span>{sourceName(id)}</span><span class="dk-count">{count}</span>
+                  <span>{sourceName(id)}</span>{count > 0 && <span class="dk-count">{count}</span>}
                 </button>
               ))}
-              {inNet && categories.size > 1 && (
+              {inNet && categories.size > 0 && (
                 <div class="net-cats">
-                  <button class="source" aria-pressed={filter.source === NET} onClick={() => change({ source: NET })}>
-                    <span>{t('lblWebFinderEveryCategory')}</span>
-                  </button>
+                  {categories.size > 1 && (
+                    <button class="source" aria-pressed={filter.source === NET} onClick={() => change({ source: NET })}>
+                      <span>{t('lblWebFinderEveryCategory')}</span>
+                    </button>
+                  )}
                   {[...categories].map(([id, count]) => (
                     <button key={id} class="source" aria-pressed={id === filter.source} onClick={() => change({ source: id })}>
                       <span>{netName(id)}</span><span class="dk-count">{count}</span>
                     </button>
                   ))}
+                  {/* Core asks for the category in a dialog on the host's screen, so only the host can answer it */}
+                  {model.host && <button class="get-net" onClick={() => actions.fetchNetDecks()}>{t('lblWebFinderNetDownloadMore')}</button>}
                 </div>
               )}
-              {/* Core asks for the category in a dialog on the host's screen, so only the host can answer it */}
-              <button class="get-net" hidden={!model.host} onClick={() => actions.fetchNetDecks()}>{t('lblWebFinderDownloadNetDecks')}</button>
             </section>
             {filter.source === 'generated' && model.deckGen && (
               <section class="gen-options">
@@ -309,7 +326,8 @@ export function DeckFinder({ model, actions, seat, close }: {
             )}
           </nav>
           <div class="results">
-            <FilterBar kinds={kinds} filter={filter} set={setFilter} clearAll={clearAll} narrowed={narrowed}>
+            {/* Finding and ordering come first, then every filter on its own line, then the count, as desktop lays out its deck lists */}
+            <div class="finder-find">
               <input ref={find} class="find" type="search" placeholder={t('lblWebFinderSearch')} autocomplete="off"
                 value={typed} onInput={e => setTyped(e.currentTarget.value)} />
               <ColourToggles label={t('lblColors')} colourless pressed={c => filter.colours.has(c)}
@@ -317,41 +335,48 @@ export function DeckFinder({ model, actions, seat, close }: {
                 title={(c, name) => t('lblWebFinderColourDecks', name, decks.filter(d => (d.colors ?? '').includes(c)).length)} />
               {/* A search orders the list by how well each name matches, so the sort is disabled until the search is cleared */}
               {normalize(filter.query)
-                ? <select class="sort-by" aria-label={t('lblSort')} disabled><option>{t('lblWebEditorSortBestMatch')}</option></select>
-                : <select class="sort-by" aria-label={t('lblSort')} value={filter.sort} onChange={e => change({ sort: e.currentTarget.value as SortKey })}>
-                    {SORTS.filter(([id]) => id !== 'bracket' || decks.some(d => d.bracket != null))
-                      .map(([id, name]) => <option key={id} value={id}>{t(name)}</option>)}
-                  </select>}
-              <button class="random" disabled={!list.length} title={t('lblWebFinderRandomTip')} onClick={random}>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8.5" cy="8.5" r="1.2" /><circle cx="15.5" cy="15.5" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="15.5" cy="8.5" r="1.2" /><circle cx="8.5" cy="15.5" r="1.2" /></svg>
-                {t('lblRandom')}
-              </button>
-            </FilterBar>
-            <p class="shown">{list.length === decks.length ? t('lblWebMenuDecksCount', decks.length) : t('lblWebFinderDeckCountOf', list.length, decks.length)}</p>
+                ? <Select cls="sort-by" label={t('lblSort')} disabled value="best" change={() => {}} choices={[{ value: 'best', label: t('lblWebSortBy', t('lblWebEditorSortBestMatch')) }]} />
+                : <Select cls="sort-by" label={t('lblSort')} value={filter.sort} change={sort => change({ sort })}
+                    choices={SORTS.filter(([id]) => id !== 'bracket' || decks.some(d => d.bracket != null)).map(([id, name]) => ({ value: id, label: t('lblWebSortBy', t(name)) }))} />}
+            </div>
+            <FilterBar kinds={kinds} filter={filter} set={setFilter} clearAll={clearAll} narrowed={narrowed} />
+            {/* On a phone the count ends the chip line, so it gives only the decks shown */}
+            <p class="shown">{list.length === decks.length || isPortrait() ? t('lblWebMenuDecksCount', list.length) : t('lblWebFinderDeckCountOf', list.length, decks.length)}</p>
             <div class="dk-hits">
               {list.length
                 ? list.map(d => <Hit key={d.key} deck={d} chosen={d.key === chosen} choose={() => setChosen(d.key)}
                   use={() => use(d.key)} source={filter.source === 'all'} forComputer={forComputer}
                   star={on => star(d.key, on)} />)
-                : <p class="none">{t('lblWebFinderNoMatch')}</p>}
+                : inNet && !categories.size ? (
+                  <div class="none net-empty">
+                    <h3>{t('lblWebFinderNetEmptyTitle')}</h3>
+                    <p>{t('lblWebFinderNetEmptyText')}</p>
+                    {model.host
+                      ? <button class="random" onClick={() => actions.fetchNetDecks()}>{t('lblWebFinderNetDownload')}</button>
+                      : <p>{t('lblWebFinderNetHostOnly')}</p>}
+                  </div>
+                ) : <p class="none">{t('lblWebFinderNoMatch')}</p>}
             </div>
           </div>
+          {/* The list's own buttons sit under it, as desktop puts its deck buttons under its list. A phone has one footer for every button */}
+          {!isPortrait() && <div class="finder-actions">{listButtons}</div>}
           <aside class="dk-chosen">
             {!chosen ? <p class="none">{t('lblWebFinderPickHint')}</p>
               : !details ? <p class="none">{t('lblWebFinderReading')}</p>
-                : <Chosen details={details} formats={summary?.formats} forComputer={forComputer} />}
+                : <Chosen details={details} listed={summary?.name} formats={summary?.formats} forComputer={forComputer} />}
           </aside>
         </div>
         <footer class="finder-foot">
-          {summary?.linked && summary.sourceUrl && (
+          {summary?.sourceUrl && (
             <span class="linked-line">
-              {summary.synced ? t('lblWebFinderFromSynced', summary.linked, ago(summary.synced)) : t('lblWebFinderFrom', summary.linked)}
+              {t('lblWebFinderFrom', t('lblWebDeckCatalogTheLink'))}
               <button class="small" onClick={() => importer({ url: summary.sourceUrl, sync: true })}>{t('lblWebFinderSyncNow')}</button>
             </span>
           )}
+          {isPortrait() && listButtons}
           {deleting && summary ? (
             <span class="delete-line">
-              <b>{t('lblWebEditorDeleteDeck', summary.name)}</b> {t('lblWebEditorCannotUndo')}
+              <b>{t('lblWebEventDeleteNamed', summary.name)}</b> {t('lblWebEditorCannotUndo')}
               <button onClick={() => setDeleting(false)}>{t('lblCancel')}</button>
               <button class="danger" onClick={() => {
                 actions.deleteDeck(summary.key);
@@ -360,8 +385,7 @@ export function DeckFinder({ model, actions, seat, close }: {
               }}>{t('lblDelete')}</button>
             </span>
           ) : deletable && <button class="delete-deck" onClick={() => setDeleting(true)}>{t('lblDelete')}</button>}
-          <button class="cancel" onClick={close}>{t('lblCancel')}</button>
-          {seat
+            {seat
             ? <>
                 <button disabled={!chosen} onClick={edit}>{summary?.readOnly ? t('lblWebFinderEditCopy') : t('lblEdit')}</button>
                 <button class="use primary" disabled={!chosen} onClick={() => use()}>{t('lblWebFinderUseDeck')}</button>
@@ -382,12 +406,28 @@ export function DeckFinder({ model, actions, seat, close }: {
 const KEY_SETS = new WeakMap<DeckMatches, ReadonlySet<string>>();
 const keySet = (m: DeckMatches) => KEY_SETS.get(m) ?? KEY_SETS.set(m, new Set(m.keys)).get(m)!;
 
-function finderKinds(model: Model, decks: readonly DeckSummary[], actions: Actions, commander: boolean): FilterKind<DeckFilter>[] {
+/** format is the game whose decks are listed. atSeat means a lobby seat opened the finder, so its table decides the format. */
+function finderKinds(model: Model, decks: readonly DeckSummary[], actions: Actions, format: string, atSeat: boolean): FilterKind<DeckFilter>[] {
+  const commander = format === 'Commander';
   const legality = t('lblWebFilterGroupLegality');
   const contents = t('lblWebFilterGroupContents');
   const colourSize = t('lblWebFilterGroupColourSize');
   const yours = t('lblWebFilterGroupYours');
   const fromTable = t('lblWebFilterTable');
+  const tableFormat = atSeat || !!model.deckCardPool;
+  // Momir Basic and MoJhoSto deal their own decks, so they have none to list
+  const finderFormats = groupsOf(model.formats.filter(x => x.deckCards != null));
+  const familyOf = (id: string) => model.formats.find(x => x.id === id)?.name ?? id;
+  const browse = (next: string) => {
+    if (next === format) return;
+    changeUi(u => { u.browse = { format: next }; });
+    actions.browseFormat(next);
+  };
+  // A legality format lists Constructed decks legal in it. Any other entry lists that game's own decks
+  const pickFormat = (f: DeckFilter, x: Format): DeckFilter => {
+    browse(isCardPool(x) ? 'Constructed' : x.id);
+    return { ...f, cardFormat: isCardPool(x) ? x.id : 'any' };
+  };
   const range = (id: string, group: string, label: string, get: (f: DeckFilter) => Range,
     put: (f: DeckFilter, r: Range) => DeckFilter): FilterKind<DeckFilter> => ({
     id, group, label,
@@ -412,26 +452,38 @@ function finderKinds(model: Model, decks: readonly DeckSummary[], actions: Actio
   }
   const kinds: FilterKind<DeckFilter>[] = [
     {
-      id: 'legal', group: legality, label: t('lblWebFinderLegalIn'),
-      chip: f => model.deckCardPool ?? (f.cardFormat === 'any' ? null : f.cardFormat),
-      // The lobby's card pool is a rule of the match. It is shown here but can only be changed in the lobby
-      from: () => (model.deckCardPool ? fromTable : null),
-      fixed: () => !!model.deckCardPool,
+      // Some format always applies, so the chip is always shown. A seat's table decides it, and it can only be changed in the lobby
+      id: 'format', group: legality, label: t('lblFormat'),
+      chip: f => model.deckCardPool ?? (f.cardFormat === 'any' ? familyOf(format) : f.cardFormat),
+      from: () => (tableFormat ? fromTable : null),
+      fixed: f => tableFormat || f.cardFormat === 'any',
       clear: f => ({ ...f, cardFormat: 'any' }),
-      panel: (f, set, done) => (model.deckCardPool
+      panel: (f, set, done) => (tableFormat
         ? <p class="fnote">{t('lblWebFilterSetAtTable')}</p>
-        : <OneOf options={model.cardFormats.map(n => [n, n] as const)} value={f.cardFormat} pick={v => { set({ ...f, cardFormat: v }); done(); }} />),
+        : <FormatMenu groups={finderFormats} chosen={f.cardFormat === 'any' ? model.formats.find(x => !isCardPool(x) && x.id === format)
+          : model.formats.find(x => isCardPool(x) && x.id === f.cardFormat)} pick={x => { set(pickFormat(f, x)); done(); }} />),
     },
+    // A phone has no room for the colour buttons beside the search, so the colours are a filter like any other
+    ...(isPortrait() ? [{
+      id: 'colours', group: colourSize, label: t('lblColors'),
+      chip: (f: DeckFilter) => (f.colours.size ? [...f.colours].join('') : t('lblAny')),
+      fixed: (f: DeckFilter) => !f.colours.size,
+      clear: (f: DeckFilter) => ({ ...f, colours: new Set<string>() }),
+      panel: (f: DeckFilter, set: (next: DeckFilter) => void) => (
+        <ColourToggles label={t('lblColors')} colourless pressed={c => f.colours.has(c)} toggle={c => set({ ...f, colours: toggled(f.colours, c) })}
+          title={(c, name) => t('lblWebFinderColourDecks', name, decks.filter(d => (d.colors ?? '').includes(c)).length)} />
+      ),
+    }] : []),
     {
       id: 'illegal', group: legality, label: t('lblWebFilterIllegalDecks'),
-      chip: f => (f.legalOnly ? null : t('lblWebFilterShown')),
-      clear: f => ({ ...f, legalOnly: true }),
+      chip: f => (f.legalOnly ? t('lblWebFilterHidden') : null),
+      clear: f => ({ ...f, legalOnly: false }),
       panel: (f, set, done) => <OneOf options={[['show', t('lblWebFilterShown')], ['hide', t('lblWebFilterHidden')]] as const}
         value={f.legalOnly ? 'hide' : 'show'} pick={v => { set({ ...f, legalOnly: v === 'hide' }); done(); }} />,
     },
     {
       id: 'ai', group: legality, label: t('lblWebFilterAiSkips'),
-      chip: f => (f.aiPlays ? t('lblWebFilterAiSkipsNone') : null),
+      chip: f => (f.aiPlays ? t('lblNone') : null),
       clear: f => ({ ...f, aiPlays: false }),
       panel: (f, set, done) => <OneOf options={[['none', t('lblWebFilterAiSkipsOnlyNone')], ['any', t('lblWebFilterAiSkipsAny')]] as const}
         value={f.aiPlays ? 'none' : 'any'} pick={v => { set({ ...f, aiPlays: v === 'none' }); done(); }} />,
@@ -509,9 +561,14 @@ function Hit({ deck: d, chosen, choose, use, source, forComputer, star }: {
   if (d.generated) {
     return (
       <button class="dk-hit generated" aria-pressed={chosen} onClick={choose} onDblClick={use}>
+        {/* A generated deck cannot be starred. The space keeps its name in line with the decks around it */}
+        <span class="dk-star blank" aria-hidden="true" />
         <Title deck={d} />
         <span class="note">{d.note ?? ''}</span>
         {source && <span class="tag">{d.source}</span>}
+        {/* Empty size and legality columns keep the source tag in line with the decks around it */}
+        <span class="size" aria-hidden="true" />
+        <span class="legal blank" aria-hidden="true" />
       </button>
     );
   }
@@ -521,7 +578,7 @@ function Hit({ deck: d, chosen, choose, use, source, forComputer, star }: {
       {/* A row is a button, so the star inside it is a span that stops its click from reaching the row */}
       {(
         <span class={d.favourite ? 'dk-star on' : 'dk-star'} role="button" aria-pressed={!!d.favourite}
-          aria-label={t(d.favourite ? 'lblWebFinderUnstar' : 'lblWebFinderStar')} title={t(d.favourite ? 'lblWebFinderUnstar' : 'lblWebFinderStar')}
+          aria-label={t(d.favourite ? 'lblRemoveFavorites' : 'lblAddFavorites')} title={t(d.favourite ? 'lblRemoveFavorites' : 'lblAddFavorites')}
           onClick={e => { e.stopPropagation(); star(!d.favourite); }} onDblClick={e => e.stopPropagation()}>{d.favourite ? '\u2605' : '\u2606'}</span>
       )}
       <Title deck={d} />
@@ -547,22 +604,46 @@ function Title({ deck }: { deck: DeckSummary }) {
   );
 }
 
-function Chosen({ details, formats, forComputer }: { details: DeckDetails; formats?: string; forComputer: boolean }) {
+/** The head's tint, from the deck's first colour to its last. Five colours are gold, as a multicoloured card's frame is. A colourless deck has none. */
+function headTint(colors: string): Record<string, string> | undefined {
+  const letters = colors.replace(/[^WUBRG]/g, '');
+  if (!letters) return undefined;
+  const frame = (c: string) => `var(--frame-${letters.length > 4 ? 'M' : c})`;
+  return { '--tint-a': frame(letters[0]), '--tint-b': frame(letters[letters.length - 1]) };
+}
+
+/** A deck box drawn in CSS. The cover card's art covers its front, and the deck's tint colours its side and lid. */
+function DeckBox({ cover }: { cover: string }) {
+  return (
+    <span class="dk-box" aria-hidden="true" style={{ '--art': cssUrl(artUrl(cover)) }}>
+      <i class="lid" /><i class="side" /><i class="front" />
+    </span>
+  );
+}
+
+/** listed is the deck's name in the list. A generated deck is built without a name, so its details have none */
+function Chosen({ details, listed, formats, forComputer }: { details: DeckDetails; listed?: string; formats?: string; forComputer: boolean }) {
   const s = details.stats;
   // Game changers are marked in the card list, whether or not the bracket's reasons are open
   const changers = new Set(details.bracket?.reasons.find(r => r.kind === 'gameChangers')?.cards ?? []);
   const [cards, view] = useDeckView();
+  const tint = headTint(details.colors);
   return (
     <>
       <div class="dk-chosen-head">
-        <div class="dk-chosen-title">
-          <h3>{details.name} <span class="pips"><Pips colors={details.colors} /></span></h3>
-          <span class="seg view-seg" role="group" aria-label={t('lblWebEditorShowDeckAs')}>
-            <button aria-pressed={cards} onClick={() => view(true)}>{t('lblCards')}</button>
-            <button aria-pressed={!cards} onClick={() => view(false)}>{t('lblWebDraftList')}</button>
-          </span>
+        <div class={tint ? 'dk-banner' : 'dk-banner bare'} style={tint}>
+          {details.cover && <DeckBox cover={details.cover} />}
+          <div class="dk-banner-text">
+            <div class="dk-chosen-title">
+              <h3>{details.name || listed} <span class="pips"><Pips colors={details.colors} /></span></h3>
+              <span class="seg view-seg" role="group" aria-label={t('lblWebEditorShowDeckAs')}>
+                <button aria-pressed={cards} onClick={() => view(true)}>{t('lblCards')}</button>
+                <button aria-pressed={!cards} onClick={() => view(false)}>{t('lblWebDraftList')}</button>
+              </span>
+            </div>
+            <p class="sizes">{s.sideboard ? t('lblWebEditorSizes', s.total, s.sideboard, s.lands) : t('lblWebFinderSizesNoSideboard', s.total, s.lands)}</p>
+          </div>
         </div>
-        <p class="sizes">{s.sideboard ? t('lblWebEditorSizes', s.total, s.sideboard, s.lands) : t('lblWebFinderSizesNoSideboard', s.total, s.lands)}</p>
         <p class={details.problem ? 'verdict no' : 'verdict yes'}>{details.problem ?? t('lblWebFinderLegalForFormat')}</p>
         {formats && <p class="deck-formats">{formats}</p>}
         {forComputer && details.aiSkips && (
@@ -622,22 +703,12 @@ function BracketPanel({ bracket }: { bracket: Bracket }) {
               <b>{r.title} · {r.cards.length}</b>
               {r.raises > 0 && <span class="to">{t('lblWebBracketRaisesTo', r.raises)}</span>}
               <span class="cards">{r.cards.join(', ')}</span>
-              {r.why && <span class="because">{r.why}</span>}
             </div>
           ))}
-          {bracket.clear.length > 0 && <p class="clearline"><b>{t('lblWebBracketClear')}</b> {bracket.clear.join(', ')}</p>}
+          {bracket.clear.length > 0 && <p class="clearline"><b>{t('lblWebOptionsClear')}</b> {bracket.clear.join(', ')}</p>}
         </div>
       )}
     </div>
   );
 }
 
-function ago(millis: number): string {
-  const minutes = Math.round((Date.now() - millis) / 60000);
-  if (minutes < 2) return t('lblWebFinderJustNow');
-  if (minutes < 60) return t('lblWebFinderMinutesAgo', minutes);
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return t(hours === 1 ? 'lblWebFinderHourAgo' : 'lblWebFinderHoursAgo', hours);
-  const days = Math.round(hours / 24);
-  return t(days === 1 ? 'lblWebFinderDayAgo' : 'lblWebFinderDaysAgo', days);
-}

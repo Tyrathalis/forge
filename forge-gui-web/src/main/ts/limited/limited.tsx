@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Shelf } from '../shelf';
 import { StepForm } from '../stepform';
-import { draftCombo, draftSteps, draftTicket, sealedAction, sealedSteps, sealedTicket, type DraftValue, type SealedValue } from './setup';
+import { draftCombo, draftSteps, draftTicket, packCount, sealedAction, sealedProduct, sealedSteps, sealedTicket, type DraftValue, type SealedValue } from './setup';
+import { expectSealedIntro, sealedIntro } from './packintro';
 import { BackButton, backStep, HeadControls, PageHeader, PhoneHead, SetupHead, WAY_NAMES } from '../header';
 import { isPortrait } from '../form';
 import { COLOUR_NAMES, Pips } from '../symbols';
@@ -19,7 +20,7 @@ const GAMES = [1, 3, 5];
 
 export function Limited({ model, actions }: { model: Model; actions: Actions }) {
   const [creating, setCreating] = useState(false);
-  const draft = model.eventKind === 'draft';
+  const draft = model.eventKind === 'BOOSTER_DRAFT';
   const pools = (draft ? model.limitedPools?.draft : model.limitedPools?.sealed) ?? [];
   const pool = model.eventPool ? pools.find(p => p.name === model.eventPool) : undefined;
   const kind = draft ? t('lblDraft') : t('lblSealed');
@@ -79,7 +80,7 @@ function Events({ pools, draft, actions, create }: { pools: PoolRow[]; draft: bo
         ? <><button class="primary" onClick={() => actions.poolOpen(p.name)}>{t('lblPlay')}</button>
             <button onClick={() => actions.poolEdit(p.name)}>{t('btnEditDeck')}</button></>
         : <button class="primary" onClick={() => actions.poolEdit(p.name)}>{t('lblWebLimitedBuildDeck')}</button>)}
-      remove={{ item: t('lblWebLimitedDeletePool'), ask: () => t('lblWebLimitedDeletePoolAsk'), keep: t('lblWebLimitedKeep'), go: p => actions.poolDelete(p.name) }} />
+      remove={{ item: t('lblWebLimitedDeletePool'), ask: () => t('lblWebLimitedDeletePoolAsk'), keep: t('lblKeep'), go: p => actions.poolDelete(p.name) }} />
   );
 }
 
@@ -92,6 +93,7 @@ function SealedSetup({ model, actions }: { model: Model; actions: Actions }) {
   if (!options) return <p class="muted pools-wait">{t('lblWebLimitedReadingOpen')}</p>;
   const send = (replace: boolean) => {
     setBusy(true);
+    expectSealedIntro(sealedIntro(sealedProduct(options, value) ?? t('lblSealed'), packCount(value) ?? 6));
     actions.sealedCreate({
       product: value.product!, block: value.block, combo: value.combo, edition: value.edition, template: value.template,
       cubeId: value.cubeId, packs: value.packs ?? 0, name: value.name!, replace,
@@ -122,10 +124,10 @@ function DraftSetup({ model, actions }: { model: Model; actions: Actions }) {
   return (
     <div class="setup">
       <StepForm steps={draftSteps(options)} value={value} onChange={setValue} ticket={draftTicket()}
-        action={t('lblWebLimitedStartDrafting')} busy={busy} submit={() => {
+        action={t('lblNetworkStartDraft')} busy={busy} submit={() => {
           setBusy(true);
           actions.draftStart({ product: value.product!, block: value.block, combo: draftCombo(value), cube: value.cube,
-            theme: value.theme, cubeId: value.cubeId });
+            theme: value.theme, cubeId: value.cubeId, pickRule: value.pickRule });
         }} />
     </div>
   );
@@ -166,7 +168,7 @@ function Opponents({ pool, draft, actions }: { pool: PoolRow; draft: boolean; ac
       <div class="opp-head">
         <span class="kicker">{t('lblWebSetupOpponents')}</span>
         <span class="kicker">{t('lblWebLimitedGames')}</span>
-        <span class="count" role="group" aria-label={t('lblWebLimitedGamesInMatch')}>
+        <span class="count" role="group" aria-label={t('lblGamesInMatch')}>
           {GAMES.map(n => <button key={n} aria-pressed={games === n} onClick={() => setGames(n)}>
             {n === 1 ? t('lblWebLimitedOneGame') : t('lblWebLimitedBestOf', n)}</button>)}
         </span>
@@ -183,12 +185,12 @@ function Opponents({ pool, draft, actions }: { pool: PoolRow; draft: boolean; ac
         ))}
       </ol>
       <div class="opp-foot">
-        <span class="say">{tNodes('lblWebLimitedGauntletSay', <b>{t('lblWebLimitedGauntlet')}</b>, pool.opponents.length)}</span>
+        <span class="say">{tNodes('lblWebLimitedGauntletSay', <b>{t('lblGauntlet')}</b>, pool.opponents.length)}</span>
         <button class="outline" onClick={() => play('gauntlet')}>{t('lblWebLimitedStartGauntlet')}</button>
       </div>
       {several && (
         <div class="opp-foot">
-          <span class="say">{tNodes('lblWebLimitedFreeForAllSay', <b>{t('lblWebLimitedFreeForAll')}</b>)}</span>
+          <span class="say">{tNodes('lblWebLimitedFreeForAllSay', <b>{t('lblWebMatchBarFreeForAll')}</b>)}</span>
           <span class="stepper">
             <button class="step" disabled={count <= 2} aria-label={t('lblWebLimitedOneOpponentFewer')} onClick={() => setCount(count - 1)}>&minus;</button>
             <span class="n">{count}</span>

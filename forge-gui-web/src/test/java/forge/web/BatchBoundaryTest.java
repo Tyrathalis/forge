@@ -6,6 +6,8 @@ import com.google.gson.JsonObject;
 import forge.deck.Deck;
 import forge.game.Game;
 import forge.game.GameState;
+import forge.gamemodes.net.server.FServerManager;
+import forge.gamemodes.net.server.RemoteClientGuiGame;
 import forge.player.PlayerControllerHuman;
 import forge.web.match.BrowserModel;
 import forge.web.match.MatchProbe;
@@ -20,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /** Tests what one message to a client may contain. It reads every message from ten turns of the computer playing itself. */
@@ -42,7 +45,7 @@ public class BatchBoundaryTest {
         return cards;
     }
 
-private static long named(final BrowserModel model, final Set<Integer> cards, final String name) {
+    private static long named(final BrowserModel model, final Set<Integer> cards, final String name) {
         final Map<Integer, JsonObject> objects = MatchProbe.objects(model);
         return cards.stream().map(objects::get).filter(card -> card != null && card.has("CurrentState"))
                 .map(card -> objects.get(card.getAsJsonObject("CurrentState").get("ref").getAsInt()))
@@ -54,6 +57,7 @@ private static long named(final BrowserModel model, final Set<Integer> cards, fi
         return place == null || place.isJsonNull() ? "" : place.getAsJsonObject().get("zone").getAsString();
     }
 
+    // Fails if one message to a client splits an action, such as a card leaving a battlefield before its move, holds a cast with its resolution, a land with a later cast, or a resolution with the next turn, or the browser's model built from the messages differs from a fresh snapshot
     @Test(timeOut = 360000)
     public void aMessageHoldsWholeActionsAndNoMoreThanOne() throws Exception {
         final Deck red = TestDecks.of("Red", "Mountain", 22, "Shock", 10, "Goblin Piker", 14, "Raging Goblin", 14);
@@ -62,7 +66,7 @@ private static long named(final BrowserModel model, final Set<Integer> cards, fi
             Assert.assertTrue(browser.atOwnMain.await(120, TimeUnit.SECONDS), "the web seat never reached its main phase");
             final Game played = local.hostedMatch().getGame();
             // GameState calls the first player "human" and the second "ai", whoever controls them
-            final String web = played.getPlayers().get(0).getController() instanceof PlayerControllerHuman ? "human" : "ai";
+            final String web = WebTestSupport.isWebSeat(played.getPlayers().get(0)) ? "human" : "ai";
             // Each side has a Spark Elemental, which is sacrificed at every end step, so a card is sure to leave a battlefield
             final GameState state = new GameState();
             final String hand = "Mountain;Shock;Raging Goblin;Goblin Piker";
@@ -71,8 +75,9 @@ private static long named(final BrowserModel model, final Set<Integer> cards, fi
                     "humanbattlefield=Mountain;Mountain;Mountain;" + SPARK, "humanhand=" + hand, "humanlibrary=" + library,
                     "aibattlefield=Mountain;Mountain;Mountain;" + SPARK, "aihand=" + hand, "ailibrary=" + library));
             TestMatch.apply(state, played);
-            // The computer takes the web seat, so both sides cast spells and nobody is asked anything
-            local.spectate();
+            // The computer takes the web seat, so both sides cast spells and nobody is asked anything. Spectating would add the playback delays
+            final PlayerControllerHuman seat = (PlayerControllerHuman) local.ownPlayer().getController();
+            FServerManager.getInstance().convertToAI(((RemoteClientGuiGame) seat.getGui()).getClient());
             browser.release();
             // Ten turns of this deck cover every case below many times, and a whole game takes much longer
             for (int i = 0; i < 30000 && browser.gameOver.getCount() > 0 && browser.turn() < 10; i++) {
@@ -149,6 +154,10 @@ private static long named(final BrowserModel model, final Set<Integer> cards, fi
             // Fails if a resolution arrives with the next turn, so a client shows the new turn with the spell still on the stack
             pins.assertEquals(resolvedIntoNextTurn, 0, "messages holding a resolution and the next turn");
             pins.assertAll();
+            // The game goes on, so the browser's model and a fresh snapshot are read together on the dispatch thread, between two messages
+            final List<Map<Integer, JsonObject>> both = CompletableFuture.supplyAsync(() -> List.of(MatchProbe.objects(browser.model),
+                    MatchProbe.objects(MatchProbe.freshSnapshot(gui))), gui.dispatchExecutor()).get(10, TimeUnit.SECONDS);
+            WebTestSupport.assertSameIgnoringZone(both.get(0), both.get(1));
         });
     }
 }

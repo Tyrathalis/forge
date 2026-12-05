@@ -1,6 +1,8 @@
 package forge.web.console;
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import forge.gamemodes.net.server.FServerManager;
+import forge.gui.FThreads;
 import forge.gui.download.CdnUuidCache;
 import forge.gui.interfaces.IProgressBar;
 import forge.localinstance.properties.ForgeProfileProperties;
@@ -10,7 +12,7 @@ import forge.util.LogExporter;
 import forge.web.WebGuiBase;
 import forge.web.WebMain;
 import forge.web.ServerTraffic;
-import forge.web.WebService;
+import forge.web.ServerControl;
 import forge.web.images.ImageIndex;
 
 import java.awt.BorderLayout;
@@ -38,7 +40,6 @@ import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.regex.Pattern;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -99,9 +100,6 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
     private static final int TEXT_WIDTH = 480;
     private static final int HELP_WIDTH = TEXT_WIDTH - 26;
     private static final String GUIDE = "https://github.com/Card-Forge/forge/wiki/Network-Play#network-configuration";
-    /** Adapters that the rest of the home network cannot reach. One of them may still be this machine's route to the internet, and so be listed first. */
-    private static final Pattern NOT_HOME = Pattern.compile("vpn|virtual|hamachi|zerotier|tailscale|wireguard|hyper-v|vmware|wsl|bluetooth",
-            Pattern.CASE_INSENSITIVE);
 
     /** Running shows a filled lamp and stopped shows an empty ring. The shape shows the state, so the colour does not have to. */
     private static final Color LIT = new Color(0x3f, 0xb9, 0x50);
@@ -109,7 +107,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
 
     private final WebGuiBase ui;
     private final Runnable onQuit;
-    private WebService service;
+    private ServerControl service;
     /** Whether the server is up and the console is not starting or stopping it. */
     private boolean up;
     private Map<String, String> homes = Map.of();
@@ -138,7 +136,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
     private final JProgressBar picturesBar = new JProgressBar(0, 100);
     private final JButton picturesButton = new JButton();
     private final ImageIndex index = new ImageIndex(now -> SwingUtilities.invokeLater(() -> showPictures(now)));
-    private final JCheckBox quitWhenEmpty = new JCheckBox(TEXT.getMessage("lblWebConsoleQuitWhenEmpty"), !WebService.KEEP_OPEN);
+    private final JCheckBox quitWhenEmpty = new JCheckBox(TEXT.getMessage("lblWebConsoleQuitWhenEmpty"), !ServerControl.KEEP_OPEN);
     private final JCheckBox forwardPort = new JCheckBox(TEXT.getMessage("lblWebConsoleForwardPort"));
     private final Light forwardLight = new Light();
     private final JTextArea forwardState = wrapped("", UIManager.getColor("Label.foreground"), TEXT_WIDTH - 250);
@@ -150,11 +148,8 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
     private final JButton imagesButton = new JButton(TEXT.getMessage("lblWebImagesButton"));
     private final CardImageDownloads images = new CardImageDownloads(label -> SwingUtilities.invokeLater(() -> imagesButton.setText(label)));
     /** One thread, so two quick clicks on the port option reach the router in the order they were made. */
-    private final ExecutorService router = Executors.newSingleThreadExecutor(work -> {
-        final Thread t = new Thread(work, "ForgePortForward");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService router = Executors.newSingleThreadExecutor(
+            new ThreadFactoryBuilder().setNameFormat("ForgePortForward").setDaemon(true).build());
     private volatile ServerTraffic traffic;
     private JFrame frame;
     private JTextPane text;
@@ -170,7 +165,6 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
     private JPanel tunnelStateRow;
     private JPanel tunnelMissing;
     private JPanel tunnelFailed;
-    private JPanel picturesAsk;
     private CloudflareTunnel.State tunnelling = CloudflareTunnel.State.OFF;
     private boolean downloadingIndex;
     private int widest;
@@ -207,8 +201,8 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         SwingUtilities.invokeLater(() -> busy(what));
     }
 
-    /** The server has been started, and the buttons control it from now on. failure is the reason it could not start, or null. */
-    public void attach(final WebService driven, final Exception failure) {
+    /** Hands the console the service after the first start attempt, and the buttons control it from now on. failure is the reason it could not start, or null. */
+    public void attach(final ServerControl driven, final Exception failure) {
         service = driven;
         images.ready();
         SwingUtilities.invokeLater(() -> {
@@ -218,8 +212,6 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
             byRouter.setEnabled(true);
             byCloudflare.setEnabled(true);
             picturesButton.setEnabled(true);
-            // Asked only once, as on desktop and mobile, and only of a host who has never downloaded the data
-            picturesAsk.setVisible(CdnUuidCache.shouldPromptForBulkSync());
             showPictures(new ImageIndex.State(false, -1, false));
         });
         driven.onForwarding(this::forwarding);
@@ -233,7 +225,8 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
 
     private void busy(final String what) {
         up = false;
-        state.setText(what);
+        // Forge's keys end with three dots and the console's own with an ellipsis
+        state.setText(what.endsWith("...") ? what.substring(0, what.length() - 3) + "\u2026" : what);
         keepOpen.setVisible(false);
         startStop.setVisible(false);
         startHelp.setVisible(false);
@@ -264,7 +257,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
             }
             refit();
         });
-        inBackground("ForgeAddresses", () -> {
+        FThreads.invokeInBackgroundThread(() -> {
             final Map<String, String> local = FServerManager.getAllLocalAddresses();
             local.values().removeIf("localhost"::equals);
             SwingUtilities.invokeLater(() -> {
@@ -278,23 +271,16 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         });
     }
 
-    /** Runs work that waits for the network or the router. The event thread must not do that work. */
-    private static void inBackground(final String name, final Runnable work) {
-        final Thread t = new Thread(work, name);
-        t.setDaemon(true);
-        t.start();
-    }
-
     /** Shows the state of the request to the router, in the words a router's own settings use. */
-    private void forwarding(final WebService.Forwarding now) {
+    private void forwarding(final ServerControl.Forwarding now) {
         SwingUtilities.invokeLater(() -> {
             final boolean wanted = service.forwardPort();
             final boolean viaRouter = !service.throughCloudflare();
             forwardPort.setSelected(wanted);
-            forwardLight.lit(now == WebService.Forwarding.FORWARDED);
-            // A refusal only means UPnP did not forward the port. It may still be forwarded by hand, so the link stays usable
+            forwardLight.lit(now == ServerControl.Forwarding.FORWARDED);
+            // A refusal only means UPnP did not forward the port, which may still be forwarded by hand, so the link stays usable
             refused.setText(TEXT.getMessage("lblWebConsoleRefused", service.port()));
-            forwardHelp.setVisible(viaRouter && now == WebService.Forwarding.REFUSED);
+            forwardHelp.setVisible(viaRouter && now == ServerControl.Forwarding.REFUSED);
             final String words = switch (now) {
                 case OFF -> wanted ? "" : TEXT.getMessage("lblWebConsoleUpnpOff", service.port());
                 case ASKING -> TEXT.getMessage("lblWebConsoleAskingRouter");
@@ -302,7 +288,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
                 case REFUSED -> "";
             };
             // Forwarding is off until the host turns it on, so the line that says so is highlighted
-            final boolean off = now == WebService.Forwarding.OFF;
+            final boolean off = now == ServerControl.Forwarding.OFF;
             forwardState.setForeground(off ? WARN : UIManager.getColor("Label.foreground"));
             forwardState.setFont(UIManager.getFont("Label.font").deriveFont(off ? Font.BOLD : Font.PLAIN));
             reword(forwardState, words, TEXT_WIDTH - 250);
@@ -337,7 +323,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
                 showInternet(url == null ? null : url.substring(0, url.indexOf("/?")), TEXT.getMessage("lblWebConsoleCloudflareConnecting"), false);
             } else if (up) {
                 showInternet(null, TEXT.getMessage("lblWebMatchBarWorkingOutAddress"), false);
-                inBackground("ForgeAddresses", this::findInternet);
+                FThreads.invokeInBackgroundThread(this::findInternet);
             }
             refit();
         });
@@ -382,7 +368,6 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         if (now.downloading()) {
             words = now.percent() < 0 ? TEXT.getMessage("lblWebConsolePicturesStarting") : TEXT.getMessage("lblWebConsolePicturesDownloading", now.percent());
             action = TEXT.getMessage("lblCancel");
-            picturesAsk.setVisible(false);
         } else if (now.failed()) {
             words = TEXT.getMessage("lblWebConsolePicturesFailed");
             action = TEXT.getMessage("lblTryAgain");
@@ -409,16 +394,6 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         refit();
     }
 
-    /** Records the host's answer to the one-time offer. The offer is not made again, whatever the answer. */
-    private void answerPictures(final boolean download) {
-        CdnUuidCache.markBulkSyncPromptAnswered();
-        picturesAsk.setVisible(false);
-        if (download) {
-            index.download();
-        }
-        refit();
-    }
-
     /** The port is closed, so there is nothing to link to until the server starts again. failure is the reason a start failed, or null. */
     private void stopped(final Exception failure) {
         traffic = null;
@@ -436,7 +411,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
             netField.setVisible(true);
             startHelp.setVisible(failure != null);
             if (failure != null) {
-                // A failed bind only says that the port is taken. Another Forge is the likely holder, because desktop Forge hosts on the same port
+                // A failed bind only says that the port is taken, most likely by another Forge, because desktop Forge hosts on the same port
                 reword(startFailure, failure instanceof BindException ? TEXT.getMessage("lblWebConsolePortInUse", service.port())
                         : TEXT.getMessage("lblWebConsoleStartFailed"), HELP_WIDTH);
                 details.setVisible(true);
@@ -454,8 +429,8 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         if (stopping && service.playersHere() > 0 && !confirmed("lblWebConsoleStopAsk", "lblWebConsoleStopServer")) {
             return;
         }
-        busy(TEXT.getMessage(stopping ? "lblWebConsoleStoppingServer" : "lblWebConsoleStartingServer"));
-        inBackground("ForgeServerControl", () -> {
+        busy(TEXT.getMessage(stopping ? "lblWebConsoleStoppingServer" : "lblStartingServer"));
+        FThreads.invokeInBackgroundThread(() -> {
             Exception failure = null;
             try {
                 if (stopping) {
@@ -478,11 +453,15 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         });
     }
 
-    /** Zips the network logs and what this window shows into the Downloads folder, as desktop's Help menu does. */
+    /** What this window shows, without the link tokens that let a browser in, since a log may be sent to other people. */
+    private String shownLog() {
+        return text.getText().replaceAll("token=\\w+", "token=...");
+    }
+
+    /** Zips Forge's logs and what this window shows into the Downloads folder, as desktop's Help menu does. */
     private void exportLogs() {
-        // The links contain the tokens that let a browser in, and a log may be sent to other people
-        final String shown = text.getText().replaceAll("token=\\w+", "token=...");
-        inBackground("WebExportLogs", () -> {
+        final String shown = shownLog();
+        FThreads.invokeInBackgroundThread(() -> {
             String outcome;
             try {
                 // This window's output is not in any file, and the exporter collects every forge*.log in the user folder
@@ -511,8 +490,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
     private void showHome(final Map<String, String> found) {
         homes = found;
         moreHome.setVisible(found.size() > 1);
-        home = found.entrySet().stream().filter(a -> !NOT_HOME.matcher(a.getKey()).find()).findFirst()
-                .orElse(found.entrySet().stream().findFirst().orElse(null));
+        home = found.isEmpty() ? null : found.entrySet().iterator().next();
         showHomeChoice();
     }
 
@@ -550,7 +528,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         progress.setMaximumSize(new Dimension(Integer.MAX_VALUE, 20));
         startStop = button(TEXT.getMessage("lblWebConsoleStopServer"), this::toggle);
         startStop.setVisible(false);
-        startHelp = warning(startFailure, row(copyButton(TEXT.getMessage("lblWebConsoleCopyLog"), () -> text.getText())));
+        startHelp = warning(startFailure, row(copyButton(TEXT.getMessage("lblWebConsoleCopyLog"), this::shownLog)));
         startHelp.setVisible(false);
 
         browse = button(TEXT.getMessage("lblWebConsoleOpenBrowser"), () -> WebMain.openBrowser(service.url(), ui));
@@ -573,7 +551,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         });
         retryNet = button(TEXT.getMessage("lblTryAgain"), () -> {
             showInternet(null, TEXT.getMessage("lblWebMatchBarWorkingOutAddress"), false);
-            inBackground("ForgeAddresses", this::findInternet);
+            FThreads.invokeInBackgroundThread(this::findInternet);
         });
         retryNet.setVisible(false);
 
@@ -594,7 +572,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
                 row(button(TEXT.getMessage("lblWebConsoleUseCloudflare"), () -> choose(true)), Box.createHorizontalStrut(8),
                         button(TEXT.getMessage("lblTryAgain"), () -> router.execute(() -> service.forwardPort(true))), Box.createHorizontalStrut(8),
                         button(TEXT.getMessage("lblWebConsoleForwardedMyself"), () -> router.execute(() -> service.forwardPort(false))),
-                        Box.createHorizontalStrut(12), Box.createHorizontalGlue(), link(TEXT.getMessage("lblWebConsoleSetupGuide"), this::openGuide)));
+                        Box.createHorizontalStrut(12), Box.createHorizontalGlue(), link(TEXT.getMessage("lblWebConsoleSetupGuide"), () -> open(GUIDE))));
         forwardHelp.setVisible(false);
 
         final ButtonGroup ways = new ButtonGroup();
@@ -626,14 +604,11 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
             if (downloadingIndex) {
                 index.cancel();
             } else {
-                answerPictures(true);
+                // Desktop and mobile then stop offering the same download
+                CdnUuidCache.markBulkSyncPromptAnswered();
+                index.download();
             }
         });
-        picturesAsk = note(heading(TEXT.getMessage("lblWebConsolePicturesAsk"), NOTE),
-                wrapped(TEXT.getMessage("lblWebConsolePicturesAskAbout"), WARN_TEXT, HELP_WIDTH),
-                row(button(TEXT.getMessage("lblWebConsolePicturesDownloadNow"), () -> answerPictures(true)), Box.createHorizontalStrut(8),
-                        button(TEXT.getMessage("lblNotNow"), () -> answerPictures(false))));
-        picturesAsk.setVisible(false);
 
         quitWhenEmpty.setEnabled(false);
         quitWhenEmpty.addActionListener(e -> service.quitWhenEmpty(quitWhenEmpty.isSelected()));
@@ -654,22 +629,23 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         main.setLayout(new BoxLayout(main, BoxLayout.PAGE_AXIS));
         main.setBorder(BorderFactory.createEmptyBorder(14, 26, 12, 26));
         final Color quiet = UIManager.getColor("Label.disabledForeground");
-        section(main, picturesAsk,
-                row(light, Box.createHorizontalStrut(10), stack(row(state, Box.createHorizontalStrut(10), players), keepOpen),
+        section(main, row(light, Box.createHorizontalStrut(10), stack(row(state, Box.createHorizontalStrut(10), players), keepOpen),
                         Box.createHorizontalGlue(), browse, Box.createHorizontalStrut(8), startStop),
                 progress, startHelp);
         netField = field(netAddress, Box.createHorizontalGlue(), retryNet, Box.createHorizontalStrut(8), copyNet);
-        section(main, stack(heading(TEXT.getMessage("lblWebConsoleInvitePlayers")), wrapped(TEXT.getMessage("lblWebConsoleInviteAbout"), quiet, TEXT_WIDTH)),
-                heading(TEXT.getMessage("lblWebConsoleOnNetwork")),
+        section(main, stack(title(TEXT.getMessage("lblWebMatchBarInvite")), wrapped(TEXT.getMessage("lblWebConsoleInviteAbout"), quiet, TEXT_WIDTH)),
+                muted(TEXT.getMessage("lblWebConsoleOnNetwork")),
                 field(homeAddress, Box.createHorizontalGlue(), copyHome, moreHome),
-                row(heading(TEXT.getMessage("lblWebConsoleOnInternet")), Box.createHorizontalStrut(12), byRouter, byCloudflare),
+                row(muted(TEXT.getMessage("lblWebConsoleOnInternet")), Box.createHorizontalGlue(), byRouter, byCloudflare),
                 netField, forwardStateRow, forwardHelp, tunnelStateRow, tunnelMissing, tunnelFailed);
-        section(main, stack(heading(TEXT.getMessage("lblWebConsoleHostPassword")), wrapped(TEXT.getMessage("lblWebConsoleHostPasswordAbout"), quiet, TEXT_WIDTH)),
-                field(hostPasswordField()));
-        section(main, field(picturesLight, Box.createHorizontalStrut(10),
+        section(main, title(TEXT.getMessage("lblSettings")),
+                stack(row(new JLabel(TEXT.getMessage("lblWebConsoleHostPassword")), Box.createHorizontalStrut(12), passwordBox(), Box.createHorizontalGlue()),
+                        wrapped(TEXT.getMessage("lblWebConsoleHostPasswordAbout"), quiet, TEXT_WIDTH)),
+                quitWhenEmpty);
+        section(main, row(picturesLight, Box.createHorizontalStrut(10),
                 stack(picturesState, stack(picturesBar, row(picturesUpdated, imagesButton))),
                 Box.createHorizontalGlue(), picturesButton));
-        final JPanel foot = row(quitWhenEmpty, Box.createHorizontalGlue(), detailsToggle);
+        final JPanel foot = row(Box.createHorizontalGlue(), detailsToggle);
         // A row left centred would push every left-aligned row in by half its width
         foot.setAlignmentX(0f);
         main.add(foot);
@@ -691,7 +667,7 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         numbers.setLayout(new BoxLayout(numbers, BoxLayout.PAGE_AXIS));
         final JPanel title = row(heading(TEXT.getMessage("lblWebConsoleDiagnostics")), Box.createHorizontalGlue(),
                 button(TEXT.getMessage("lblExportLogs"), this::exportLogs), Box.createHorizontalStrut(8),
-                copyButton(TEXT.getMessage("lblWebConsoleCopyLog"), () -> text.getText()));
+                copyButton(TEXT.getMessage("lblWebConsoleCopyLog"), this::shownLog));
         title.setAlignmentX(0f);
         numbers.add(title);
         numbers.add(Box.createVerticalStrut(10));
@@ -777,17 +753,27 @@ public final class ServerConsole implements IProgressBar, IHasForgeLog {
         }
     }
 
-    private void openGuide() {
-        open(GUIDE);
+    /** A group's heading, a size above the labels inside the group. */
+    private static JLabel title(final String words) {
+        final JLabel label = heading(words);
+        label.setFont(label.getFont().deriveFont(label.getFont().getSize2D() + 1f));
+        return label;
+    }
+
+    /** The password box is only as wide as a password needs, not the width of the window. */
+    private static JPanel passwordBox() {
+        final JPanel box = field(hostPasswordField());
+        box.setMaximumSize(box.getPreferredSize());
+        return box;
     }
 
     /** Kept when the player presses Enter or leaves the field, so a half-typed password is never saved. */
     private static JPasswordField hostPasswordField() {
-        final JPasswordField field = new JPasswordField(WebService.hostPassword());
+        final JPasswordField field = new JPasswordField(ServerControl.hostPassword(), 18);
         field.setBorder(null);
         field.setOpaque(false);
         field.getAccessibleContext().setAccessibleName(TEXT.getMessage("lblWebConsoleHostPassword"));
-        final Runnable keep = () -> WebService.hostPassword(new String(field.getPassword()));
+        final Runnable keep = () -> ServerControl.hostPassword(new String(field.getPassword()));
         field.addActionListener(e -> keep.run());
         field.addFocusListener(new FocusAdapter() {
             @Override

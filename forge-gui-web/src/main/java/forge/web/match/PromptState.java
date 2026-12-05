@@ -10,7 +10,7 @@ import forge.util.Localizer;
 import forge.web.protocol.ToBrowser.ButtonKind;
 import forge.web.protocol.ToBrowser.Prompt;
 import forge.web.protocol.ToBrowser.PromptButton;
-import forge.web.protocol.ToBrowser.Ref;
+import forge.web.protocol.ToBrowser.Opening;
 import forge.web.protocol.ToBrowser.StarterChoice;
 
 import java.util.ArrayList;
@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 
 /** The prompt shown to the browser. Both the dispatch thread and the host UI thread change it, so every change is made and sent under one lock. */
 final class PromptState {
+    // Every web seat runs in the host's process with the host's Localizer, so the engine's labels match these keys
     private static final Map<ButtonKind, String> KIND_KEYS = Map.of(ButtonKind.ok, "lblOK", ButtonKind.auto, "lblAuto",
             ButtonKind.endTurn, "lblEndTurn", ButtonKind.alphaStrike, "lblAlphaStrike", ButtonKind.callBack, "lblCallBack");
 
@@ -27,16 +28,17 @@ final class PromptState {
     private String message = "";
     /** Set while the player is asked who starts. It says whether the player won the toss or lost the last game. */
     private StarterChoice starterChoice;
+    private Opening opening;
     private boolean priority;
-    private Ref card;
+    private CardView card;
     private PromptButton ok = new PromptButton("", false, null);
     private PromptButton cancel = new PromptButton("", false, null);
     private boolean focusOk;
     private boolean paying;
     private boolean endsTurn;
-    private List<Ref> selectable = List.of();
+    private List<CardView> selectable = List.of();
     private int selectableMin;
-    private List<Ref> selectablePlayers = List.of();
+    private List<PlayerView> selectablePlayers = List.of();
     private List<Integer> selectableStack = List.of();
     private List<Integer> highlighted = List.of();
 
@@ -55,7 +57,8 @@ final class PromptState {
         priority = !trimmed.equals(text);
         starterChoice = opensWith(trimmed, "lblYouHaveWonTheCoinToss") ? StarterChoice.toss
                 : opensWith(trimmed, "lblYouLostTheLastGame") ? StarterChoice.lastGame : null;
-        card = cardRef(about);
+        opening = asksKeep(trimmed) ? Opening.keep : asksBottom(trimmed) ? Opening.bottom : null;
+        card = about;
         changed();
     }
 
@@ -83,13 +86,13 @@ final class PromptState {
 
     /** Sets what the waiting prompt offers and what has been chosen so far. This replaces the marks of the last prompt. */
     synchronized void selection(final Selection selection) {
-        selectable = selection.cards().stream().map(PromptState::cardRef).toList();
+        selectable = List.copyOf(selection.cards());
         selectableMin = selection.min();
-        final List<Ref> players = new ArrayList<>();
+        final List<PlayerView> players = new ArrayList<>();
         final List<Integer> stack = new ArrayList<>();
         for (final TrackableObject target : selection.targets()) {
             if (target instanceof PlayerView p) {
-                players.add(Ref.player(p.getId()));
+                players.add(p);
             } else if (target instanceof StackItemView item) {
                 stack.add(DeltaPacket.makeDeltaKey(item));
             }
@@ -101,7 +104,7 @@ final class PromptState {
     }
 
     synchronized void card(final CardView about) {
-        card = cardRef(about);
+        card = about;
         changed();
     }
 
@@ -111,18 +114,28 @@ final class PromptState {
 
     private Prompt current() {
         return new Prompt(message, priority, card, ok, cancel, focusOk, paying, endsTurn, selectable, selectableMin,
-                selectablePlayers, selectableStack, highlighted, starterChoice);
+                selectablePlayers, selectableStack, highlighted, starterChoice, opening);
+    }
+
+    /** InputConfirmMulligan ends its message with this question, after the line that says who goes first. */
+    private static boolean asksKeep(final String message) {
+        return message.strip().endsWith(Localizer.getInstance().getMessage("lblDoYouWantToKeepYourHand"));
+    }
+
+    /** InputLondonMulligan's message is this key filled in with String.format, so it is matched around its %d. */
+    private static boolean asksBottom(final String message) {
+        return firstLineFits(message, Localizer.getInstance().getMessage("lblReturnForLondon").split("%d", -1));
     }
 
     /** Whether the message's first line is the text of the key, with any player's name filled in. */
     private static boolean opensWith(final String message, final String key) {
-        final String[] around = Localizer.getInstance().getMessage(key, "\u0000").split("\u0000", -1);
-        final String first = message.split("\n", 2)[0];
-        return around.length == 2 && first.startsWith(around[0]) && first.endsWith(around[1]);
+        return firstLineFits(message, Localizer.getInstance().getMessage(key, "\u0000").split("\u0000", -1));
     }
 
-    static Ref cardRef(final CardView card) {
-        return card == null ? null : Ref.card(card.getId());
+    /** Whether the message's first line is around[0], one filled-in value, then around[1]. */
+    private static boolean firstLineFits(final String message, final String[] around) {
+        final String first = message.split("\n", 2)[0];
+        return around.length == 2 && first.startsWith(around[0]) && first.endsWith(around[1]);
     }
 
     // Drops the lines of the priority prompt that the phase pill and the stack pile already show

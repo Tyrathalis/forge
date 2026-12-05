@@ -6,7 +6,6 @@ import forge.deck.DeckGroup;
 import forge.gui.GuiBase;
 import forge.model.FModel;
 import forge.util.storage.IStorage;
-import forge.web.protocol.JsonCodec;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -15,7 +14,7 @@ import java.util.List;
 import java.util.UUID;
 
 /** Tests offline sealed driven from a browser. A pool is made, kept, opened, played and removed through the session's messages. */
-public class OfflineSealedTest extends SessionsTest {
+public class OfflineSealedTest extends WebHubTest {
     private final List<String> made = new ArrayList<>();
 
     /** Core asks its questions through the installed GUI. The sessions must use the same GUI so the questions reach the browser. */
@@ -35,12 +34,13 @@ public class OfflineSealedTest extends SessionsTest {
         made.clear();
     }
 
-    private TestBrowser host() throws InterruptedException {
+    /** Connects the host and opens the Limited page of the given kind ("SEALED" or "BOOSTER_DRAFT"). */
+    private TestBrowser host(final String kind) throws InterruptedException {
         final TestBrowser host = connect("host");
-        sessions.onMessage(host, JsonCodec.message("claimHost"));
+        sessions.onMessage(host, TestBrowser.action("claimHost"));
         Assert.assertNotNull(host.awaitMatching("hello", h -> h.get("host").getAsBoolean()));
         sessions.onMessage(host, message("setName", "name", "Host"));
-        sessions.onMessage(host, message("limitedOpen", "kind", "sealed"));
+        sessions.onMessage(host, message("limitedOpen", "kind", kind));
         host.awaitMatching("hello", h -> "event".equals(h.get("screen").getAsString()), "the Limited page never opened");
         return host;
     }
@@ -63,7 +63,7 @@ public class OfflineSealedTest extends SessionsTest {
     // Fails if a pool is overwritten without the player confirming. Desktop asks before replacing a pool
     @Test(timeOut = 120_000)
     public void aTakenNameNeedsConfirming() throws Exception {
-        final TestBrowser host = host();
+        final TestBrowser host = host("SEALED");
         final String name = name();
         sessions.onMessage(host, full(name, false));
         Assert.assertNotNull(editorOn(host, name));
@@ -88,11 +88,7 @@ public class OfflineSealedTest extends SessionsTest {
         final IStorage<DeckGroup> drafts = FModel.getDecks().getDraft();
         drafts.add(group);
         try {
-            final TestBrowser host = connect("host");
-            sessions.onMessage(host, JsonCodec.message("claimHost"));
-            sessions.onMessage(host, message("setName", "name", "Host"));
-            sessions.onMessage(host, message("limitedOpen", "kind", "draft"));
-            host.awaitMatching("hello", h -> "event".equals(h.get("screen").getAsString()), "the Limited page never opened");
+            final TestBrowser host = host("BOOSTER_DRAFT");
             sessions.onMessage(host, message("poolOpen", "name", name));
             // A game count of 0 is ignored, so the saved games-per-match stays as other tests expect it
             sessions.onMessage(host, message("poolPlay", "name", name, "mode", "several", "opponent", 0, "count", 7, "games", 0));
@@ -100,7 +96,7 @@ public class OfflineSealedTest extends SessionsTest {
                     && sessions.hostLobby().getHostedMatch().getGame() != null, "the free-for-all never started");
             Assert.assertEquals(sessions.hostLobby().getHostedMatch().getGame().getRegisteredPlayers().size(), 8);
             awaitPriority(host);
-            send(host, JsonCodec.message("leave"));
+            send(host, TestBrowser.action("leave"));
             host.awaitMatching("hello", h -> "event".equals(h.get("screen").getAsString()), "leaving did not return to the pool");
         } finally {
             drafts.delete(name);

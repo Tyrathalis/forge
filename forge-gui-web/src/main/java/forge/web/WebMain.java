@@ -36,29 +36,29 @@ public final class WebMain implements IHasForgeLog {
         ExceptionHandler.registerErrorHandling();
         GuiBase.logHWInfo();
         final CountDownLatch quit = new CountDownLatch(1);
-        // The console uses the player's language. The language is known before FModel loads the rest
+        // The console uses the player's language, which is known before FModel loads the rest
         Localizer.getInstance().initialize(FModel.getPreferences().getPref(FPref.UI_LANGUAGE), ForgeConstants.LANG_DIR);
         // The console opens before the cards are read, because reading them takes long enough to look like a failure
         final ServerConsole console = ServerConsole.open(ui, quit::countDown);
         FModel.initialize(console, prefs -> null, false);
-        // The data for card-based deck generation takes seconds to load, so the server starts without it. With lazy card loading it is not loaded at all
+        // The server starts without the data for card-based deck generation, which takes seconds to load and is not loaded at all with lazy card loading
         if (!FModel.getPreferences().getPrefBoolean(FPref.LOAD_CARD_SCRIPTS_LAZILY)) {
             final Thread deckGen = new Thread(FModel::loadDeckGenMatrix, "DeckGenData");
             deckGen.setDaemon(true);
             deckGen.start();
         }
-        final WebService service = new WebService(ui, IDLE_MILLIS, quit::countDown, console != null, newToken());
-        // Ctrl+C or a machine shutdown skips the finally below. Without this hook a forwarded port would stay open on the router
+        final ServerControl service = new ServerControl(ui, IDLE_MILLIS, quit::countDown, console != null, newToken());
+        // Ctrl+C or a machine shutdown skips the finally below, and without this hook a forwarded port would stay open on the router
         Runtime.getRuntime().addShutdownHook(new Thread(service::stop, "ForgeWebShutdown"));
         try {
             if (console != null) {
-                console.starting(Localizer.getInstance().getMessage("lblWebConsoleStartingServer"));
+                console.starting(Localizer.getInstance().getMessage("lblStartingServer"));
             }
             Exception failure = null;
             try {
                 service.start();
             } catch (final Exception e) {
-                // The console stays open to show the error and to let the host start again. Without a console there is nothing to wait for
+                // The console stays open to show the error and let the host start again, but without a console there is nothing to wait for
                 if (console == null) {
                     throw e;
                 }
@@ -87,10 +87,10 @@ public final class WebMain implements IHasForgeLog {
 
     /**
      * Lets a test harness run tests one after another in this process, so the cards stay loaded. Each line "reset" on standard
-     * input, followed by any preferences as key=value, drops every seat and match. It then resets the preferences to their
+     * input, followed by any preferences as key=value, drops every seat and match. It then resets the preferences, and the campaigns' own, to their
      * defaults, applies the given ones, and starts the server again on the same address.
      */
-    private static void resetOnInput(final WebService service) {
+    private static void resetOnInput(final ServerControl service) {
         // Nobody is connected between tests. Without this call that would end the process
         service.quitWhenEmpty(false);
         final Thread reader = new Thread(() -> {
@@ -103,6 +103,8 @@ public final class WebMain implements IHasForgeLog {
                     service.stop();
                     final ForgePreferences prefs = FModel.getPreferences();
                     prefs.reset();
+                    FModel.getQuestPreferences().reset();
+                    FModel.getConquestPreferences().reset();
                     for (int i = 1; i < words.length; i++) {
                         final String[] pair = words[i].split("=", 2);
                         prefs.setPref(FPref.valueOf(pair[0]), pair.length > 1 ? pair[1] : "");

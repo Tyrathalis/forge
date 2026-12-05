@@ -7,8 +7,7 @@ import forge.web.match.BrowserModel;
 import forge.web.match.MatchProbe;
 import forge.web.match.WebGuiGame;
 import forge.web.protocol.BrowserChannel;
-import forge.web.protocol.JsonCodec;
-import forge.web.protocol.Wire;
+import forge.web.protocol.MessageJson;
 import org.testng.Assert;
 
 import java.util.Deque;
@@ -25,13 +24,14 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** A fake browser. It records every message the server sends and the game they describe, and can answer for the web seat. */
 final class TestBrowser implements BrowserChannel {
     private static final int WAIT_MILLIS = 60_000;
-    private static final int POLL_MILLIS = 10;
     private static final int MAX_RETRIES = 12;
 
     final List<JsonObject> got = new CopyOnWriteArrayList<>();
@@ -59,6 +59,8 @@ final class TestBrowser implements BrowserChannel {
     private volatile JsonObject lastPrompt;
     private volatile int root = -1;
     private volatile JsonArray localPlayers = new JsonArray();
+    /** Woken by each message that arrives and by {@link #signal}, so a wait checks again only when something changed. */
+    private final Object arrivals = new Object();
 
     /** A browser that only records messages. */
     TestBrowser() {
@@ -114,6 +116,36 @@ final class TestBrowser implements BrowserChannel {
             }
             default -> { }
         }
+        signal();
+    }
+
+    /** Wakes the waits, so they check again. A test calls it when something it waits on changes without a message, such as a job ending. */
+    void signal() {
+        synchronized (arrivals) {
+            arrivals.notifyAll();
+        }
+    }
+
+    /** What find returns once it is not null, checked now and again each time the waits are woken, or null after the time limit. */
+    private <T> T waitFor(final Supplier<T> find) throws InterruptedException {
+        final long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MILLIS);
+        synchronized (arrivals) {
+            for (T found = find.get(); ; found = find.get()) {
+                if (found != null) {
+                    return found;
+                }
+                final long left = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime());
+                if (left <= 0) {
+                    return null;
+                }
+                arrivals.wait(left);
+            }
+        }
+    }
+
+    /** Waits until wanted holds. wanted must hold from then on, because it is checked only when the waits are woken. */
+    void await(final BooleanSupplier wanted, final String why) throws InterruptedException {
+        Assert.assertNotNull(waitFor(() -> wanted.getAsBoolean() ? Boolean.TRUE : null), why);
     }
 
     @Override
@@ -138,16 +170,18 @@ final class TestBrowser implements BrowserChannel {
     }
 
     static JsonObject action(final String type) {
-        return JsonCodec.message(type);
+        final JsonObject m = new JsonObject();
+        m.addProperty("t", type);
+        return m;
     }
 
     /** Passes a browser's command to the match. */
     static void command(final WebGuiGame gui, final JsonObject message) {
-        gui.onCommand(null, Wire.decode(message));
+        gui.onCommand(null, MessageJson.decode(message));
     }
 
     static JsonObject reply(final int id, final JsonElement value) {
-        final JsonObject r = JsonCodec.message("reply");
+        final JsonObject r = action("reply");
         r.addProperty("id", id);
         r.add("value", value);
         return r;
@@ -171,15 +205,14 @@ final class TestBrowser implements BrowserChannel {
 
     /** The earliest message of the type that matches wanted, or null if none arrived in time. */
     JsonObject awaitMatching(final String type, final Predicate<JsonObject> wanted) throws InterruptedException {
-        for (int i = 0; i < WAIT_MILLIS / POLL_MILLIS; i++) {
+        return waitFor(() -> {
             for (final JsonObject m : got) {
                 if (type.equals(m.get("t").getAsString()) && wanted.test(m)) {
                     return m;
                 }
             }
-            Thread.sleep(POLL_MILLIS);
-        }
-        return null;
+            return null;
+        });
     }
 
     /** The newest message of a type, or null if none arrived in time. */
@@ -194,28 +227,23 @@ final class TestBrowser implements BrowserChannel {
 
     /** The newest matching message at or after index from, or null if none arrived in time. */
     JsonObject awaitAfter(final int from, final String type, final Predicate<JsonObject> wanted) throws InterruptedException {
-        for (int i = 0; i < WAIT_MILLIS / POLL_MILLIS; i++) {
+        return waitFor(() -> {
             for (int j = got.size() - 1; j >= from; j--) {
                 final JsonObject m = got.get(j);
                 if (type.equals(m.get("t").getAsString()) && wanted.test(m)) {
                     return m;
                 }
             }
-            Thread.sleep(POLL_MILLIS);
-        }
-        return null;
+            return null;
+        });
     }
 
     /** Waits until the latest table matches wanted. An earlier lobby message can describe a table that has since changed. */
     JsonObject awaitLobby(final Predicate<JsonObject> wanted) throws InterruptedException {
-        for (int i = 0; i < WAIT_MILLIS / POLL_MILLIS; i++) {
+        return waitFor(() -> {
             final JsonObject latest = latestTable();
-            if (latest != null && wanted.test(latest)) {
-                return latest;
-            }
-            Thread.sleep(POLL_MILLIS);
-        }
-        return null;
+            return latest != null && wanted.test(latest) ? latest : null;
+        });
     }
 
     JsonObject awaitLobbyWithSeat() throws InterruptedException {
@@ -256,10 +284,7 @@ final class TestBrowser implements BrowserChannel {
 
     /** The browser's deck list. {@link #forget} keeps it, because the server does not resend a list the browser already has. */
     JsonObject awaitDecks() throws InterruptedException {
-        for (int i = 0; decks == null && i < WAIT_MILLIS / POLL_MILLIS; i++) {
-            Thread.sleep(POLL_MILLIS);
-        }
-        return decks;
+        return waitFor(() -> decks);
     }
 
     /** Clears the messages received so far, so an earlier message cannot satisfy a later wait. */

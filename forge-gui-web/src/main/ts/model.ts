@@ -1,6 +1,6 @@
 // The browser's copy of the game. Server messages update it here, and everything on the page is drawn from it
 
-import type { EventKind, Screen, CardPoolDetails, CardPoolGroup, DeckGenOptions, LimitedEdition, DeckMatches, DevState, MatchScore, Address, CataloguePage, EditorState, ImportResult, CardStateView, AutoDecisions, ChoicesRequest, CardView, Controls, DeckDetails, DrawOffer, DeckSummary, Detail, GameEvent, GameView, HostChoice, LobbyTable, Notice, Person, PlayerDetail, Playable, PlayerView, PlayerZone, Printing, Prompt, Ref, Refs, Request, SavedSleeveArt, ShownZone, StackMenu, StateMessage, TrackedObject, ZoneType, ExtraChoices, LimitedOptions, LimitedPools, DraftState, LimitedResult } from './protocol';
+import type { EventFormat, Screen, Format, DeckGenOptions, LimitedEdition, DeckMatches, DevState, MatchScore, Address, CataloguePage, EditorState, ImportResult, CardStateView, AutoDecisions, ChoicesRequest, CardView, Controls, DeckDetails, DrawOffer, DeckSummary, Detail, GameEvent, GameView, HostChoice, LobbyTable, Notice, Person, PlayerDetail, Playable, PlayerView, PlayerZone, Printing, Prompt, Ref, Refs, Request, SavedSleeveArt, ShownZone, StackMenu, StateMessage, TrackedObject, ZoneType, ExtraChoices, LimitedOptions, LimitedPools, DraftState, LimitedResult, ExcludedSets } from './protocol';
 import { campaigns } from './campaigns';
 
 /** How many avatars and sleeves the skin's sprite sheets hold. */
@@ -51,8 +51,6 @@ export interface Model {
   presence: Person[];
   /** Another person is at the table, so chat is useful. */
   networked: boolean;
-  /** The formats a deck can be checked against. The deck list uses them as filters. */
-  cardFormats: string[];
   /** The host's deck generator settings. It is null for a guest, who cannot change them. */
   deckGen: DeckGenOptions | null;
   /** The card pool the lobby limits decks to. The deck finder pins it as a filter. */
@@ -89,29 +87,24 @@ export interface Model {
   nameTaken: string | null;
   /** On the Limited pages, the pool whose opponents screen is shown. */
   eventPool: string | null;
-  /** How many sealed pools are saved, for the menu. */
-  sealedPools: number;
-  draftPools: number;
-  /** Which Limited pages are open: 'sealed' or 'draft'. */
-  eventKind: EventKind | null;
+  /** Which Limited pages are open: 'SEALED' or 'BOOSTER_DRAFT'. */
+  eventKind: EventFormat | null;
   /** Whether a draft is running. draft holds its latest state. */
   drafting: boolean;
   draft: DraftState | null;
   /** The state of a limited gauntlet after its last game. It is null outside a gauntlet. */
   limitedResult: LimitedResult | null;
   limitedOptions: LimitedOptions | null;
-  /** The card pools on offer, under Forge's headings. They do not change while the server runs, so they are sent once per connection. */
-  cardPools: CardPoolGroup[];
-  /** The card pool picker's lines and old snapshots. They are requested the first time the picker opens. */
-  cardPoolDetails: CardPoolDetails | null;
+  /** Every entry of the Format menu, in its order. They do not change while the server runs, so they are sent once per connection. */
+  formats: Format[];
   /** Every edition, newest first. They are requested the first time the catalogue's set filter opens. */
   cardSets: LimitedEdition[] | null;
+  /** The host's Excluded Sets list, requested each time its picker opens. */
+  excludedSets: ExcludedSets | null;
   limitedPools: LimitedPools | null;
   /** The campaign mode whose pages are shown, and the save open in it. Its matches also name this save. */
   campaign: string | null;
   campaignSave: string | null;
-  /** The save each campaign mode resumes, keyed by mode. The start page offers it. */
-  campaignResume: Record<string, string>;
 }
 
 export function createModel(): Model {
@@ -145,7 +138,6 @@ export function createModel(): Model {
     chat: [],
     presence: [],
     networked: false,
-    cardFormats: [],
     deckGen: null,
     deckCardPool: null,
     extraChoices: null,
@@ -165,20 +157,17 @@ export function createModel(): Model {
     importResult: null,
     nameTaken: null,
     eventPool: null,
-    sealedPools: 0,
-    draftPools: 0,
     eventKind: null,
     drafting: false,
     draft: null,
     limitedResult: null,
     limitedOptions: null,
-    cardPools: [],
-    cardPoolDetails: null,
+    formats: [],
     cardSets: null,
+    excludedSets: null,
     limitedPools: null,
     campaign: null,
     campaignSave: null,
-    campaignResume: {},
     ...campaigns()?.fields(),
   } as Model;
 }
@@ -274,7 +263,6 @@ export function cardPrompt(req: Request): boolean {
   return req.kind === 'choices' && !req.atX && !req.atY && !req.stackKeys && req.options.some(o => o.card || o.imageKey || o.name || o.player);
 }
 
-/** The card of the spell or ability on top of the stack. */
 export function stackTopSource(model: Model): Ref | undefined {
   const top = derefAll(model, game(model)?.Stack)[0] as { SourceCard?: Ref } | undefined;
   return top?.SourceCard ?? undefined;
@@ -310,6 +298,17 @@ export const players = (model: Model): PlayerView[] => derefAll(model, game(mode
 export const isLocal = (model: Model, player: PlayerView): boolean => model.localPlayers.includes(player.$key);
 export const me = (model: Model): PlayerView | undefined => players(model).find(p => isLocal(model, p));
 export const opponents = (model: Model): PlayerView[] => players(model).filter(p => !isLocal(model, p));
+/** Whether the turn belongs to this player. In Two-Headed Giant a team shares its turns, so it belongs to both teammates. */
+export const takesTurn = (player: PlayerView | undefined, turn: Ref | null | undefined): boolean =>
+  !!player && !!turn && (player.$key === turn.ref || (player.SharedTeam ?? []).some(r => r?.ref === turn.ref));
+/** Whether the players are in teams that share their turns, as in Two-Headed Giant. */
+export const sharesTurns = (model: Model): boolean => players(model).some(p => (p.SharedTeam ?? []).some(r => !!r && r.ref !== p.$key));
+/** The player and, in Two-Headed Giant, their teammate, with the player first. */
+export const teamOf = (model: Model, player: PlayerView): PlayerView[] =>
+  [player, ...players(model).filter(p => p !== player && (p.SharedTeam ?? []).some(r => r?.ref === player.$key))];
+/** Whether another player is on your team. */
+export const isTeammate = (model: Model, player: PlayerView): boolean =>
+  !isLocal(model, player) && (me(model)?.SharedTeam ?? []).some(r => r?.ref === player.$key);
 const PLAYER_ZONES: ReadonlySet<string> = new Set<PlayerZone>(['Hand', 'Library', 'Graveyard', 'Battlefield', 'Exile',
   'Flashback', 'Command', 'Sideboard', 'Ante', 'SchemeDeck', 'PlanarDeck', 'AttractionDeck', 'Junkyard', 'ContraptionDeck', 'StickerSheets']);
 const isPlayerZone = (name: ZoneType): name is PlayerZone => PLAYER_ZONES.has(name);

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Forge</title>
-<link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#10141c">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<meta name="theme-color" content="#161b25">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -22,8 +22,11 @@
 <link rel="stylesheet" href="css/import.css">
 <link rel="stylesheet" href="css/limited.css">
 <link rel="stylesheet" href="css/draft.css">
+<link rel="stylesheet" href="css/campaign.css">
 <link rel="stylesheet" href="css/conquest.css">
 <link rel="stylesheet" href="css/quest.css">
+<link rel="stylesheet" href="css/rogue.css">
+<link rel="stylesheet" href="css/rogue-skin.css">
 <link rel="stylesheet" href="css/board.css">
 <link rel="stylesheet" href="css/hand.css">
 <link rel="stylesheet" href="css/prompt.css">
@@ -66,8 +69,8 @@
 <div id="notices"></div>
 <div id="leave-ask" hidden><p data-text="lblWebPortraitLeaveMatch"></p><button class="stay" data-text="lblWebPortraitStay"></button><button class="leave" data-text="lblLeave"></button></div>
 <div id="turn-upright" data-text="lblWebPortraitTurnUpright"></div>
-<div id="banner" hidden data-text="lblWebReconnecting"></div>
-<!-- The glow round a sealed pack (conquest.css). Noise pushes its edge about. The two frequencies walk a closed loop,
+<div id="banner" hidden data-text="lblReconnectTitle"></div>
+<!-- The glow round a sealed pack (campaign.css). Noise pushes its edge about. The two frequencies walk a closed loop,
      so the field keeps changing in one direction with no jump. The two copies start at different points in that loop. -->
 <svg width="0" height="0" aria-hidden="true" focusable="false" style="position: absolute">
   <filter id="zone-warp-a" x="-60%" y="-60%" width="220%" height="220%">
@@ -89,6 +92,21 @@
   <filter id="rise-a" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" x="-40" y="-40" width="352" height="632" color-interpolation-filters="sRGB">
     <feTurbulence type="fractalNoise" baseFrequency="0.0625" numOctaves="3" seed="3" stitchTiles="stitch" x="-40" y="-40" width="352" height="192" result="tile"/>
     <feTile in="tile" x="-40" y="-40" width="352" height="632" result="tiles"/>
+    <feOffset in="tiles" result="up"><animate attributeName="dy" from="0" to="-192" dur="20s" repeatCount="indefinite"/></feOffset>
+    <feOffset in="tiles" result="across"><animate attributeName="dx" from="0" to="-352" dur="53s" repeatCount="indefinite"/><animate attributeName="dy" from="0" to="-192" dur="31s" repeatCount="indefinite"/></feOffset>
+    <feComposite in="up" in2="across" operator="arithmetic" k2=".5" k3=".5" result="moving"/>
+    <feColorMatrix in="moving" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  2 0 0 0 -.6" result="mask"/>
+    <feGaussianBlur in="SourceGraphic" stdDeviation="4.5" result="spread"/>
+    <feComponentTransfer in="spread" result="wide"><feFuncA type="gamma" amplitude="58" exponent="2.2"/></feComponentTransfer>
+    <feComposite in="wide" in2="mask" operator="in" result="wisps"/>
+    <feDisplacementMap in="wisps" in2="moving" scale="4" xChannelSelector="R" yChannelSelector="G" result="licks"/>
+    <feGaussianBlur in="SourceGraphic" stdDeviation="1.6" result="tight"/>
+    <feMerge><feMergeNode in="licks"/><feMergeNode in="tight"/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <!-- rise-a over a larger region, for the New Run page's middle commander, which is bigger than a hand card -->
+  <filter id="rise-wide" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" x="-40" y="-40" width="520" height="700" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="0.0625" numOctaves="3" seed="3" stitchTiles="stitch" x="-40" y="-40" width="352" height="192" result="tile"/>
+    <feTile in="tile" x="-40" y="-40" width="520" height="700" result="tiles"/>
     <feOffset in="tiles" result="up"><animate attributeName="dy" from="0" to="-192" dur="20s" repeatCount="indefinite"/></feOffset>
     <feOffset in="tiles" result="across"><animate attributeName="dx" from="0" to="-352" dur="53s" repeatCount="indefinite"/><animate attributeName="dy" from="0" to="-192" dur="31s" repeatCount="indefinite"/></feOffset>
     <feComposite in="up" in2="across" operator="arithmetic" k2=".5" k3=".5" result="moving"/>
@@ -170,19 +188,6 @@
     <feDisplacementMap in="wisps" in2="moving" scale="4" xChannelSelector="R" yChannelSelector="G" result="licks"/>
     <feGaussianBlur in="SourceGraphic" stdDeviation="2.2" result="tight"/>
     <feMerge><feMergeNode in="licks"/><feMergeNode in="tight"/></feMerge>
-  </filter>
-  <!-- The same stir, smaller, on the cost of a card whose cost has changed (hand.css) -->
-  <filter id="cost-warp-a" x="-60%" y="-60%" width="220%" height="220%">
-    <feTurbulence type="turbulence" baseFrequency="0.16 0.19" numOctaves="2" seed="2" result="n">
-      <animate attributeName="baseFrequency" dur="9s" repeatCount="indefinite" values="0.16 0.19; 0.13 0.21; 0.11 0.19; 0.13 0.16; 0.16 0.19"/>
-    </feTurbulence>
-    <feDisplacementMap in="SourceGraphic" in2="n" scale="7" xChannelSelector="R" yChannelSelector="G"/>
-  </filter>
-  <filter id="cost-warp-b" x="-60%" y="-60%" width="220%" height="220%">
-    <feTurbulence type="turbulence" baseFrequency="0.13 0.21" numOctaves="2" seed="5" result="n">
-      <animate attributeName="baseFrequency" dur="9s" begin="-3s" repeatCount="indefinite" values="0.16 0.19; 0.13 0.21; 0.11 0.19; 0.13 0.16; 0.16 0.19"/>
-    </feTurbulence>
-    <feDisplacementMap in="SourceGraphic" in2="n" scale="7" xChannelSelector="R" yChannelSelector="G"/>
   </filter>
 </svg>
 </body>

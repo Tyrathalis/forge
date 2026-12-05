@@ -5,14 +5,15 @@ import { exportBackup, importBackup, type ImportResult } from './backup';
 import { buildVersion, ForgeLinks } from './links';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { saveText } from './dom';
-import { keyName, rebind, shortcutCodes, shortcutName, type KeyBindings } from './keys';
+import { keyName, rebind, shortcutCodes, shortcutName } from './keys';
 import { PLAYMATS, SETTINGS, boundKeys, isGuest, resetKeys, set, setKeys, setShortcut, setting, shortcutKeys, shortcutSettings, type SettingDef } from './settings';
 import { normalize, rankByName } from './search';
-import { t, textLanguage } from './text';
+import { t, textLanguage, tSentence } from './text';
 import { changeUi, easedLocal } from './ui';
 import { useClosing } from './closing';
 import { Backdrop } from './dialog';
 import { ICONS, Icon } from './icons';
+import { Select } from './select';
 
 // Settings matched only by section, hint or dialog contents rank after label matches. Results are then grouped by section in the usual order
 function matching(defs: SettingDef[], typed: string): SettingDef[] {
@@ -36,7 +37,7 @@ function inDialog(def: SettingDef): string {
 /** The host tab holds every host-only setting. The other tabs list the rest of their sections. */
 const TABS: { id: string; name: string; sections: string[]; icon: string }[] = [
   {
-    id: 'host', name: t('lblWebOptionsTabHost'), sections: [t('lblWebOptionsSectionTable'), t('lblWebOptionsSectionSound'), t('lblAdvanced')],
+    id: 'host', name: t('lblWebOptionsTabHost'), sections: [t('lblWebOptionsSectionTable'), t('lblCards'), t('lblWebOptionsSectionSound'), t('lblAdvanced')],
     icon: ICONS.crown,
   },
   { id: 'display', name: t('lblDisplay'), sections: [t('lblDisplay'), t('lblCards'), t('lblWebOptionsSectionSound')], icon: ICONS.monitor },
@@ -79,7 +80,7 @@ export function Options({ close }: { close: () => void }) {
   }, (): Record<string, string> => (i === at ? {} : { rail: i > at ? 'on' : 'back' }));
   const version = buildVersion();
   return (
-    <OptionsDialog title={t('lblWebHeadOptions')} kind="tabbed" close={close}
+    <OptionsDialog title={tSentence('lblOptions')} kind="tabbed" close={close}
       head={<input ref={search} class="search" type="search" placeholder={t('lblWebOptionsSearch')} aria-label={t('lblWebOptionsSearch')}
         value={query} onInput={e => setQuery(e.currentTarget.value)} />}
       rail={<>
@@ -205,10 +206,10 @@ export function SectionHeading({ name, keys }: { name: string; keys: boolean }) 
   );
 }
 
-/** The frame shared by the options dialog and the game menu's dialogs. label names the dialog when the title is a phrase. */
+/** The frame shared by the options dialog and the game menu's dialogs. label names the dialog when the title is a phrase. A footer given as a function gets the animated close, for its own close button. */
 export function OptionsDialog({ title, label, kind, head, rail, footer, close, children }: {
-  title: string; label?: string; kind?: string; head?: ComponentChildren; rail?: ComponentChildren; footer?: ComponentChildren; close: () => void;
-  children: ComponentChildren;
+  title: string; label?: string; kind?: string; head?: ComponentChildren; rail?: ComponentChildren;
+  footer?: ComponentChildren | ((shut: () => void) => ComponentChildren); close: () => void; children: ComponentChildren;
 }) {
   const { closing, shut, gone } = useClosing(close);
   return (
@@ -217,10 +218,10 @@ export function OptionsDialog({ title, label, kind, head, rail, footer, close, c
         <header>
           <b>{title}</b>
           {head ?? <span class="spacer" />}
-          <button class="close" title={t('lblWebOptionsCloseEsc')} onClick={shut}><Icon d={ICONS.x} /></button>
+          <button class="close" title={`${t('lblClose')} (Esc)`} onClick={shut}><Icon d={ICONS.x} /></button>
         </header>
         {rail ? <div class="split"><nav class="rail" role="tablist">{rail}</nav><div class="rows">{children}</div></div> : <div class="rows">{children}</div>}
-        {footer && <footer>{footer}</footer>}
+        {footer && <footer>{typeof footer === 'function' ? footer(shut) : footer}</footer>}
       </div>
     </Backdrop>
   );
@@ -236,7 +237,7 @@ export function Row({ def, onChange }: { def: SettingDef; onChange?: () => void 
         {def.hint && <div class="hint">{def.hint}</div>}
       </div>
       {def.type === 'css'
-        ? <button class="edit" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? t('lblDone') : t('lblWebOptionsEdit')}</button>
+        ? <button class="edit" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? t('lblDone') : `${t('lblEdit')}…`}</button>
         : <Control def={def} onChange={onChange} />}
       {def.type === 'css' && editing && <CssEditor def={def} value={String(setting(def.key) ?? '')} />}
     </div>
@@ -258,9 +259,7 @@ function Control({ def, onChange }: { def: SettingDef; onChange?: () => void }) 
       return <OnOff on={!!value} label={def.label} change={change} />;
     case 'choice':
       return (
-        <select class="pick" aria-label={def.label} value={String(value)} onChange={e => change(e.currentTarget.value)}>
-          {def.options.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-        </select>
+        <Select cls="pick" label={def.label} value={String(value)} change={change} choices={def.options.map(([v, label]) => ({ value: v, label }))} />
       );
     case 'tiles': {
       // When the saved option is unavailable, the first usable option is shown as selected instead
@@ -281,14 +280,16 @@ function Control({ def, onChange }: { def: SettingDef; onChange?: () => void }) 
     case 'playmat':
       return <PlaymatChoice />;
     case 'dialog':
-      return <button class="edit" onClick={() => changeUi(u => { u.gameMenu = def.dialog; })}>{t('lblWebOptionsEdit')}</button>;
+      return <button class="edit" onClick={() => changeUi(u => { u.gameMenu = def.dialog; })}>{t('lblEdit')}…</button>;
     case 'css':
       // Row draws the CSS editor's button and the editor itself, because the editor is too big for the control column
       return null;
     case 'key':
-      return <KeyControl action={def.action} value={String(value)} />;
+      return <KeyControl value={String(value)} name={keyName} ignores={e => e.ctrlKey || e.altKey || e.metaKey}
+        take={e => setKeys(rebind(boundKeys(), def.action, e.key))} />;
     case 'shortcut':
-      return <ShortcutControl value={String(value)} change={codes => setShortcut(def.key, codes)} />;
+      // Click, then press the new key, with Ctrl or Shift if wanted. Escape keeps the old key and Backspace removes it, as on desktop
+      return <KeyControl value={String(value)} name={shortcutName} take={e => setShortcut(def.key, e.key === 'Backspace' ? '' : shortcutCodes(e))} />;
     case 'slider':
       return (
         <div class="slider">
@@ -360,41 +361,24 @@ function CssEditor({ def, value }: { def: SettingDef; value: string }) {
   );
 }
 
-// Click, then press the new key, with Ctrl or Shift if wanted. Escape keeps the old key and Backspace removes it, as on desktop
-function ShortcutControl({ value, change }: { value: string; change: (value: string) => void }) {
-  const [listening, setListening] = useState(false);
-  return (
-    <button class={listening ? 'key-bind listening' : 'key-bind'} onClick={() => setListening(true)} onBlur={() => setListening(false)}
-      onKeyDown={e => {
-        if (!listening || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === 'Backspace') change('');
-        else if (e.key !== 'Escape') change(shortcutCodes(e));
-        setListening(false);
-        e.currentTarget.blur();
-      }}>
-      {listening ? t('lblWebOptionsPressKey') : value ? shortcutName(value) : t('lblNone')}
-    </button>
-  );
-}
-
 // Click, then press the new key. Escape leaves the key as it was
-function KeyControl({ action, value }: { action: keyof KeyBindings; value: string }) {
+function KeyControl({ value, name, ignores, take }: {
+  value: string; name: (value: string) => string; ignores?: (e: KeyboardEvent) => boolean; take: (e: KeyboardEvent) => void;
+}) {
   const [listening, setListening] = useState(false);
   return (
     <button class={listening ? 'key-bind listening' : 'key-bind'} onClick={() => setListening(true)} onBlur={() => setListening(false)}
       onKeyDown={e => {
-        if (!listening || e.ctrlKey || e.altKey || e.metaKey || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+        if (!listening || ignores?.(e) || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
         // The page's own key handling must not also act on the key being chosen
         e.preventDefault();
         e.stopPropagation();
-        if (e.key !== 'Escape') setKeys(rebind(boundKeys(), action, e.key));
+        if (e.key !== 'Escape') take(e);
         setListening(false);
         // Blurring stops the release of a Space from also clicking the button, which would start listening again
         e.currentTarget.blur();
       }}>
-      {listening ? t('lblWebOptionsPressKey') : value ? keyName(value) : t('lblNone')}
+      {listening ? t('lblWebOptionsPressKey') : value ? name(value) : t('lblNone')}
     </button>
   );
 }

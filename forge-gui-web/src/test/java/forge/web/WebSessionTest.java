@@ -1,7 +1,6 @@
 package forge.web;
 
 import com.google.gson.JsonObject;
-import forge.web.protocol.JsonCodec;
 import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeClass;
@@ -11,8 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class WebSessionTest {
-    /** Each holds a timer thread until it is shut down. */
-    private final List<WebSessions> opened = new ArrayList<>();
+    /** Each has its quit scheduled until it is shut down. */
+    private final List<WebHub> opened = new ArrayList<>();
 
     @BeforeClass
     public void setUp() {
@@ -21,26 +20,20 @@ public class WebSessionTest {
 
     @AfterMethod(alwaysRun = true)
     public void shutDown() {
-        opened.forEach(WebSessions::shutdown);
+        opened.forEach(WebHub::shutdown);
         opened.clear();
     }
 
-    private WebSessions opened() {
-        final WebSessions sessions = new WebSessions(new WebGuiBase(), 60_000, () -> { });
+    private WebHub opened() {
+        final WebHub sessions = new WebHub(new WebGuiBase(), 60_000, () -> { });
         opened.add(sessions);
         return sessions;
     }
 
-    /** Connects a browser and has it claim the host's seat. No browser gets the seat just by connecting. */
-    private static void connectAsHost(final WebSessions sessions, final TestBrowser r, final String id) {
-        sessions.connected(r, id, true);
-        sessions.onMessage(r, JsonCodec.message("claimHost"));
-    }
-
-    /** Fails if a browser gets the host's seat just by connecting, or if two browsers can both hold it. */
+    // Fails if a browser gets the host's seat just by connecting, or if two browsers can both hold it
     @Test
     public void theFirstBrowserToAskGetsTheHostSeat() throws Exception {
-        final WebSessions sessions = opened();
+        final WebHub sessions = opened();
         final TestBrowser first = new TestBrowser();
         final TestBrowser second = new TestBrowser();
         sessions.connected(first, "first", true);
@@ -48,26 +41,26 @@ public class WebSessionTest {
         Assert.assertFalse(first.awaitNewest("hello").get("host").getAsBoolean(), "a browser hosted by arriving");
         Assert.assertTrue(first.awaitNewest("hello").get("canClaimHost").getAsBoolean(), "the seat was not offered");
 
-        sessions.onMessage(first, JsonCodec.message("claimHost"));
+        sessions.onMessage(first, TestBrowser.action("claimHost"));
         Assert.assertTrue(first.awaitNewest("hello").get("host").getAsBoolean(), "asking did not take the seat");
 
-        sessions.onMessage(second, JsonCodec.message("claimHost"));
+        sessions.onMessage(second, TestBrowser.action("claimHost"));
         Assert.assertFalse(second.awaitNewest("hello").get("host").getAsBoolean(), "two browsers took the same seat");
         Assert.assertNotNull(second.awaitMatching("error", m -> true), "the second browser was not told why");
     }
 
     private static JsonObject claim(final String password) {
-        final JsonObject m = JsonCodec.message("claimHost");
+        final JsonObject m = TestBrowser.action("claimHost");
         m.addProperty("password", password);
         return m;
     }
 
-    /** Fails if a browser on another machine can take the host's seat without the host password once one is set. The host's seat can stop the server or set up the table. */
+    // Fails if a browser on another machine can take the host's seat, which can stop the server or set up the table, without the host password once one is set, if this machine's own browser has to give it, or if another machine has to when none is set
     @Test
-    public void anotherMachineNeedsTheHostPasswordWhenOneIsSet() throws Exception {
-        WebService.hostPassword("open sesame");
+    public void theHostPasswordGuardsTheSeatOnlyFromAnotherMachine() throws Exception {
+        ServerControl.hostPassword("open sesame");
         try {
-            final WebSessions sessions = opened();
+            final WebHub sessions = opened();
             final TestBrowser remote = new TestBrowser();
             sessions.connected(remote, "remote", false);
             Assert.assertTrue(remote.awaitNewest("hello").get("hostPassword").getAsBoolean(), "the page was not told to ask for the password");
@@ -76,36 +69,29 @@ public class WebSessionTest {
             Assert.assertFalse(remote.awaitNewest("hello").get("host").getAsBoolean(), "a wrong password took the host's seat");
             sessions.onMessage(remote, claim("open sesame"));
             Assert.assertNotNull(remote.awaitNewest("hello", m -> m.get("host").getAsBoolean()), "the right password did not take the host's seat");
-        } finally {
-            WebService.hostPassword("");
-        }
-    }
 
-    /** Fails if this machine's own browser has to give the host password, or a browser on another machine has to when none is set. */
-    @Test
-    public void thisMachineAndAnUnguardedSeatNeedNoPassword() throws Exception {
-        WebService.hostPassword("open sesame");
-        try {
+            final WebHub guarded = opened();
             final TestBrowser local = new TestBrowser();
-            connectAsHost(opened(), local, "local");
+            guarded.connected(local, "local", true);
+            guarded.onMessage(local, TestBrowser.action("claimHost"));
             Assert.assertFalse(local.awaitNewest("hello").get("hostPassword").getAsBoolean());
             Assert.assertTrue(local.awaitNewest("hello").get("host").getAsBoolean(), "this machine's browser needed the password");
         } finally {
-            WebService.hostPassword("");
+            ServerControl.hostPassword("");
         }
-        final WebSessions sessions = opened();
+        final WebHub unguarded = opened();
         final TestBrowser remote = new TestBrowser();
-        sessions.connected(remote, "remote", false);
-        sessions.onMessage(remote, JsonCodec.message("claimHost"));
+        unguarded.connected(remote, "remote", false);
+        unguarded.onMessage(remote, TestBrowser.action("claimHost"));
         Assert.assertNotNull(remote.awaitNewest("hello", m -> m.get("host").getAsBoolean()), "another machine could not take the seat with no password set");
     }
 
-    /** Fails if anyone with a link can make the server track an unlimited number of browsers. */
+    // Fails if anyone with a link can make the server track an unlimited number of browsers
     @Test
     public void browsersBeyondTheLimitAreTurnedAwayUntilOthersLeave() {
-        final WebSessions sessions = opened();
+        final WebHub sessions = opened();
         final List<TestBrowser> attached = new ArrayList<>();
-        for (int i = 0; i < WebSessions.MOST_SESSIONS; i++) {
+        for (int i = 0; i < WebHub.MOST_SESSIONS; i++) {
             final TestBrowser r = new TestBrowser();
             sessions.connected(r, "b" + i, false);
             attached.add(r);
@@ -120,5 +106,20 @@ public class WebSessionTest {
         final TestBrowser next = new TestBrowser();
         sessions.connected(next, "extra", false);
         Assert.assertFalse(next.closed, "a browser was turned away although another had left");
+    }
+
+    // Fails if two tabs of one browser can both act for its seat, or the old tab's closing detaches the new one
+    @Test
+    public void aSecondTabClosesTheFirst() {
+        final WebHub sessions = opened();
+        final TestBrowser first = new TestBrowser();
+        final TestBrowser second = new TestBrowser();
+        sessions.connected(first, "same", true);
+        sessions.connected(second, "same", true);
+        Assert.assertTrue(first.closed, "the first tab stayed open");
+        sessions.onMessage(first, TestBrowser.action("claimHost"));
+        Assert.assertTrue(sessions.hostSeatFree(), "the closed tab took the host's seat");
+        sessions.disconnected(first);
+        Assert.assertEquals(sessions.playersHere(), 1, "the old tab's closing detached the new one");
     }
 }

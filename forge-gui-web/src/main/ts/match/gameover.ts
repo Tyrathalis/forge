@@ -1,7 +1,7 @@
 // The end of a game. Each loser's portrait breaks, then the result is shown with the buttons for what comes next
 
 import { game, isLocal, players, type Model } from '../model';
-import { cssUrl, playerAvatarUrl } from '../looks';
+import { cssUrl, playerAvatarUrl } from '../avatarsleeves';
 import { canShatter, shatter } from './shatter';
 import { byId, make, q } from '../dom';
 import { t } from '../text';
@@ -107,6 +107,15 @@ function drawTally(root: HTMLElement, everyone: PlayerView[], wins: (p: PlayerVi
 
 const WIN_MOTES = 16;
 
+/** Shows the final board under a button that brings the result back, or the result again */
+function view(board: boolean): void {
+  byId('game-over').classList.toggle('viewing', board);
+  byId('match').classList.toggle('ending', !board);
+}
+
+/** Brings the result back after the player chose to view the battlefield. The result has the buttons that leave the match */
+export const showResult = (): void => view(false);
+
 /** Shows the result once the losing portrait has broken. It is drawn once per ending, so its fade-in plays only once. */
 export function renderGameOver(model: Model, g: GameView, actions: Actions): void {
   const root = byId('game-over');
@@ -160,17 +169,18 @@ export function renderGameOver(model: Model, g: GameView, actions: Actions): voi
     : t('lblWebBoardPlayerWins', winner.Name ?? '');
   root.innerHTML = '<div class="panel"><p class="stage"></p><div class="face-wrap"><div class="face"></div></div><p class="word"></p><div class="rule"></div><p class="sub"></p>'
     + '<div class="tally"></div><div class="actions"></div></div>'
-    + '<button class="to-result primary"></button>';
-  q(root, '.to-result').textContent = t('lblWebBoardShowResult');
+    + '<div class="to-result"><span class="bar-word"></span><span class="bar-rule"></span><span class="bar-stage"></span><button class="primary"></button></div>';
   const stage = q(root, '.stage');
   stage.hidden = !inMatch;
   stage.textContent = matchOver ? t('lblWebBoardMatchOverBestOf', games) : t('lblWebBoardGameBestOf', gameNumber, games);
   drawTally(q(root, '.tally'), inMatch ? everyone : [], wins, matchOver ? winner : undefined);
-  const view = (board: boolean) => {
-    root.classList.toggle('viewing', board);
-    byId('match').classList.toggle('ending', !board);
-  };
-  q(root, '.to-result').onclick = () => view(false);
+  const bar = q(root, '.to-result');
+  bar.classList.add(outcome);
+  q(bar, '.bar-word').textContent = word;
+  q(bar, '.bar-stage').textContent = inMatch ? stage.textContent : '';
+  const back = q(bar, 'button');
+  back.textContent = t('lblWebBoardShowResult');
+  back.onclick = () => view(false);
   const panel = q(root, '.panel');
   panel.classList.add(outcome);
   const face = q(root, '.face');
@@ -190,12 +200,21 @@ export function renderGameOver(model: Model, g: GameView, actions: Actions): voi
   q(root, '.sub').textContent = limited
     ? t('lblWebBoardGauntletResult', sub, limited.round, limited.rounds, limited.wins, limited.losses)
     : ending?.line ?? sub;
+  if (ending?.detail) {
+    const detail = make('p', 'stage');
+    detail.textContent = ending.detail;
+    q(root, '.sub').after(detail);
+  }
   const buttons = q(root, '.actions');
-  const add = (label: string, primary: boolean, onClick: () => void) => {
+  const add = (label: string, primary: boolean, onClick: () => void, disabled?: string) => {
     const b = document.createElement('button');
     b.textContent = label;
     if (primary) b.className = 'primary';
     b.onclick = onClick;
+    if (disabled) {
+      b.disabled = true;
+      b.title = disabled;
+    }
     buttons.append(b);
   };
   // The player can view the battlefield whatever buttons the campaign offers

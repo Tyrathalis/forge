@@ -3,44 +3,36 @@ package forge.web.lobby;
 import forge.StaticData;
 import forge.card.CardEdition;
 import forge.card.CardRarity;
+import forge.deck.Deck;
 import forge.deck.DeckFormat;
+import forge.deck.FormatChoices;
 import forge.game.GameFormat;
 import forge.game.GameType;
-import forge.model.FModel;
+import forge.game.player.RegisteredPlayer;
+import forge.gui.util.ListHeading;
 import forge.util.Localizer;
-import forge.web.protocol.ToBrowser;
-import forge.web.protocol.ToBrowser.CardPoolGroup;
-import forge.web.protocol.ToBrowser.CardPoolKind;
-import forge.web.protocol.ToBrowser.CardPools;
 import forge.web.protocol.ToBrowser.Format;
-import forge.web.protocol.ToBrowser.FormatGroup;
 import org.apache.commons.lang3.Range;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.stream.Stream;
 
 /** What the lobby tells a browser about each format, casual variant and card pool. None of it depends on the table. */
 public final class LobbyFormats {
     /** The formats on offer, in desktop's order. Every format except Constructed is a variant. Constructed means no variant. */
-    static final List<GameType> FORMATS = List.of(GameType.Constructed, GameType.Commander,
-            GameType.Brawl, GameType.Oathbreaker, GameType.TinyLeaders, GameType.MomirBasic, GameType.MoJhoSto);
-
-    /** The casual variants. Each one can be added to any format that the engine allows it with. */
-    static final List<GameType> VARIANTS = List.of(GameType.Vanguard, GameType.Planechase,
-            GameType.Archenemy, GameType.ArchenemyRumble);
+    static final List<GameType> FORMATS = Stream.concat(Stream.of(GameType.Constructed), FormatChoices.FORMAT_GAME_TYPES.stream()).toList();
 
     /** The description uses the web's own wording, because the engine's older text still calls a commander a "General". */
-    static Format explained(final GameType type) {
+    static Format explained(final GameType type, final String heading) {
         final Localizer text = Localizer.getInstance();
-        // Grouped the way Wizards groups formats: Constructed formats, the Commander family, and the rest
-        final FormatGroup group = type == GameType.Constructed ? FormatGroup.Constructed
-                : type.getDeckFormat().hasCommander() ? FormatGroup.Commander : FormatGroup.Other;
         final Integer cards = deckCards(type);
         final boolean atLeast = cards != null && (type.getDeckFormat().getMainRange().getMaximum() == Integer.MAX_VALUE
                 || type.getDeckFormat().getMaxCardCopies() != 1);
         final String deckFact = cards == null ? text.getMessage("lblWebFactDeckNone")
                 : text.getMessage(atLeast ? "lblWebFactDeckAtLeast" : "lblWebFactDeckSingleton", cards);
-        return new Format(type.name(), type.toString(), group, text.getMessage("lblWebDesc" + type.name()),
+        return new Format(type.name(), type.toString(), heading, null, type.getDeckFormat().hasCommander(), text.getMessage("lblWebDesc" + type.name()),
                 List.of(deckFact, lifeFact(type)), text.getMessage("lblWebPlay" + type.name()), cards, atLeast);
     }
 
@@ -58,16 +50,19 @@ public final class LobbyFormats {
         return main.getMaximum() + (type == GameType.Oathbreaker ? 2 : deck.hasCommander() ? 1 : 0);
     }
 
-    /** Starting life, as RegisteredPlayer.forVariants sets it: 20, plus each format's bonus. */
+    /** Starting life in a game of two and, if it differs, of more. In Momir Basic and MoJhoSto the avatar changes the starting life. */
     private static String lifeFact(final GameType type) {
         final Localizer text = Localizer.getInstance();
-        return switch (type) {
-            case Commander -> text.getMessage("lblWebFactLife", 40);
-            case TinyLeaders -> text.getMessage("lblWebFactLife", 25);
-            case MomirBasic, MoJhoSto -> text.getMessage("lblWebFactLifeAvatar");
-            case Brawl -> text.getMessage("lblWebFactLifeByPlayers", 25, 30);
-            default -> text.getMessage("lblWebFactLife", 20);
-        };
+        if (type == GameType.MomirBasic || type == GameType.MoJhoSto) {
+            return text.getMessage("lblWebFactLifeAvatar");
+        }
+        final int duel = startingLife(type, 2);
+        final int more = startingLife(type, 3);
+        return duel == more ? text.getMessage("lblLifeHas", duel) : text.getMessage("lblWebFactLifeByPlayers", duel, more);
+    }
+
+    private static int startingLife(final GameType type, final int players) {
+        return RegisteredPlayer.forVariants(players, EnumSet.of(type), new Deck(), null, false, null, null).getStartingLife();
     }
 
     /** A casual variant and what the lobby says about it, in the same shape as a format. */
@@ -77,42 +72,59 @@ public final class LobbyFormats {
             case Planechase -> List.of(text.getMessage("lblWebFactPlanes"));
             case Vanguard -> List.of(text.getMessage("lblWebFactOneAvatar"), text.getMessage("lblWebFactAvatarChanges"));
             case Archenemy -> List.of(text.getMessage("lblWebFactSchemesArchenemy"), text.getMessage("lblWebFactArchenemyLife"));
-            default -> List.of(text.getMessage("lblWebFactSchemesEveryone"), text.getMessage("lblWebFactEveryoneLife"));
+            case ArchenemyRumble -> List.of(text.getMessage("lblWebFactSchemesEveryone"), text.getMessage("lblWebFactEveryoneLife"));
+            case TwoHeadedGiant -> List.of(text.getMessage("lblWebFactTwoTeamsOfTwo"), text.getMessage("lblWebFactTeamLife", startingLife(type, 4)));
+            default -> List.of();
         };
-        return new Format(type.name(), type.toString(), FormatGroup.Variant, text.getMessage("lblWebDesc" + type.name()), facts,
-                text.getMessage("lblWebPlay" + type.name()), null, false);
+        // A variant the web has no wording for yet uses the engine's description
+        return new Format(type.name(), type.toString(), text.getMessage("lblVariants"), null, false,
+                text.getMessageorUseDefault("lblWebDesc" + type.name(), type.getDescription()), facts,
+                text.getMessageorUseDefault("lblWebPlay" + type.name(), ""), null, false);
     }
 
-    /** The pools on offer, grouped the same way as in Forge's format files. */
-    public static CardPools cardPools() {
-        final var formats = FModel.getFormats();
-        final List<CardPoolGroup> out = new ArrayList<>();
-        out.add(new CardPoolGroup(CardPoolKind.Sanctioned, pools(formats.getSanctionedList())));
-        out.add(new CardPoolGroup(CardPoolKind.Casual, pools(formats.getCasualList())));
-        out.add(new CardPoolGroup(CardPoolKind.Archived, pools(formats.getArchivedList())));
-        out.add(new CardPoolGroup(CardPoolKind.Block, pools(formats.getBlockList())));
-        // Which formats load depends on the install, so a heading can be empty
-        out.removeIf(g -> g.formats().isEmpty());
-        return new CardPools(out);
-    }
-
-    /** Where each format's cards come from, for the card pool picker. */
-    public static ToBrowser.CardPoolDetails cardPoolDetails() {
-        final var formats = FModel.getFormats();
-        final List<ToBrowser.CardPoolLine> lines = new ArrayList<>();
-        for (final Iterable<GameFormat> list : List.of(formats.getSanctionedList(), formats.getCasualList(), formats.getBlockList())) {
-            for (final GameFormat f : list) {
-                lines.add(new ToBrowser.CardPoolLine(f.getName(), lineOf(f)));
+    /** Every entry of the lobby's Format menu, in FormatChoices' order: the game types and the legality formats together. */
+    public static List<Format> choices() {
+        final List<Format> out = new ArrayList<>();
+        // Constructed comes before the first heading
+        String heading = Localizer.getInstance().getMessage("lblConstructed");
+        for (final Object choice : FormatChoices.get(true)) {
+            if (choice instanceof ListHeading h) {
+                heading = h.label();
+            } else if (choice instanceof GameType type) {
+                out.add(explained(type, heading));
+            } else if (choice instanceof GameFormat format) {
+                out.add(explained(format, heading));
             }
         }
-        return new ToBrowser.CardPoolDetails(lines);
+        return out;
+    }
+
+    /** A legality format in the same shape as a game type. It is played as Constructed, so its life and match text are Constructed's. */
+    static Format explained(final GameFormat format, final String heading) {
+        final Localizer text = Localizer.getInstance();
+        final GameFormat.DeckRules rules = format.getDeckRules();
+        final int cards = rules.minMainDeckSize() > 0 ? rules.minMainDeckSize() : deckCards(GameType.Constructed);
+        final List<String> facts = new ArrayList<>();
+        facts.add(text.getMessage("lblWebFactDeckAtLeast", cards));
+        if (rules.singleton()) {
+            facts.add(text.getMessage("lblWebFactSingleton"));
+        }
+        if (format.getMaxPoints() > 0) {
+            facts.add(text.getMessage("lblWebFactPoints", format.getMaxPoints()));
+        }
+        if (!format.getBannedCardNames().isEmpty()) {
+            facts.add(text.getMessage("lblWebFactBanned", format.getBannedCardNames().size()));
+        }
+        if (!format.getRestrictedCards().isEmpty()) {
+            facts.add(text.getMessage("lblWebFactRestricted", format.getRestrictedCards().size()));
+        }
+        facts.add(lifeFact(GameType.Constructed));
+        return new Format(format.getName(), format.getName(), heading, format.getFormatType(), false, lineOf(format), facts,
+                text.getMessage("lblWebPlayConstructed"), cards, true);
     }
 
     /** Where a format's cards come from, in a few words. */
     private static String lineOf(final GameFormat f) {
-        if (f.getFormatSubType() == GameFormat.FormatSubType.BLOCK) {
-            return Localizer.getInstance().getMessage("lblWebLobbySets", f.getAllowedSetCodes().size());
-        }
         // Standard rotates, so its first set is not worth naming
         if (f.getFormatSubType() == GameFormat.FormatSubType.STANDARD) {
             return Localizer.getInstance().getMessage("lblWebLobbyRecentSets");
@@ -134,17 +146,6 @@ public final class LobbyFormats {
             return Localizer.getInstance().getMessage(f.getRestrictedCards().isEmpty() ? "lblWebLobbyEverySet" : "lblWebLobbyEverySetRestricted");
         }
         return Localizer.getInstance().getMessage("lblWebLobbySetForward", first.getName());
-    }
-
-    /** The formats that a 60-card Constructed game can take its cards from. A commander format's file is only that format's ban list, so it is left out. */
-    private static List<String> pools(final Iterable<GameFormat> formats) {
-        final List<String> out = new ArrayList<>();
-        for (final GameFormat f : formats) {
-            if (f.getFormatSubType() != GameFormat.FormatSubType.COMMANDER) {
-                out.add(f.getName());
-            }
-        }
-        return out;
     }
 
     private LobbyFormats() {

@@ -2,11 +2,11 @@
 
 import { cardImageSrc, hideOnError, setImage, setSymbolText } from '../images';
 import { askingCard, cardPrompt, deref, game, me, oldestRequest, stackPick, stackTopSource, stateOf, type Model } from '../model';
-import { playerAvatarUrl } from '../looks';
+import { playerAvatarUrl } from '../avatarsleeves';
 import { hoverable, inspectCard } from '../preview';
 import { longPress } from '../press';
 import { stepName } from './phasebar';
-import { boardBehind } from './pace';
+import { boardBehind } from './pauserules';
 import { byId, q, playOnce, replay, reducedMotion } from '../dom';
 import { changeUi, ui } from '../ui';
 import type { Actions } from '../actions';
@@ -25,7 +25,6 @@ import { shownZones } from './zones';
 let built = false;
 /** The row of tools. On a phone it is moved out of the prompt and onto the player's bar. */
 let tools: HTMLElement;
-/** The prompt last drawn. */
 let shown: Model['prompt'] = null;
 
 /** The glints are dashes along an outline of the box, not a rotating gradient. So they move at one speed on long and short edges. */
@@ -179,8 +178,17 @@ function drawPrompt(model: Model, actions: Actions): void {
   volume.classList.toggle('open', ui.volumeOpen);
   if (model.spectating) {
     renderPlayerChoices(root, model, [], actions);
-    q(root, '.step').textContent = stepName(game(model)?.Phase);
-    setSymbolText(q(root, '.message'), t('lblWebPromptSpectating'));
+    q(root, '.step').textContent = t('lblWebPromptSpectating');
+    // The host's playback control names the turn and fills the two buttons: Pause and a speed, or Resume and Step
+    const p = model.prompt;
+    setSymbolText(q(root, '.message'), p?.message?.trim());
+    const ok = q<HTMLButtonElement>(root, '.ok');
+    const cancel = q<HTMLButtonElement>(root, '.cancel');
+    setButton(ok, p?.ok);
+    setButton(cancel, p?.cancel);
+    ok.onclick = () => actions.ok();
+    cancel.onclick = () => actions.cancel();
+    q(root, '.buttons .cancel kbd').textContent = 'Esc';
     return;
   }
   const autoPass = !!model.controls?.autoPass;
@@ -259,8 +267,8 @@ function drawPrompt(model: Model, actions: Actions): void {
   const body = (heading ? lines.slice(1) : lines).map(line => line.trim()).filter(line => line).join('\n');
   setSymbolText(q(root, '.message'), body || (p.priority && p.ok.enabled ? priorityLine(model, p.ok.label) : ''));
   renderPromptCard(q<HTMLImageElement>(root, '.prompt-card'), model, p.card);
-  // Who goes first is answered on the board, under the coin (starter.ts). The prompt keeps only its message
-  const elsewhere = !!p.starterChoice;
+  // Who goes first is answered on the board, under the coin (firstplayer.ts), and a desktop's opening hand in its panel (opening.ts). The prompt keeps only its message
+  const elsewhere = !!p.starterChoice || (!!p.opening && !isPortrait());
   renderPlayerChoices(root, model, elsewhere ? [] : p.selectablePlayers ?? [], actions);
   setButton(q<HTMLButtonElement>(root, '.ok'), elsewhere ? undefined : p.ok);
   setButton(q<HTMLButtonElement>(root, '.cancel'), elsewhere ? undefined : p.cancel);

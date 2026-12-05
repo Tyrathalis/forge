@@ -1,5 +1,6 @@
 package forge.web;
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.gson.JsonObject;
 import forge.ImageKeys;
 import forge.card.CardEdition;
@@ -11,7 +12,9 @@ import forge.gui.download.GuiDownloadService;
 import forge.gui.interfaces.IGuiBase;
 import forge.gui.interfaces.IGuiGame;
 import forge.item.PaperCard;
+import forge.item.SealedProduct;
 import forge.localinstance.skin.FSkinProp;
+import forge.model.FModel;
 import forge.localinstance.skin.ISkinImage;
 import forge.sound.IAudioClip;
 import forge.sound.IAudioMusic;
@@ -21,11 +24,12 @@ import forge.util.FSerializableFunction;
 import forge.util.IHasForgeLog;
 import forge.util.ImageFetcher;
 import forge.web.images.Foil;
+import forge.web.images.SkinSprites;
 import forge.web.images.WebDownloads;
 import forge.web.images.WebImageFetcher;
 import forge.web.protocol.ToBrowser.HostChoiceKind;
 import forge.web.protocol.ToBrowser.Notice;
-import forge.web.protocol.Wire;
+import forge.web.protocol.MessageJson;
 import org.jupnp.DefaultUpnpServiceConfiguration;
 import org.jupnp.UpnpServiceConfiguration;
 
@@ -50,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /** Forge's interface to the program it runs in, implemented for the web. One "WebUI" thread takes the place of Swing's event thread. */
 public final class WebGuiBase implements IGuiBase, IHasForgeLog {
@@ -66,7 +71,8 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
     private volatile Consumer<JsonObject> noticeSink = notice -> { };
     /** Where cards shown to the host are sent. The open campaign's reward screen shows them. */
     private volatile BiConsumer<String, List<PaperCard>> cardsSink = (title, cards) -> { };
-    private final HostRequests hostRequests = new HostRequests();
+    private volatile Announcer announcer = (image, message, title) -> { };
+    private final HostQuestions hostQuestions = new HostQuestions();
     /** Set while a core game mode, such as the limited gauntlet, starts a match for the host's browser. */
     private volatile SoloTable soloTable;
 
@@ -74,68 +80,44 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
         cardsSink = sink;
     }
 
-    public void setNoticeSink(final Consumer<JsonObject> sink) {
-        noticeSink = sink;
-        hostRequests.setSink(sink);
+    /** What Forge announces with a picture, such as an unlocked commander. Nothing shows it unless a mode sets this. It is called on any thread. */
+    public interface Announcer {
+        void announce(ISkinImage image, String message, String title);
     }
 
-    HostRequests hostRequests() {
-        return hostRequests;
+    public void setAnnouncer(final Announcer announcer) {
+        this.announcer = announcer;
+    }
+
+    public void setNoticeSink(final Consumer<JsonObject> sink) {
+        noticeSink = sink;
+        hostQuestions.setSink(sink);
+    }
+
+    HostQuestions hostQuestions() {
+        return hostQuestions;
     }
 
     public void playSolo(final SoloTable table) {
         soloTable = table;
     }
 
-    static String resolveAssetsDir() {
-        final String configured = System.getProperty("forge.assets.dir");
-        if (configured != null) {
-            return withSlash(new File(configured).getAbsolutePath());
-        }
-        final File cwd = new File(System.getProperty("user.dir"));
-        final String fromWorkingDirectory = findAssets(cwd);
-        if (fromWorkingDirectory != null) {
-            return fromWorkingDirectory;
-        }
-        // user.dir may not be where a packaged JAR is installed, so also search upward from the JAR or classes path
-        try {
-            final File codeSource = new File(WebGuiBase.class.getProtectionDomain().getCodeSource()
-                    .getLocation().toURI());
-            final String fromCodeSource = findAssets(codeSource.isDirectory() ? codeSource : codeSource.getParentFile());
-            if (fromCodeSource != null) {
-                return fromCodeSource;
+    /** The working folder or the nearest parent that holds Forge's res folder, directly or in forge-gui. A git checkout runs from the repository or a module folder. */
+    private static String resolveAssetsDir() {
+        for (File dir = new File("").getAbsoluteFile(); dir != null; dir = dir.getParentFile()) {
+            for (final File assets : new File[] {dir, new File(dir, "forge-gui")}) {
+                if (new File(assets, "res").isDirectory()) {
+                    return assets.getPath() + File.separator;
+                }
             }
-        } catch (final Exception ignored) {
-            // Unusual launchers can still set forge.assets.dir explicitly
         }
         return "";
     }
 
-    /** Searches start and its parents for an assets folder, or for a forge-gui module folder that holds one. */
-    private static String findAssets(final File start) {
-        for (File directory = start; directory != null; directory = directory.getParentFile()) {
-            if (new File(directory, "res").isDirectory()) {
-                return withSlash(directory.getAbsolutePath());
-            }
-            final File gui = new File(directory, "forge-gui");
-            if (new File(gui, "res").isDirectory()) {
-                return withSlash(gui.getAbsolutePath());
-            }
-        }
-        return null;
-    }
-
-    private static String withSlash(final String path) {
-        return path.endsWith(File.separator) ? path : path + File.separator;
-    }
-
     /** One thread that runs its jobs in order and ends when idle, so a finished session keeps no thread. A job that throws is logged. */
     public static Executor worker(final String name) {
-        final ExecutorService pool = new ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
-            final Thread t = new Thread(r, name);
-            t.setDaemon(true);
-            return t;
-        });
+        final ExecutorService pool = new ThreadPoolExecutor(0, 1, 1, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+                new ThreadFactoryBuilder().setNameFormat(name).setDaemon(true).build());
         return job -> pool.execute(() -> {
             try {
                 job.run();
@@ -158,7 +140,6 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
     @Override public boolean isRunningOnDesktop() { return true; }
     @Override public boolean isLibgdxPort() { return false; }
     @Override public String getCurrentVersion() { return BuildInfo.getVersionString(); }
-    @Override public String getAppName() { return "forge-web"; }
     @Override public String getUserAgent() { return "Forge/" + getCurrentVersion() + " (gui-web)"; }
     @Override public String getAssetsDir() { return assetsDir; }
     @Override public ImageFetcher getImageFetcher() { return imageFetcher; }
@@ -204,10 +185,10 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
     public int showOptionDialog(final String message, final String title, final FSkinProp icon, final List<String> options, final int defaultOption) {
         // A single-option dialog is a message box (SOptionPane.showMessageDialog), which needs no answer
         if (options == null || options.size() <= 1) {
-            noticeSink.accept(Wire.encode(new Notice(title, message, icon == FSkinProp.ICO_ERROR || icon == FSkinProp.ICO_WARNING)));
+            noticeSink.accept(MessageJson.encode(new Notice(title, message, icon == FSkinProp.ICO_ERROR || icon == FSkinProp.ICO_WARNING)));
             return defaultOption;
         }
-        final List<Integer> answer = hostRequests.ask(HostChoiceKind.confirm, title, message, options, 1, 1, null, null);
+        final List<Integer> answer = hostQuestions.ask(HostChoiceKind.confirm, title, message, options, 1, 1, null, null);
         if (answer != null && !answer.isEmpty()) {
             final int picked = answer.get(0);
             if (picked >= 0 && picked < options.size()) {
@@ -232,12 +213,12 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
         for (final T choice : all) {
             options.add(display == null ? String.valueOf(choice) : display.apply(choice));
         }
-        // Sets are shown as their packs and cards as themselves. This is how a bonus booster's set or a reward card is chosen
+        // A bonus booster's set or a reward card is chosen by showing each set as its pack and each card as itself
         final boolean packs = !all.isEmpty() && all.stream().allMatch(CardEdition.class::isInstance);
         final boolean cards = !all.isEmpty() && all.stream().allMatch(PaperCard.class::isInstance);
         final List<String> images = packs ? all.stream().map(e -> boosterImage((CardEdition) e)).toList()
                 : cards ? all.stream().map(c -> Foil.key((PaperCard) c)).toList() : null;
-        final List<Integer> answer = hostRequests.ask(HostChoiceKind.choices, null, message, options, min, max, images, packs ? "pack" : cards ? "card" : null);
+        final List<Integer> answer = hostQuestions.ask(HostChoiceKind.choices, null, message, options, min, max, images, packs ? "pack" : cards ? "card" : null);
         final List<T> result = new ArrayList<>();
         if (answer != null) {
             for (final int i : answer) {
@@ -246,7 +227,7 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
                 }
             }
         }
-        // Nobody answered, so use the choice the host would have made on its own
+        // No usable answer, so take the first choice
         if (result.isEmpty() && min > 0 && !all.isEmpty()) {
             netLog.warn("Host choice unanswered, taking the first: {}", message);
             result.add(all.get(0));
@@ -265,7 +246,7 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
         if (list == null || list.isEmpty()) {
             return null;
         }
-        final List<Integer> answer = hostRequests.ask(HostChoiceKind.choices, title, message,
+        final List<Integer> answer = hostQuestions.ask(HostChoiceKind.choices, title, message,
                 list.stream().map(c -> c.getDisplayName() + " (" + c.getEdition() + ")").toList(), 1, 1,
                 list.stream().map(Foil::key).toList(), "card");
         if (answer != null && !answer.isEmpty() && answer.get(0) >= 0 && answer.get(0) < list.size()) {
@@ -306,13 +287,47 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
         return ImageKeys.BOOSTER_PREFIX + edition.getCode() + (edition.getCntBoosterPictures() > 1 ? "_1" : "");
     }
 
+    /** The words a sealed product's name ends with, after its set's or colour's name. */
+    private static final List<String> PRODUCTS = List.of("Booster Pack", "Fat Pack", "Booster Box", "Tournament Pack", "Starter Deck");
+
+    /** Whether a name is a sealed product's, such as "Bloomburrow Play Booster Pack" or "White Booster Pack". */
+    public static boolean isProductName(final String name) {
+        return PRODUCTS.stream().anyMatch(type -> name.endsWith(" " + type));
+    }
+
+    /** The booster picture of a sealed product named as isProductName expects, or null when no set or colour has that name. */
+    public static String boosterImageNamed(final String name) {
+        final String color = name.endsWith(" Booster Pack") ? name.substring(0, name.length() - " Booster Pack".length()) : null;
+        if (SealedProduct.specialSets.contains(color)) {
+            return ImageKeys.BOOSTER_PREFIX + color;
+        }
+        CardEdition best = null;
+        for (final CardEdition edition : FModel.getMagicDb().getEditions()) {
+            if (name.startsWith(edition.getName() + " ") && (best == null || edition.getName().length() > best.getName().length())) {
+                best = edition;
+            }
+        }
+        return best == null ? null : boosterImage(best);
+    }
+
+    /** The booster picture of the set most of these cards come from, or null when no set has at least half of them, as in a cube or a full card pool. */
+    public static String boosterImageOf(final Collection<PaperCard> cards) {
+        return cards.stream().collect(Collectors.groupingBy(PaperCard::getEdition, Collectors.counting())).entrySet().stream()
+                .max(Map.Entry.comparingByValue())
+                .filter(e -> e.getValue() * 2 >= cards.size())
+                .map(e -> FModel.getMagicDb().getEditions().get(e.getKey()))
+                .map(WebGuiBase::boosterImage).orElse(null);
+    }
+
     @Override public ISkinImage getSkinIcon(final FSkinProp skinProp) { return new WebSkinImage(skinProp, null); }
     @Override public ISkinImage getUnskinnedIcon(final String path) { return new WebSkinImage(null, path); }
     @Override public ISkinImage getCardArt(final PaperCard card, final boolean backFace) { return null; }
-    @Override public ISkinImage createLayeredImage(final PaperCard card, final FSkinProp background, final String overlayFilename, final float opacity) { return null; }
+    @Override public ISkinImage createLayeredImage(final PaperCard card, final FSkinProp background, final String overlayFilename, final float opacity) {
+        return card == null ? null : new CardImage(card);
+    }
     @Override public void clearImageCache() { }
     @Override public String encodeSymbols(final String str, final boolean formatReminderText) { return str; }
-    @Override public int getAvatarCount() { return 0; }
+    @Override public int getAvatarCount() { return SkinSprites.avatarCount(); }
     @Override public int getSleevesCount() { return 0; }
     @Override public float getScreenScale() { return 1f; }
     @Override public void preventSystemSleep(final boolean preventSleep) { }
@@ -327,7 +342,7 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
         return true;
     }
     @Override public void showBugReportDialog(final String title, final String text, final boolean showExitAppBtn) { netLog.error("{}: {}", title, text); }
-    @Override public void showImageDialog(final ISkinImage image, final String message, final String title) { }
+    @Override public void showImageDialog(final ISkinImage image, final String message, final String title) { announcer.announce(image, message, title); }
     @Override public String showFileDialog(final String title, final String defaultDir) { return null; }
     @Override public File getSaveFile(final File defaultFile) { return null; }
     // The browser plays the audio, so this client supports the formats that the browser understands
@@ -371,7 +386,11 @@ public final class WebGuiBase implements IGuiBase, IHasForgeLog {
         }
     }
 
-    /** A picture that the browser draws itself: a skin icon by its FSkinProp, or a file by its path. It only identifies which picture is meant. */
+    /** A picture named by its skin icon's FSkinProp, or by a file's path, which the Quest shop reads to show an item's picture. */
     public record WebSkinImage(FSkinProp prop, String path) implements ISkinImage {
+    }
+
+    /** The picture of an announcement, which the browser draws from the card. */
+    public record CardImage(PaperCard card) implements ISkinImage {
     }
 }

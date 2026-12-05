@@ -5,11 +5,12 @@ import forge.deck.DeckGroup;
 import forge.game.GameRules;
 import forge.game.GameType;
 import forge.game.player.RegisteredPlayer;
-import forge.gamemodes.limited.GauntletMini;
+import forge.gamemodes.limited.LimitedMatch;
 import forge.gamemodes.limited.SealedCardPoolGenerator;
 import forge.gui.GuiBase;
 import forge.model.FModel;
 import forge.util.storage.IStorage;
+import forge.web.PlayerSettings;
 import forge.web.WebGuiBase;
 import forge.web.WebTestSupport;
 import forge.web.match.WebGuiGame;
@@ -29,7 +30,6 @@ public class GauntletTest {
     private record Started(GameRules rules, List<RegisteredPlayer> players, RegisteredPlayer human) { }
 
     private String pool;
-    private IStorage<DeckGroup> storage;
 
     @BeforeClass
     public void setUp() {
@@ -39,11 +39,10 @@ public class GauntletTest {
     @AfterMethod(alwaysRun = true)
     public void cleanUp() {
         ui().playSolo(null);
-        final IStorage<DeckGroup> kept = storage == null ? FModel.getDecks().getSealed() : storage;
+        final IStorage<DeckGroup> kept = FModel.getDecks().getSealed();
         if (pool != null && kept.contains(pool)) {
             kept.delete(pool);
         }
-        storage = null;
     }
 
     // Fails if a round is not started at the browser's table or meets the pool's opponents out of order
@@ -55,10 +54,10 @@ public class GauntletTest {
         FModel.getDecks().getSealed().add(group);
 
         final List<Started> started = new ArrayList<>();
-        ui().playSolo(new WebGuiBase.SoloTable(WebGuiGame::new,
+        ui().playSolo(new WebGuiBase.SoloTable(() -> new WebGuiGame(PlayerSettings.saved()),
                 (match, rules, players, human, begin) -> started.add(new Started(rules, players, human))));
-        final GauntletMini gauntlet = FModel.getGauntletMini();
-        gauntlet.launch(2, group.getHumanDeck(), GameType.Sealed);
+        final LimitedMatch gauntlet = FModel.getLimitedMatch();
+        gauntlet.launchGauntlet(GameType.Sealed, group.getHumanDeck(), 2);
         gauntlet.nextRound();
 
         assertEquals(started.size(), 2);

@@ -11,7 +11,6 @@ import forge.web.images.CardThumbnails;
 import forge.web.images.Foil;
 import forge.web.images.ImageFiles;
 import forge.web.protocol.BrowserChannel;
-import forge.web.protocol.JsonCodec;
 import org.testng.Assert;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -50,8 +49,8 @@ public class WebServerTest {
         WebTestSupport.initModel();
         server = new WebServer(new WebServer.Endpoint() {
             @Override public void connected(final BrowserChannel channel, final String clientId, final boolean local) {
-                connected = channel;
                 connectedLocal = local;
+                connected = channel;
             }
             @Override public void disconnected(final BrowserChannel channel) { }
             @Override public void onMessage(final BrowserChannel channel, final JsonObject message) { received.add(message); }
@@ -71,37 +70,51 @@ public class WebServerTest {
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    // Fails if a request without the access token is served instead of refused
     @Test
     public void requestWithoutTokenIsForbidden() throws Exception {
         Assert.assertEquals(get("/", null).statusCode(), 403);
     }
 
+    // Fails if the access token in the address does not serve the page, or does not set a token cookie that scripts cannot read and other sites cannot send
     @Test
     public void tokenServesThePageAndSetsTheCookie() throws Exception {
         final HttpResponse<String> r = get("/?token=secret", null);
         Assert.assertEquals(r.statusCode(), 200);
         Assert.assertTrue(r.body().contains("<title>"));
-        Assert.assertTrue(r.headers().firstValue("set-cookie").orElse("").contains("forge_token=secret"));
+        final String cookie = r.headers().firstValue("set-cookie").orElse("");
+        Assert.assertTrue(cookie.contains("forge_token=secret"), cookie);
+        Assert.assertTrue(cookie.toLowerCase().contains("; httponly"), cookie);
+        Assert.assertTrue(cookie.contains("SameSite=Strict"), cookie);
     }
 
-    /** Fails if a proxied socket, such as one through a Cloudflare tunnel, counts as a browser on this machine, or a direct one does not. */
+    // Fails if a request that a proxy forwarded counts as this machine and is given the logs
+    @Test
+    public void theLogsAreRefusedThroughAProxy() throws Exception {
+        final HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create(origin() + "/logs?token=secret"))
+                .header("X-Forwarded-For", "203.0.113.7").build(), HttpResponse.BodyHandlers.ofString());
+        Assert.assertEquals(r.statusCode(), 403);
+    }
+
+    // Fails if a proxied socket, such as one through a Cloudflare tunnel, counts as a browser on this machine, or a direct one does not
     @Test
     public void theSocketSaysWhetherItIsOnThisMachine() throws Exception {
-        final WebSocket proxied = openSocket(origin(), "secret", new CopyOnWriteArrayList<>(), "Cf-Connecting-Ip");
+        final WebSocket proxied = openSocket(origin(), new CopyOnWriteArrayList<>(), "Cf-Connecting-Ip");
         awaitConnected();
         Assert.assertFalse(connectedLocal, "a socket through a tunnel counted as this machine");
         proxied.sendClose(WebSocket.NORMAL_CLOSURE, "").get(5, TimeUnit.SECONDS);
 
-        final WebSocket direct = openSocket(origin(), "secret", new CopyOnWriteArrayList<>());
+        final WebSocket direct = openSocket(origin(), new CopyOnWriteArrayList<>(), null);
         awaitConnected();
         Assert.assertTrue(connectedLocal, "a socket from this machine did not count as this machine");
         direct.sendClose(WebSocket.NORMAL_CLOSURE, "").get(5, TimeUnit.SECONDS);
     }
 
     private void awaitConnected() {
-        SessionsTest.awaitTrue(() -> connected != null, "the socket never reached the endpoint");
+        WebHubTest.awaitTrue(() -> connected != null, "the socket never reached the endpoint");
     }
 
+    // Fails if an image key that climbs out of its folder with ".." is accepted, or a normal key with two dots inside a name is refused
     @Test
     public void imageKeysThatClimbOutAreRefused() {
         for (final String key : new String[] {"i:../x", "i:a/../../x", "t:..\\x", "../x.jpg", "c:..|set", "b:..", "i:.."}) {
@@ -125,6 +138,7 @@ public class WebServerTest {
         Assert.assertEquals(Foil.seed(Foil.key(plain)), 0);
     }
 
+    // Fails if a missing card image or a path that climbs out of the web folder gets anything but a 404
     @Test
     public void missingImageAndPathTraversalAre404() throws Exception {
         // With online fetching on, a missing image gets a reply only after the fetcher gives up. That case is not tested here
@@ -136,7 +150,8 @@ public class WebServerTest {
         } finally {
             prefs.setPref(FPref.UI_ENABLE_ONLINE_IMAGE_FETCHER, online);
         }
-        Assert.assertEquals(get("/..%2Fpom.xml?token=secret", null).statusCode(), 404);
+        // This class is on the classpath one folder above the page's files, so it would be served without the guard
+        Assert.assertEquals(get("/..%2Fforge%2Fweb%2FWebServer.class?token=secret", null).statusCode(), 404);
     }
 
     // Fails if the board's size is not shrunk to the thumbnail width, the full size is shrunk, or a browser can ask for a size of its choosing
@@ -199,23 +214,15 @@ public class WebServerTest {
         Assert.assertTrue(styles.body().contains(get("/css/portrait.css?token=secret", null).body()));
     }
 
-    private WebSocket openSocket(final String origin, final List<String> texts) throws Exception {
-        return openSocket(origin, "secret", texts);
-    }
-
-    private WebSocket openSocket(final String origin, final String token, final List<String> texts) throws Exception {
-        return openSocket(origin, token, texts, null);
-    }
-
-    /** forwarded names a header that a proxy adds, sent with a made-up address. */
-    private WebSocket openSocket(final String origin, final String token, final List<String> texts, final String forwarded) throws Exception {
+    /** forwarded names a header that a proxy adds, sent with a made-up address, or is null for a direct socket. */
+    private WebSocket openSocket(final String origin, final List<String> texts, final String forwarded) throws Exception {
         connected = null;
         final WebSocket.Builder b = http.newWebSocketBuilder().header("Origin", origin);
         if (forwarded != null) {
             b.header(forwarded, "203.0.113.7");
         }
         return b
-                .buildAsync(URI.create("ws://127.0.0.1:" + server.port() + "/ws?token=" + token), new WebSocket.Listener() {
+                .buildAsync(URI.create("ws://127.0.0.1:" + server.port() + "/ws?token=secret"), new WebSocket.Listener() {
                     @Override
                     public CompletionStage<?> onText(final WebSocket ws, final CharSequence data, final boolean last) {
                         texts.add(data.toString());
@@ -225,21 +232,23 @@ public class WebServerTest {
                 }).get(5, TimeUnit.SECONDS);
     }
 
+    // Fails if a socket message from the browser does not reach the endpoint, or one from the server does not reach the browser
     @Test
     public void socketCarriesMessagesBothWays() throws Exception {
         final List<String> texts = new CopyOnWriteArrayList<>();
-        final WebSocket ws = openSocket(origin(), texts);
+        final WebSocket ws = openSocket(origin(), texts, null);
         ws.sendText("{\"t\":\"ping\"}", true).get(5, TimeUnit.SECONDS);
-        SessionsTest.awaitTrue(() -> !received.isEmpty(), "the endpoint never got the browser's message");
+        WebHubTest.awaitTrue(() -> !received.isEmpty(), "the endpoint never got the browser's message");
         Assert.assertEquals(received.get(0).get("t").getAsString(), "ping");
-        connected.send(JsonCodec.message("pong"));
-        SessionsTest.awaitTrue(() -> !texts.isEmpty(), "the browser never got the server's message");
+        connected.send(TestBrowser.action("pong"));
+        WebHubTest.awaitTrue(() -> !texts.isEmpty(), "the browser never got the server's message");
         Assert.assertTrue(texts.get(0).contains("pong"));
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "").get(5, TimeUnit.SECONDS);
     }
 
+    // Fails if a socket opened by a page from another site is accepted
     @Test(expectedExceptions = ExecutionException.class)
     public void socketFromAnotherOriginIsRefused() throws Exception {
-        openSocket("http://evil.example", new CopyOnWriteArrayList<>());
+        openSocket("http://evil.example", new CopyOnWriteArrayList<>(), null);
     }
 }

@@ -5,16 +5,10 @@ import { isPortrait } from '../form';
 import { imageUrl } from '../images';
 import type { EditorCard } from '../protocol';
 import { store, stored } from '../storage';
-import { t, type TextKey } from '../text';
+import { t } from '../text';
 import { headingText } from './decklist';
 
 const VIEW_KEY = 'forge.deckView';
-
-/** The formats a deck can be built for, as the lobby names them. */
-export const DECK_FORMATS: [string, TextKey][] = [
-  ['Constructed', 'lblConstructed'], ['Commander', 'lblCommander'], ['Brawl', 'lblBrawl'], ['Oathbreaker', 'lblOathbreaker'],
-  ['TinyLeaders', 'lblTinyLeaders'],
-];
 
 /** Whether a deck is drawn as cards or as a list, and a setter for it. The editor and the deck finder share this choice. */
 export function useDeckView(): [boolean, (asCards: boolean) => void] {
@@ -61,7 +55,7 @@ export function CardGroup({ heading, cards, marked, stacked }: {
     <div class="group">
       <h4>{headingText(heading)}<span>{cards.reduce((n, c) => n + c.count, 0)}</span></h4>
       {cards.map(c => stacked ? (
-        <div key={c.name} class={`deck-stack${c.problem ? ' bad' : ''}`} data-image={c.image} title={c.problem ? `${c.name}: ${c.problem}` : c.name}>
+        <div key={c.name} class={`deck-stack${c.problem ? ' bad' : ''}`} data-image={c.image} title={c.problem ?? undefined}>
           <img alt={c.name} src={imageUrl(c.image)} draggable={false} />
           {c.count > 1 && <span class="deck-count">×{c.count}</span>}
           {marked?.has(c.name) && <span class="gc" title={t('lblWebBracketGameChanger')}>GC</span>}

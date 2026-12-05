@@ -3,20 +3,21 @@
 import { reconcile } from './reconcile';
 import { cardTypes } from './thresholds';
 import { cardImageSrc, hideOnError, setImage, symbolUrl } from '../images';
-import { commanderTax, game, me, players, zone, deref, stackPick, stateOf, isLocal, type Model, offersPicks } from '../model';
-import { renderHand, resetHand } from './hand';
+import { commanderTax, game, me, players, zone, deref, stackPick, stateOf, isLocal, type Model, offersPicks, takesTurn, sharesTurns, isTeammate } from '../model';
+import { fanOut, renderHand, resetHand } from './hand';
 import { renderZones, togglePile, zoneTitle } from './zones';
 import { renderBattlefield } from './battlefield';
+import { resetZoom } from './boardzoom';
 import { watchBlockTap } from './combatdrag';
 import { followPointer, hoverPlayer, hoverable, inspectCard, inspectPlayer } from '../preview';
 import { foldStack, renderStack, resetStack } from './stack';
 import { renderPlanes } from './planes';
 import { isArchenemy, renderOngoing, resetSchemes, revealSchemes } from './schemes';
 import { renderPhaseBar, stopWaiting } from './phasebar';
-import { forgetPictures, type CardClick } from './cards';
-import { playerAvatarUrl, playerSleeveUrl, cssUrl, ROBOT_ICON } from '../looks';
+import { createCard, forgetPictures, updateCard, type CardClick } from './cards';
+import { playerAvatarUrl, playerSleeveUrl, cssUrl, ROBOT_ICON } from '../avatarsleeves';
 import { animateCardMoves, noteBoard, resetMotion, showCount } from './motion';
-import { boardBehind } from './pace';
+import { boardBehind } from './pauserules';
 import { byId, q, playOnce, replay, make, onPressOutside, relayout } from '../dom';
 import { setting } from '../settings';
 import { logTints } from './log';
@@ -24,7 +25,8 @@ import type { Actions } from '../actions';
 import type { CardView, GameEvent, PlayerView, ZoneType } from '../protocol';
 import { commandKind, renderEmblems } from './command';
 import { notePick, resetOverlay } from './overlay';
-import { resetStarter, showStarter, starterShowing, wentFirst } from './starter';
+import { resetStarter, showStarter, starterShowing, wentFirst } from './firstplayer';
+import { renderOpening, resetOpening } from './opening';
 import { announceTurn, resetTurnBanner } from './turnbanner';
 import { noticeLosses, renderGameOver, resetGameOver } from './gameover';
 import { hovers, isTouch, longPress } from '../press';
@@ -32,9 +34,9 @@ import { fieldChanged, repeatTap, seatToOpen, tapInspects } from './portrait';
 import { isPortrait } from '../form';
 import { sheet, swipeDown } from '../sheet';
 import { changeUi, ui } from '../ui';
-import { t, type TextKey } from '../text';
+import { t, tCap, type TextKey } from '../text';
 import { ICONS, iconSvg } from '../icons';
-import { COLOUR_BITS, COMMANDER_LETHAL, COMMANDER_WARNING } from './rules';
+import { COLOUR_BITS, COMMANDER_LETHAL, COMMANDER_WARNING } from './gamerules';
 
 // The Mana property counts the pool by Forge's mana bit (ManaAtom). The five colours use MagicColor's bits, and colourless has its own bit
 const MANA: [number, string][] = [...COLOUR_BITS, [32, 'C']];
@@ -48,7 +50,10 @@ export function renderMatch(model: Model, actions: Actions, events: readonly Gam
   noteBoard();
   showStarter(model, actions, events);
   // The opening hand, the mulligan prompt and the phase pill wait until who goes first has been shown (board.css, motion.ts)
+  const wasStarting = byId('match').classList.contains('starting');
   byId('match').classList.toggle('starting', !g.Turn && starterShowing());
+  // The phase pill shows whose turn it is, so it waits for the first turn. Until then the opening hand is shown in its place (board.css)
+  byId('match').classList.toggle('pregame', !g.Turn && !model.gameOver);
   noticeLosses(model, actions);
   // A prompt that offers cards or players to pick, or a spell to pick on the stack, dims everything else (board.css). Paying a cost does not count
   const p = model.prompt;
@@ -71,6 +76,7 @@ export function renderMatch(model: Model, actions: Actions, events: readonly Gam
     }
     notePick(key);
     foldStack();
+    ui.cardClickedAt = e ? { x: e.clientX, y: e.clientY } : null;
     actions.selectCard(key, menu, e?.clientX ?? 0, e?.clientY ?? 0);
     if (!menu && el.closest('#me .group.creatures')) {
       const box = el.getBoundingClientRect();
@@ -82,7 +88,7 @@ export function renderMatch(model: Model, actions: Actions, events: readonly Gam
   renderStack(model, events);
   renderOpponents(byId('opponent'), model, onField, actions, select);
   renderSeat(byId('me'), model, me(model), onField, actions, select);
-  renderOut(model, actions);
+  renderOut(model);
   announceTurn(model, g);
   renderPhaseBar(model, g, actions);
   renderPlanes(model, actions);
@@ -90,6 +96,7 @@ export function renderMatch(model: Model, actions: Actions, events: readonly Gam
   renderHand(model, me(model), select);
   renderZones(model, actions, select);
   renderGameOver(model, g, actions);
+  renderOpening(model, actions, events, wasStarting);
   animateCardMoves(model, events);
 }
 
@@ -107,15 +114,21 @@ function seated(model: Model): PlayerView[] {
     if (!seating.includes(p.$key)) seating.push(p.$key);
   }
   const byKey = new Map(everyone.map(p => [p.$key, p]));
-  return seating.map(k => byKey.get(k)).filter((p): p is PlayerView => !!p && !isLocal(model, p));
+  const across = seating.map(k => byKey.get(k)).filter((p): p is PlayerView => !!p && !isLocal(model, p));
+  // A teammate sits last, which in quadrants is the quarter beside yours
+  return sharesTurns(model) ? [...across.filter(p => !isTeammate(model, p)), ...across.filter(p => isTeammate(model, p))] : across;
 }
 
-/** One opponent gets the top half as a full seat. Two or three share it in columns or quarters, unless the tabs layout is chosen. Four or more opponents, and a phone, always get tabs. */
+/**
+ * One opponent gets the top half as a full seat. Two or three share it in columns or quarters, unless the tabs layout is chosen. Four or more opponents, and a
+ * phone, always get tabs. Teams that share their turns always get quarters, so your teammate sits beside you.
+ */
 function renderOpponents(root: HTMLElement, model: Model, onField: CardView[], actions: Actions, select: CardClick): void {
   const across = seated(model);
   const many = across.length > 1;
-  const tabbed = many && (isPortrait() || across.length > 3 || setting('boardLayout') === 'tabs');
-  const quads = many && !tabbed && setting('boardLayout') === 'quadrants';
+  const pairs = sharesTurns(model);
+  const tabbed = many && (isPortrait() || across.length > 3 || (!pairs && setting('boardLayout') === 'tabs'));
+  const quads = many && !tabbed && (pairs || setting('boardLayout') === 'quadrants');
   const match = byId('match');
   match.classList.toggle('many', many);
   match.classList.toggle('quads', quads);
@@ -140,7 +153,10 @@ function renderOpponents(root: HTMLElement, model: Model, onField: CardView[], a
     },
     (el, p) => {
       // A tabbed seat on desktop has the top half to itself. So it uses the two-player layout, with cards at full size
-      el.classList.toggle('compact', !tabbed || isPortrait());
+      // In quarters your teammate's seat is drawn like yours
+      const mate = quads && isTeammate(model, p);
+      el.classList.toggle('compact', (!tabbed && !mate) || isPortrait());
+      el.classList.toggle('mate', mate);
       el.style.setProperty('--tint', tints.find(t => t.name === p.Name)?.colour ?? 'var(--muted)');
       renderSeat(el, model, p, onField, actions, select);
     });
@@ -219,7 +235,7 @@ function renderSeatTabs(root: HTMLElement, model: Model, across: PlayerView[], t
       if (shown) ui.seenOnField.set(o.$key, new Set(field));
       const changed = !shown && fieldChanged(ui.seenOnField.get(o.$key), field);
       changedOutOfSight ||= changed;
-      const turn = g?.PlayerTurn?.ref === o.$key;
+      const turn = takesTurn(o, g?.PlayerTurn);
       el.dataset.turn = String(g?.Turn ?? 0);
       el.title = o.Name ?? '';
       el.classList.toggle('on', shown);
@@ -245,8 +261,7 @@ function renderSeatTabs(root: HTMLElement, model: Model, across: PlayerView[], t
     if (seat && shownSeat !== null) {
       const later = order.indexOf(open as number) > order.indexOf(shownSeat);
       replay(seat, later ? 'from-right' : 'from-left', 'from-right', 'from-left');
-      // The classes also stop the cards from resizing, so they are removed when the slide ends
-      // Other animations in the seat, such as a damaged card's shake, also end here. Only the slide's own end counts
+      // The classes stop the cards resizing, so they go when the slide itself ends, not another animation in the seat
       seat.addEventListener('animationend', function slid(e) {
         if (!e.animationName.startsWith('seat-from-')) return;
         seat.removeEventListener('animationend', slid);
@@ -264,7 +279,7 @@ const PLAYERS_ICON = `${iconSvg(ICONS.users)}<i class="dot" aria-hidden="true"><
 /** Whether the banner for a player out of a game that continues was shown. It shows once, and offers a leave button only in a local game. */
 let outSaid = false;
 
-function renderOut(model: Model, actions: Actions): void {
+function renderOut(model: Model): void {
   const mine = me(model);
   const out = !!mine?.HasLost && !model.gameOver;
   let banner = document.getElementById('out-banner');
@@ -279,7 +294,7 @@ function renderOut(model: Model, actions: Actions): void {
   banner.id = 'out-banner';
   banner.setAttribute('role', 'status');
   banner.innerHTML = `<span class="skull">${SKULL}</span><div><b></b><p></p></div>`
-    + '<button class="watch"></button>' + (model.networked ? '' : '<button class="leave primary"></button>');
+    + '<button class="watch"></button>' + (model.networked ? '' : '<button class="leave"></button>');
   q(banner, 'b').textContent = t('lblWebBoardYoureOut');
   q(banner, 'p').textContent = t('lblWebBoardGameGoesOn');
   q(banner, '.watch').textContent = t('lblWebBoardKeepWatching');
@@ -287,10 +302,7 @@ function renderOut(model: Model, actions: Actions): void {
   const leave = banner.querySelector<HTMLButtonElement>('.leave');
   if (leave) {
     leave.textContent = t('lblWebBoardLeaveMatch');
-    leave.onclick = () => {
-      actions.quitMatch();
-      actions.leave();
-    };
+    leave.onclick = () => changeUi(u => { u.concedeAsk = true; });
   }
   byId('match').append(banner);
 }
@@ -326,7 +338,7 @@ function renderSeat(root: HTMLElement, model: Model, player: PlayerView | undefi
     q(root, '.skull-mark').title = t('lblWebBoardOutOfGame');
     q(root, '.ai-badge').title = t('lblWebBoardComputerPlayer');
     q(root, '.role-tag').textContent = t('lblArchenemy');
-    q(root, '.mana-label').textContent = t('lblWebBoardFloatingMana');
+    q(root, '.mana-label').textContent = t('lblManaFloating');
     const avatarEl = q(root, '.avatar');
     // The text of the mark that board.css draws on the portrait of the player who goes first
     avatarEl.dataset.firstLabel = t('lblWebBoardFirst');
@@ -367,10 +379,10 @@ function renderSeat(root: HTMLElement, model: Model, player: PlayerView | undefi
   q(root, '.name').title = player.Name ?? '';
   // A player out of the game keeps their seat. The seat is greyed and a skull is drawn over the portrait
   root.classList.toggle('out', !!player.HasLost);
-  root.classList.toggle('turn', game(model)?.PlayerTurn?.ref === player.$key);
+  root.classList.toggle('turn', takesTurn(player, game(model)?.PlayerTurn));
   avatar.classList.toggle('highlighted', (model.prompt?.highlighted ?? []).includes(player.$key));
   avatar.classList.toggle('selectable', (model.prompt?.selectablePlayers ?? []).some(r => r.ref === player.$key));
-  avatar.classList.toggle('active', game(model)?.PlayerTurn?.ref === player.$key);
+  avatar.classList.toggle('active', takesTurn(player, game(model)?.PlayerTurn));
   // The player who went first stays marked until turn 1 is over, for anyone who missed the reveal
   avatar.classList.toggle('first', wentFirst(player.$key) && (game(model)?.Turn ?? 0) <= 1);
   // A player who has lost shows an empty portrait frame. The portrait has broken out of it, or breaks out now
@@ -386,7 +398,23 @@ function renderSeat(root: HTMLElement, model: Model, player: PlayerView | undefi
   renderEmblems(q(root, '.emblems'), model, player, zone(model, player, 'Command'), select);
   q(root, '.role-tag').hidden = !isArchenemy(model, player);
   renderOngoing(q(root, '.schemes-ongoing'), model, player);
+  // The hand is drawn first, so the cards above it are sized to the space it leaves
+  renderTeammateHand(root, model, root.classList.contains('mate') ? zone(model, player, 'Hand') : []);
   renderBattlefield(root, model, player.$key, zone(model, player, 'Battlefield'), onField, select);
+}
+
+/** Your teammate's hand lies face up and fanned along the bottom of their seat, beside their portrait. Its cards are there to look at, so a click does nothing. */
+function renderTeammateHand(seat: HTMLElement, model: Model, cards: CardView[]): void {
+  let row = seat.querySelector<HTMLElement>(':scope > .mate-hand');
+  if (!row && !cards.length) return;
+  if (!row) {
+    row = make('div', 'mate-hand');
+    seat.append(row);
+  }
+  row.hidden = !cards.length;
+  reconcile(row, cards, c => c.$key, () => createCard(() => {}), (el, c) => updateCard(el, model, c));
+  row.style.paddingLeft = `${q(seat, '.player').offsetWidth + 32}px`;
+  fanOut(row);
 }
 
 /** The arc and chip on the portrait show the most damage any one commander has dealt this player, not the total. */
@@ -454,9 +482,8 @@ const AMBIENT = '<span class="ambient" aria-hidden="true">' + '<i></i>'.repeat(6
 
 /** Extra zones that some variants and cards add. Each is shown only while it has cards. */
 const EXTRA_ZONES: [ZoneType, TextKey][] = [['PlanarDeck', 'lblPlanes'], ['SchemeDeck', 'lblSchemes'],
-  ['AttractionDeck', 'lblAttractions'], ['ContraptionDeck', 'lblContraptions'], ['Junkyard', 'lblWebZoneJunkyard'],
-  ['Sideboard', 'lblSideboard'], ['Ante', 'lblWebZoneAnte'], ['StickerSheets', 'lblStickerSheets']];
-const FACE_DOWN_DECKS: ReadonlySet<ZoneType> = new Set(['PlanarDeck', 'SchemeDeck', 'AttractionDeck', 'ContraptionDeck']);
+  ['AttractionDeck', 'lblAttractions'], ['ContraptionDeck', 'lblContraptions'], ['Junkyard', 'lblJunkyardZone'],
+  ['Sideboard', 'lblSideboard'], ['Ante', 'lblAnteZone'], ['StickerSheets', 'lblStickerSheets']];
 
 function graveyardTitle(count: number, types: string[]): string {
   const cards = t(count === 1 ? 'lblWebOneCard' : 'lblWebNCards', count);
@@ -509,9 +536,9 @@ function renderZoneTiles(root: HTMLElement, model: Model, player: PlayerView, se
       el.innerHTML = '<img alt="" draggable="false">' + (zoneName === 'Library' ? '' : AMBIENT)
         + '<span class="zone-name"></span><span class="zone-count"></span>';
       const extra = EXTRA_ZONES.find(([z]) => z === zoneName)?.[1];
-      q(el, '.zone-name').textContent = extra ? t(extra) : zoneTitle(zoneName);
-      // A planar, scheme, attraction or contraption deck is face down, so only its count is shown
-      el.classList.toggle('hidden-deck', FACE_DOWN_DECKS.has(zoneName));
+      q(el, '.zone-name').textContent = extra ? tCap(extra) : zoneTitle(zoneName);
+      // The engine lets every player see a scheme deck's cards, so opening it would show the schemes still to come
+      el.classList.toggle('hidden-deck', zoneName === 'SchemeDeck');
       const img = q<HTMLImageElement>(el, 'img');
       hideOnError(img);
       el.onclick = () => {
@@ -529,8 +556,7 @@ function renderZoneTiles(root: HTMLElement, model: Model, player: PlayerView, se
         return;
       }
       const cards = zone(model, player, zoneName);
-      // New cards go to the end of the graveyard and exile lists, so the last card is on top
-      // A library's top card is first. It shows in place of the sleeve while this player may see it
+      // A graveyard or exile list's newest card is last; a library's top card is first and replaces the sleeve while it may be seen
       const top = zoneName === 'Graveyard' || zoneName === 'Exile' ? cards[cards.length - 1] : zoneName === 'Library' ? cards[0] : undefined;
       const src = cardImageSrc(model, top);
       const img = q<HTMLImageElement>(el, 'img');
@@ -585,6 +611,7 @@ export function resetTable(): void {
   stopWaiting();
   forgetPictures();
   resetStarter();
+  resetOpening();
   seating = null;
   shownSeat = null;
   outSaid = false;
@@ -594,6 +621,7 @@ export function resetTable(): void {
   resetHand();
   resetOverlay();
   resetGameOver();
+  resetZoom();
   // The seats' markup outlives the game, so the next game's starting life would show as a change
   for (const life of document.querySelectorAll<HTMLElement>('#match .avatar .life')) delete life.dataset.life;
 }

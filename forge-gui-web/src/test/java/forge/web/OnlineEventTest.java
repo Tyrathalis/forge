@@ -4,12 +4,11 @@ import com.google.gson.JsonObject;
 import forge.gamemodes.limited.LimitedPoolType;
 import forge.gamemodes.net.draft.BoosterDraftHost;
 import forge.gamemodes.net.server.ServerGameLobby;
-import forge.web.protocol.JsonCodec;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
 /** Tests draft and sealed events at a web table. The host sets them up and starts them with guests seated, as desktop's lobby does. */
-public class OnlineEventTest extends SessionsTest {
+public class OnlineEventTest extends WebHubTest {
     /** Seats the host at a new table, invited or not, with the Limited switch set to kind. */
     private TestBrowser hostAt(final String open, final String kind) throws InterruptedException {
         final TestBrowser host = hostAt(open);
@@ -61,7 +60,7 @@ public class OnlineEventTest extends SessionsTest {
         sessions.onMessage(guest, ready(true));
         host.awaitLobby(l -> l.getAsJsonArray("seats").asList().stream()
                 .allMatch(s -> s.getAsJsonObject().get("ready").getAsBoolean()), "the seats never showed as ready");
-        sessions.onMessage(host, JsonCodec.message("eventStart"));
+        sessions.onMessage(host, TestBrowser.action("eventStart"));
         Assert.assertNotNull(host.awaitLobby(l -> l.getAsJsonObject("limited").has("phase")
                 && !"LOBBY_GATHER".equals(l.getAsJsonObject("limited").get("phase").getAsString())), "the event never started: "
                 + host.got.stream().filter(m -> "error".equals(m.get("t").getAsString())).toList() + " " + host.latestTable());
@@ -75,7 +74,7 @@ public class OnlineEventTest extends SessionsTest {
     // Fails if an event starts while a seat is not ready, or does not start once every seat is ready
     @Test(timeOut = 180_000)
     public void startWaitsForReady() throws Exception {
-        final TestBrowser host = hostAt("invite", "sealed");
+        final TestBrowser host = hostAt("invite", "SEALED");
         final TestBrowser guest = connect("guest");
         sessions.onMessage(guest, message("setName", "name", "Guest"));
         host.awaitLobby(l -> seatNames(l).contains("Guest"), "the guest never sat down");
@@ -86,7 +85,7 @@ public class OnlineEventTest extends SessionsTest {
         host.awaitLobby(l -> l.getAsJsonArray("seats").get(hostSeat).getAsJsonObject().get("ready").getAsBoolean(),
                 "the host never showed as ready");
 
-        send(host, JsonCodec.message("eventStart"));
+        send(host, TestBrowser.action("eventStart"));
         host.awaitMatching("error", e -> e.get("message").getAsString().contains("Guest"),
                 "the event started with the guest not ready");
 
@@ -94,7 +93,7 @@ public class OnlineEventTest extends SessionsTest {
         sessions.onMessage(guest, ready(true));
         host.awaitLobby(l -> l.getAsJsonArray("seats").asList().stream().allMatch(s -> s.getAsJsonObject().get("ready").getAsBoolean()),
                 "the guest never showed as ready");
-        sessions.onMessage(host, JsonCodec.message("eventStart"));
+        sessions.onMessage(host, TestBrowser.action("eventStart"));
         host.awaitLobby(l -> "POOL_DISTRIBUTION".equals(l.getAsJsonObject("limited").has("phase")
                 ? l.getAsJsonObject("limited").get("phase").getAsString() : null), "the sealed event never started");
     }
@@ -102,7 +101,7 @@ public class OnlineEventTest extends SessionsTest {
     // Fails if no pack reaches a seat, one pick counts twice, a pick from a pack already passed on counts, or the other seat never sees the pick
     @Test(timeOut = 300_000)
     public void aGuestPicksOnlyItsOwnPacks() throws Exception {
-        final TestBrowser[] both = startedEvent("draft", eventSetup(LimitedPoolType.Full.name(), 2));
+        final TestBrowser[] both = startedEvent("BOOSTER_DRAFT", eventSetup(LimitedPoolType.Full.name(), 2));
         final TestBrowser host = both[0];
         final TestBrowser guest = both[1];
         final JsonObject first = guest.awaitMatching("draft", d -> d.getAsJsonArray("cards").size() > 0, "the guest was never shown a pack");
@@ -125,7 +124,7 @@ public class OnlineEventTest extends SessionsTest {
     // Fails if a guest that reloads mid-draft is not put back in the draft with its pack
     @Test(timeOut = 300_000)
     public void aReloadReturnsToTheOnlineDraft() throws Exception {
-        final TestBrowser[] both = startedEvent("draft", eventSetup(LimitedPoolType.Full.name(), 2));
+        final TestBrowser[] both = startedEvent("BOOSTER_DRAFT", eventSetup(LimitedPoolType.Full.name(), 2));
         final TestBrowser guest = both[1];
         final JsonObject shown = guest.awaitMatching("draft", d -> d.getAsJsonArray("cards").size() > 0, "the guest was never shown a pack");
         sessions.disconnected(guest);
@@ -138,20 +137,20 @@ public class OnlineEventTest extends SessionsTest {
     // Fails if closing a table leaves its draft host running. Its packs would then reach the next table's seats
     @Test(timeOut = 180_000)
     public void endMatchStopsTheDraftHost() throws Exception {
-        final TestBrowser host = hostAt("lobby", "draft");
+        final TestBrowser host = hostAt("lobby", "BOOSTER_DRAFT");
         sessions.onMessage(host, eventSetup(LimitedPoolType.Full.name(), 2));
         host.awaitLobby(l -> l.getAsJsonObject("limited").has("product"), "the draft was never set up");
         sessions.onMessage(host, ready(true));
         host.awaitLobby(l -> l.getAsJsonArray("seats").asList().stream()
                 .allMatch(s -> s.getAsJsonObject().get("ready").getAsBoolean()), "the host never showed as ready");
         final ServerGameLobby table = sessions.hostLobby();
-        sessions.onMessage(host, JsonCodec.message("eventStart"));
+        sessions.onMessage(host, TestBrowser.action("eventStart"));
         host.awaitMatching("draft", d -> d.getAsJsonArray("cards").size() > 0, "the host was never shown a pack");
         final BoosterDraftHost draftHost = table.getDraftHost();
         Assert.assertNotNull(draftHost);
-        sessions.onMessage(host, JsonCodec.message("leaveLobby"));
+        sessions.onMessage(host, TestBrowser.action("leaveLobby"));
         host.awaitMatching("hello", h -> !"setup".equals(h.get("screen").getAsString()), "the host never left the table");
         // The browser is told it left before the table is closed, so wait for the draft host to finish
-        SessionsTest.awaitTrue(draftHost::isFinished, "the draft host outlived its table");
+        WebHubTest.awaitTrue(draftHost::isFinished, "the draft host outlived its table");
     }
 }

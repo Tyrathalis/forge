@@ -6,7 +6,7 @@
 import { appendSymbolText, cardImageSrc, imageUrl, setImage, setSymbolText } from './images';
 import { showFoil, tiltFoil } from './match/foil';
 import { changesOf, plain, sortRulesText, type Block, type Changes, type Line, type SortedText } from './match/rulestext';
-import { byId, pointerOn, q, replay, make, placeBeside } from './dom';
+import { byId, pointerOn, q, replay, make, placeBeside, reducedMotion } from './dom';
 import { changeUi, redrawUi, ui } from './ui';
 import { keyName } from './keys';
 import { boundKeys } from './settings';
@@ -19,7 +19,9 @@ import { openedOver, sheet, swipeAcross, swipeDown } from './sheet';
 import type { CardFace, CardView, KeywordText, PlayerDetail, PlayerView } from './protocol';
 import { t, type TextKey } from './text';
 import { conditionsOf, type Progress } from './match/thresholds';
-import { COMMANDER_LETHAL, COMMANDER_WARNING, frameColour, ptShift } from './match/rules';
+import { drawDie, RIFT } from './match/planardie';
+import { isPortrait } from './form';
+import { COMMANDER_LETHAL, COMMANDER_WARNING, frameColour, ptShift } from './match/gamerules';
 
 // The host builds a hovered card's text with CardDetailUtil, as desktop does. The text reaches the model shortly after the hover starts
 
@@ -77,19 +79,22 @@ export function nextFace(model: Model): void {
 
 /** How long the pointer must stay on a card or a player before a preview opens. An open preview moves to the next one at once. */
 const HOVER_DELAY_MS = 300;
+/** A hand card shows nothing until its preview grows out of it, so it waits less. The wait still keeps a pointer crossing the hand from opening previews */
+const HAND_DELAY_MS = 120;
 let opening: ReturnType<typeof setTimeout> | undefined;
 
 /** Shows a preview after the hover delay, or at once if one is already showing. Moving the pointer across the board opens nothing. */
-function afterRest(show: () => void): void {
+function afterRest(show: () => void, delay = HOVER_DELAY_MS): void {
   clearTimeout(opening);
   if (ui.hover) show();
-  else opening = setTimeout(show, HOVER_DELAY_MS);
+  else opening = setTimeout(show, delay);
 }
 
 // el has data-key and data-zoom, which is empty when the viewer may not see the card. data-from marks a hand card that is in another zone
 export function hoverCard(el: HTMLElement | null): void {
   if (ui.inspect) return;
-  if (!el || !previewSrc(el)) {
+  // An item with no picture previews when it carries its own text
+  if (!el || (!previewSrc(el) && !itemFace(el))) {
     clearTimeout(opening);
     byId('zoom').classList.remove('settling');
     changeUi(u => { u.hover = null; u.faceIndex = 0; });
@@ -97,7 +102,7 @@ export function hoverCard(el: HTMLElement | null): void {
   }
   afterRest(() => {
     if (el.isConnected) showCard(el);
-  });
+  }, overHand(el) ? HAND_DELAY_MS : HOVER_DELAY_MS);
 }
 
 function showCard(el: HTMLElement): void {
@@ -107,9 +112,10 @@ function showCard(el: HTMLElement): void {
   const from = el.dataset.from;
   changeUi(u => { u.hover = { card, src, from, at: el }; u.faceIndex = 0; });
   if (card !== null) actions?.inspectCard(card);
-  // A hand card grows while it rises. A preview placed during the transition would jump, so it stays hidden until the card settles
+  // A card that grows while it rises would make a preview beside it jump, so the preview stays hidden until the card settles.
+  // A preview over a hand card grows out of the card wherever it is
   const zoom = byId('zoom');
-  const rising = (el.closest<HTMLElement>('.card') ?? el).getAnimations().filter(a => a instanceof CSSTransition);
+  const rising = overHand(el) ? [] : (el.closest<HTMLElement>('.card') ?? el).getAnimations().filter(a => a instanceof CSSTransition);
   zoom.classList.toggle('settling', rising.length > 0);
   if (rising.length) {
     Promise.allSettled(rising.map(a => a.finished)).then(() => {
@@ -280,7 +286,7 @@ function drawSheetActions(zoom: HTMLElement, model: Model): void {
   const details = key !== null ? model.cardDetails.get(key) : undefined;
   // A card with no rules text has no text side to flip to. The button stays if the text side is already showing
   const face = details?.faces[ui.faceIndex] ?? details?.faces[0] ?? itemFace(item);
-  flip.hidden = !face || !(hover && 'card' in hover && hover.src) || (!face.text && !ui.cardText);
+  flip.hidden = !face || zoom.classList.contains('die') || !(hover && 'card' in hover && hover.src) || (!face.text && !ui.cardText);
   flip.textContent = t(ui.cardText ? 'lblWebPortraitShowImage' : 'lblWebPortraitShowRules');
   // A tap on the picture turns a card with more than one face to its next face
   q<HTMLElement>(zoom, '.shot').onclick = () => nextFace(model);
@@ -291,6 +297,10 @@ function listOf(item: HTMLElement): HTMLElement[] {
   const list = item.closest('[data-list]');
   return list ? [...list.querySelectorAll<HTMLElement>('[data-image]')].filter(c => c.offsetParent !== null) : [item];
 }
+
+/** The data attributes that give a menu item its own card text, which the preview shows when the card has no picture. */
+export const textData = (card: { name?: string | null; cost: string; type: string; text: string; pt?: string | null }) =>
+  ({ 'data-card': card.name ?? '', 'data-cost': card.cost, 'data-type': card.type, 'data-text': card.text, 'data-pt': card.pt ?? '' });
 
 /** A menu item's own card text. A draft card carries it so that a card with no picture can still be read. */
 function itemFace(el: HTMLElement | null | undefined): CardFace | undefined {
@@ -309,7 +319,22 @@ function placeAtPointer(zoom: HTMLElement): void {
   placeBeside(zoom, pointer.x, pointer.y, ZOOM_GAP);
 }
 
-/** Puts the preview beside its card, never over it, and inside the board clear of the side column. */
+/** A desktop hand card's preview is drawn over the card, as if the card grew to preview size, so the card is not shown twice. The opening hand's cards are already large (opening.ts). */
+const overHand = (el: HTMLElement): boolean => !isPortrait() && !!el.closest('#hand') && !el.closest('#match.opening');
+
+/** Grows the preview out of the hand card, so the card seems to grow into it rather than being replaced. */
+function growFrom(zoom: HTMLElement, card: DOMRect): void {
+  const face = zoom.querySelector<HTMLElement>(zoom.classList.contains('text-card') ? '.detail' : '.shot');
+  if (!face) return;
+  const z = zoom.getBoundingClientRect(), f = face.getBoundingClientRect();
+  if (!f.width) return;
+  const s = card.width / f.width;
+  const dx = card.left - z.left - s * (f.left - z.left), dy = card.top - z.top - s * (f.top - z.top);
+  zoom.animate([{ transformOrigin: '0 0', transform: `translate(${dx}px, ${dy}px) scale(${s})` }, { transformOrigin: '0 0', transform: 'none' }],
+    { duration: 200, easing: 'cubic-bezier(.33, 1, .68, 1)' });
+}
+
+/** Puts the preview beside its card, or over a hand card, inside the board clear of the side column. */
 function placeZoom(zoom: HTMLElement, at: HTMLElement): void {
   if (zoom.hidden || !at.isConnected) return;
   const card = at.getBoundingClientRect();
@@ -317,6 +342,18 @@ function placeZoom(zoom: HTMLElement, at: HTMLElement): void {
   const left = 8;
   const right = side && side.width < window.innerWidth / 2 && side.left > card.right ? side.left - 8 : window.innerWidth - 8;
   const w = zoom.offsetWidth, h = zoom.offsetHeight;
+  const fresh = !zoom.classList.contains('placed') || !zoom.classList.contains('over-hand');
+  zoom.classList.toggle('over-hand', overHand(at));
+  if (overHand(at)) {
+    const centre = card.left + card.width / 2;
+    const tab = zoom.querySelector<HTMLElement>('.from-tab');
+    const above = tab?.offsetParent ? tab.offsetHeight + 8 : 0;
+    zoom.classList.add('placed');
+    zoom.style.left = `${Math.round(Math.min(Math.max(left, centre - w / 2), right - w))}px`;
+    zoom.style.top = `${Math.round(Math.max(8 + above, window.innerHeight - h - 8))}px`;
+    if (fresh && !reducedMotion()) growFrom(zoom, card);
+    return;
+  }
   const after = card.right + ZOOM_GAP, before = card.left - ZOOM_GAP - w;
   let x: number;
   if (after + w <= right) x = after;
@@ -344,6 +381,16 @@ function drawDetail(model: Model): void {
   ensureZoom(zoom);
   zoom.querySelector<HTMLElement>('.sheet-actions')?.toggleAttribute('hidden', !ui.inspect);
   q(zoom, '.cmdr-taken').hidden = true;
+  const die = 'card' in hover && hover.at?.matches('.die-button') ? hover.at : null;
+  zoom.classList.toggle('die', !!die);
+  if (die) {
+    drawPlayer(zoom, { t: 'playerDetail', key: 0, name: t('lblWebPlanesDie'), lines: [] });
+    zoom.classList.add('text-card');
+    setSymbolText(q(zoom, '.cost'), '{X}');
+    delete q(zoom, '.detail').dataset.frame;
+    drawDie(q(zoom, '.text'), model, die.getAttribute('aria-disabled') === 'false');
+    return;
+  }
   if ('player' in hover) {
     drawPlayer(zoom, model.playerDetails.get(hover.player));
     drawCommanderDamage(q(zoom, '.cmdr-taken'), model, hover.player);
@@ -353,7 +400,8 @@ function drawDetail(model: Model): void {
   const face = d?.faces[ui.faceIndex] ?? d?.faces[0] ?? itemFace(hover.at);
   ensureZoom(zoom);
   const img = q<HTMLImageElement>(zoom, 'img');
-  const src = face?.imageKey ? imageUrl(face.imageKey) : hover.src;
+  // Read from the element each time, because a picture that arrives after the hover is loaded from a new address
+  const src = face?.imageKey ? imageUrl(face.imageKey) : hover.at ? previewSrc(hover.at) : hover.src;
   const menu = hover.at?.dataset.image !== undefined;
   // A card the viewer may not see has no image, so only its text is shown. The same applies to an image that failed to load
   const text = (ui.cardText && (!menu || !!face)) || !src || src === brokenSrc;
@@ -377,8 +425,10 @@ function drawDetail(model: Model): void {
     setImage(img, picture);
   }
   const shot = q(zoom, '.shot');
-  shot.classList.toggle('turned', !!face?.turn);
-  shot.style.setProperty('--turn', `${face?.turn ?? 0}deg`);
+  // A card outside the match has no details, so the page marks one printed sideways, or the list it is in
+  const turn = face?.turn ?? (hover.at?.closest('[data-sideways]') ? 90 : 0);
+  shot.classList.toggle('turned', !!turn);
+  shot.style.setProperty('--turn', `${turn}deg`);
   q(zoom, '.detail').hidden = !face;
   const nowPt = q(zoom, '.now-pt');
   nowPt.hidden = true;
@@ -428,7 +478,7 @@ function drawDetail(model: Model): void {
 // Each zone has its own text because they do not all take a possessive. It is "your graveyard" but not "your exile"
 const YOUR_ZONE: Record<string, TextKey> = {
   Graveyard: 'lblWebDetailYourGraveyard',
-  Exile: 'lblWebDetailExile',
+  Exile: 'lblExileZone',
   Command: 'lblWebDetailYourCommand',
   Library: 'lblWebDetailYourLibrary',
   Sideboard: 'lblWebDetailYourSideboard',
@@ -516,7 +566,6 @@ function setRulesText(box: HTMLElement, foot: HTMLElement, html: string, keyword
   return sorted;
 }
 
-/** Labels a keyword or a line as gained or lost. */
 function changed(el: HTMLElement, how: 'gained' | 'lost'): HTMLElement {
   const tag = make('i', 'change');
   tag.textContent = how === 'gained' ? t('lblWebDetailGained') : t('lblWebDetailLost');
@@ -593,7 +642,7 @@ function chip(text: string, met: boolean): HTMLElement {
 /** How far a condition has got, such as "3/4" or "2 in hand". */
 function countText(p: Progress): string {
   if (p.upTo === 'hand') return t('lblWebCondInHand', p.have);
-  if (p.upTo === 'life') return t('lblWebCondLife', p.have);
+  if (p.upTo === 'life') return t('lblNLife', p.have);
   return `${p.have}/${p.need}`;
 }
 
@@ -642,7 +691,7 @@ function drawPt(el: HTMLElement, model: Model, key: number | null, face: CardFac
 
 function ensureZoom(zoom: HTMLElement): void {
   if (zoom.firstChild) return;
-  zoom.innerHTML = '<span class="shot"><img alt=""><span class="stickers" aria-hidden="true"></span><span class="now-pt" hidden></span><canvas class="foil" hidden></canvas><span class="from-tab"></span></span><div class="detail"><header><b class="name"></b><span class="cid"></span><span class="cost"></span></header><div class="cmdr-taken" hidden></div><div class="type"><span class="type-line"></span><span class="kind-chip"></span><span class="set"></span></div><div class="from"></div><div class="text"></div><div class="foot"></div><div class="pt"></div></div><div class="conds"></div><div class="hint"></div>';
+  zoom.innerHTML = '<span class="shot"><img alt=""><span class="stickers" aria-hidden="true"></span><span class="now-pt" hidden></span><canvas class="foil" hidden></canvas><span class="from-tab"></span></span><div class="detail"><header><b class="name"></b><span class="cid"></span><span class="cost"></span></header><div class="cmdr-taken" hidden></div><div class="type"><span class="type-line"></span><span class="kind-chip"></span><span class="set"></span></div><div class="from"></div>' + RIFT + '<div class="text"></div><div class="foot"></div><div class="pt"></div></div><div class="conds"></div><div class="hint"></div>';
   const img = q<HTMLImageElement>(zoom, 'img');
   img.addEventListener('error', () => {
     brokenSrc = img.dataset.card ?? '';

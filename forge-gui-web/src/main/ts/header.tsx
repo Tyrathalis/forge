@@ -3,7 +3,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { changeUi, redrawUi, ui } from './ui';
-import { t } from './text';
+import { t, tSentence } from './text';
 import { isPortrait } from './form';
 import { Dropdown } from './dialog';
 import { ICONS, Icon } from './icons';
@@ -51,13 +51,13 @@ export function PhoneHead({ back, title, line, action, more, dev, tabs, inert }:
         {action}
         <span class="ph-chat" />
         <Dropdown cls="ph-more" button={(open, toggle) => (
-          <button class="ph-icon" title={t('lblWebHeadMore')} aria-label={t('lblWebHeadMore')} aria-expanded={open} onClick={toggle}><Icon d={ICONS.ellipsis} /></button>
+          <button class="ph-icon" title={t('lblMore')} aria-label={t('lblMore')} aria-expanded={open} onClick={toggle}><Icon d={ICONS.ellipsis} /></button>
         )}>
           {close => (
             <div class="ph-menu" role="menu">
               <button role="menuitem" onClick={() => { close(); changeUi(u => { u.volumeOpen = true; }); }}><Icon d={ICONS.volume} />{t('lblWebHeadVolume')}</button>
               {more?.(close)}
-              <button role="menuitem" onClick={() => { close(); changeUi(u => { u.optionsOpen = true; }); }}><Icon d={ICONS.cog} />{t('lblWebHeadOptions')}</button>
+              <button role="menuitem" onClick={() => { close(); changeUi(u => { u.optionsOpen = true; }); }}><Icon d={ICONS.cog} />{tSentence('lblOptions')}</button>
               {dev}
             </div>
           )}
@@ -66,6 +66,25 @@ export function PhoneHead({ back, title, line, action, more, dev, tabs, inert }:
       {tabs}
     </header>
   );
+}
+
+/** The earlier step of the trail on screen, which Escape goes back to. */
+let shownBack: SetupStep | null = null;
+
+/** Goes back one step of the trail on screen. It returns false when the page shows no earlier step. */
+export function goBack(): boolean {
+  if (!shownBack?.go) return false;
+  shownBack.go();
+  return true;
+}
+
+/** Makes go what Escape does while the calling page is drawn, for a page with no trail. */
+export function useEscapeBack(go: () => void): void {
+  useEffect(() => {
+    const step = { label: '', go };
+    shownBack = step;
+    return () => { if (shownBack === step) shownBack = null; };
+  });
 }
 
 /** The step a phone header's back button returns to: the last earlier step of the trail, if any. */
@@ -88,7 +107,13 @@ export interface SetupStep {
  * On a phone a trail with an earlier step is drawn by the page's PhoneHead instead, so only the aside and the line under the heading are left here.
  */
 export function SetupHead({ trail, title, aside, sub }: { trail: SetupStep[]; title: string; aside?: ComponentChildren; sub?: ComponentChildren }) {
-  if (isPortrait() && backStep(trail)) {
+  const back = backStep(trail);
+  useEffect(() => {
+    if (!back) return;
+    shownBack = back;
+    return () => { if (shownBack === back) shownBack = null; };
+  });
+  if (isPortrait() && back) {
     return aside || sub ? <div class="setup-head">{aside && <div class="setup-aside">{aside}</div>}{sub && <p class="setup-sub">{sub}</p>}</div> : null;
   }
   return (
@@ -113,8 +138,8 @@ export function SetupHead({ trail, title, aside, sub }: { trail: SetupStep[]; ti
 
 /** The name of each way to play, as shown in the trail. */
 export const WAY_NAMES: Record<'play' | 'friends', string> = {
-  get play() { return t('lblWebHeadVersusAi'); },
-  get friends() { return t('lblWebHeadWithFriends'); },
+  get play() { return t('lblWebMenuVersusAi'); },
+  get friends() { return t('lblWebMenuWithFriends'); },
 };
 
 /** The volume and options buttons. Each page places them just before its exit button. */
@@ -125,7 +150,7 @@ export function HeadControls() {
         onClick={() => changeUi(u => { u.volumeOpen = !u.volumeOpen; })}>
         <Icon d={ICONS.volume} />
       </button>
-      <button class="icon-button" title={t('lblWebHeadOptions')} aria-label={t('lblWebHeadOptions')} onClick={() => changeUi(u => { u.optionsOpen = true; })}><Icon d={ICONS.cog} /></button>
+      <button class="icon-button" title={tSentence('lblOptions')} aria-label={tSentence('lblOptions')} onClick={() => changeUi(u => { u.optionsOpen = true; })}><Icon d={ICONS.cog} /></button>
     </>
   );
 }

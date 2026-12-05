@@ -108,6 +108,7 @@ button.ghost { background: none; border-color: transparent; color: var(--muted);
 .dk-star { flex: none; width: 22px; text-align: center; font-size: 15px; line-height: 1; color: var(--faint); cursor: pointer; }
 .dk-star:hover { color: var(--text); }
 .dk-star.on { color: var(--accent-2); }
+.dk-star.blank { cursor: auto; }
 button.ghost:hover { color: var(--text); background: var(--surface-2); }
 /* On the start page, the trail and question are placed above the plaques, at the same width as the chooser after it */
 .start-step { display: grid; gap: 14px; width: min(100%, 920px); }
@@ -117,55 +118,55 @@ button.ghost:hover { color: var(--text); background: var(--surface-2); }
 .modes { display: grid; gap: 18px; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; align-content: start; }
 @media (max-width: 860px) { .modes { grid-template-columns: minmax(0, 1fr); } }
 
-/* A plaque has a brass frame and its own background pattern. A dark gradient covers the pattern so the text stays readable. */
-.modes .mode.plaque { position: relative; isolation: isolate; height: 250px; padding: 18px 20px; border: 0; border-radius: 14px; overflow: hidden;
+/* A plaque has a brass frame and its own background pattern. A dark gradient covers the pattern so the text stays readable.
+   The start page's plaques and the choosers' cards share these rules, and a chooser card sets the variables to differ. */
+:is(.modes .mode, .kind-card).plaque { position: relative; isolation: isolate; height: var(--plaque-h, 250px); padding: var(--plaque-pad, 18px 20px); border: 0; border-radius: 14px; overflow: hidden;
   display: flex; flex-direction: column; justify-content: flex-end; text-align: left; background: #0b0e14;
   box-shadow: 0 0 0 1px #9a7318, 0 0 0 2px #0008, 0 18px 40px #000b; }
-.modes .mode.plaque::before { content: ''; position: absolute; inset: 0; z-index: -2; background: var(--ground); filter: saturate(.85);
-  transform: scale(1.04); transition: filter .3s ease; }
+:is(.modes .mode, .kind-card).plaque::before { content: ''; position: absolute; inset: 0; z-index: -2; background: var(--ground);
+  transform: scale(var(--plaque-zoom, 1.04)); transition: filter .3s ease; }
 /* Each background pattern hints at what the plaque opens. A grid means the computer, rings mean friends, and a brown crosshatch means decks. */
-.modes .mode.plaque[data-mode="play"] { --ground: radial-gradient(90% 90% at 85% 12%, #2d4466 0%, transparent 62%),
+:is(.modes .mode, .kind-card).plaque[data-mode="play"] { --ground: radial-gradient(90% 90% at 85% 12%, #2d4466 0%, transparent 62%),
   repeating-linear-gradient(0deg, #ffffff09 0 1px, transparent 1px 22px), repeating-linear-gradient(90deg, #ffffff09 0 1px, transparent 1px 22px),
   linear-gradient(160deg, #182333, #0c1119); }
-.modes .mode.plaque[data-mode="multiplayer"] { --ground: radial-gradient(80% 90% at 82% 18%, #1e5552 0%, transparent 60%),
+:is(.modes .mode, .kind-card).plaque[data-mode="multiplayer"] { --ground: radial-gradient(80% 90% at 82% 18%, #1e5552 0%, transparent 60%),
   repeating-radial-gradient(circle at 82% 22%, #ffffff0b 0 1px, transparent 1px 20px), linear-gradient(160deg, #132624, #0b1213); }
-.modes .mode.plaque[data-mode="editor"] { --ground: radial-gradient(70% 140% at 88% 50%, #4a3a1e 0%, transparent 65%),
+:is(.modes .mode, .kind-card).plaque[data-mode="editor"] { --ground: radial-gradient(70% 140% at 88% 50%, #4a3a1e 0%, transparent 65%),
   repeating-linear-gradient(45deg, #ffffff06 0 1px, transparent 1px 12px), repeating-linear-gradient(-45deg, #ffffff06 0 1px, transparent 1px 12px),
   linear-gradient(160deg, #241d12, #110e09); }
 /* A plaque's card art replaces its pattern once the art has loaded. */
-.modes .mode.plaque.has-art::before { background: var(--art) center 30% / cover no-repeat; }
-.modes .mode.plaque.has-art .plaque-mark { display: none; }
-.modes .mode.plaque .plaque-mark { position: absolute; z-index: -1; right: -14px; top: -18px; width: 170px; height: 170px; opacity: .1; pointer-events: none;
+:is(.modes .mode, .kind-card).plaque.has-art::before { background: var(--art) center 30% / cover no-repeat; }
+:is(.modes .mode, .kind-card).plaque.has-art .plaque-mark { display: none; }
+:is(.modes .mode, .kind-card).plaque .plaque-mark { position: absolute; z-index: -1; right: -14px; top: -18px; width: 170px; height: 170px; opacity: .1; pointer-events: none;
   transition: opacity .3s ease; }
-.modes .mode.plaque .plaque-mark svg { width: 100%; height: 100%; fill: none; stroke: #fff; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.modes .mode.plaque:hover:not(:disabled) .plaque-mark { opacity: .16; }
-.modes .mode.plaque::after { content: ''; position: absolute; inset: 0; z-index: -1;
-  background: linear-gradient(180deg, #0b0e1433 0%, #0b0e14cc 55%, #0b0e14f2 100%); transition: opacity .3s ease; }
-.modes .mode.plaque .plaque-rim { position: absolute; inset: 6px; border: 1px solid color-mix(in srgb, var(--accent-2) 25%, transparent); border-radius: 10px; pointer-events: none;
+:is(.modes .mode, .kind-card).plaque .plaque-mark svg { width: 100%; height: 100%; fill: none; stroke: #fff; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+:is(.modes .mode, .kind-card).plaque:hover:not(:disabled) .plaque-mark { opacity: .16; }
+:is(.modes .mode, .kind-card).plaque::after { content: ''; position: absolute; inset: 0; z-index: -1;
+  background: var(--plaque-fade, linear-gradient(180deg, #0b0e1433 0%, #0b0e14cc 55%, #0b0e14f2 100%)); opacity: .78; transition: opacity .3s ease; }
+:is(.modes .mode, .kind-card).plaque .plaque-rim { position: absolute; inset: 6px; border: 1px solid color-mix(in srgb, var(--accent-2) 25%, transparent); border-radius: 10px; pointer-events: none;
   transition: border-color .25s ease, box-shadow .25s ease; }
-.modes .mode.plaque .mode-art { position: absolute; top: 16px; left: 18px; width: 46px; height: 46px; border: 0; border-radius: 50%; display: grid; place-items: center;
+:is(.modes .mode, .kind-card).plaque .mode-art { position: absolute; top: 16px; left: 18px; width: 46px; height: 46px; border: 0; border-radius: 50%; display: grid; place-items: center;
   background: radial-gradient(circle at 35% 30%, #f8dd8c, var(--accent-2) 55%, #9a7318); box-shadow: 0 3px 10px #000a; }
-.modes .mode.plaque .mode-art svg { width: 26px; height: 26px; stroke: #2a1d08; stroke-width: 2.6; }
-.modes .mode.plaque .mode-text { padding: 0; gap: 3px; }
-.modes .mode.plaque .mode-name { font-size: 20px; transition: color .2s ease; }
-.modes .mode.plaque .mode-blurb { color: #c9d0da; font-size: 13px; }
-.modes .mode.plaque .mode-status { color: var(--accent-2); font-size: 12px; font-weight: 600; }
+:is(.modes .mode, .kind-card).plaque .mode-art svg { width: 26px; height: 26px; stroke: #2a1d08; stroke-width: 2.6; }
+:is(.modes .mode, .kind-card).plaque .mode-text { padding: 0; gap: 3px; }
+:is(.modes .mode, .kind-card).plaque .mode-name { font-size: 20px; transition: color .2s ease; }
+:is(.modes .mode, .kind-card).plaque .mode-blurb { color: #c9d0da; font-size: 13px; }
 /* A hovered plaque stays in place. Its inner rim lights up, its art brightens and its name turns gold. */
-.modes .mode.plaque:hover:not(:disabled) .plaque-rim { border-color: var(--accent-2);
+:is(.modes .mode, .kind-card).plaque:hover:not(:disabled) .plaque-rim { border-color: var(--accent-2);
   box-shadow: inset 0 0 14px color-mix(in srgb, var(--accent-2) 20%, transparent), 0 0 10px color-mix(in srgb, var(--accent-2) 25%, transparent); }
-.modes .mode.plaque:hover:not(:disabled)::before { filter: saturate(1) brightness(1.12); }
-.modes .mode.plaque:hover:not(:disabled)::after { opacity: .78; }
-.modes .mode.plaque:hover:not(:disabled) .mode-name { color: color-mix(in srgb, var(--accent-2) 55%, #fff); }
-.modes .mode.plaque:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; }
-html[data-motion="reduced"] .modes .mode.plaque, html[data-motion="reduced"] .modes .mode.plaque::before { transition: none; }
+:is(.modes .mode, .kind-card).plaque:hover:not(:disabled)::before { filter: saturate(.85) brightness(.8); }
+:is(.modes .mode, .kind-card).plaque:hover:not(:disabled)::after { opacity: 1; }
+:is(.modes .mode, .kind-card).plaque:hover:not(:disabled) .mode-name { color: color-mix(in srgb, var(--accent-2) 55%, #fff); }
+:is(.modes .mode, .kind-card).plaque:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; }
+html[data-motion="reduced"] :is(.modes .mode, .kind-card).plaque, html[data-motion="reduced"] :is(.modes .mode, .kind-card).plaque::before { transition: none; }
 /* The plaques animate in one after another. A step along the trail slides the whole page instead (dialogs.css), so the plaque animation is off then. */
 .menu-page { view-transition-name: page; }
-.modes .mode.plaque { animation: box-in .22s ease-out both; }
-.modes .mode.plaque:nth-child(2) { animation-delay: 45ms; }
-.modes .mode.plaque:nth-child(3) { animation-delay: 90ms; }
-html[data-motion="reduced"] .modes .mode.plaque { animation: none; }
+:is(.modes .mode, .kind-card).plaque { animation: box-in .22s ease-out both; }
+:is(.modes .mode, .kind-card).plaque:nth-child(2) { animation-delay: 45ms; }
+:is(.modes .mode, .kind-card).plaque:nth-child(3) { animation-delay: 90ms; }
+html[data-motion="reduced"] :is(.modes .mode, .kind-card).plaque { animation: none; }
 /* A zero duration, not none, so the plaques do not rise when the slide ends and data-way is removed */
-html[data-way] .modes .mode.plaque { animation-duration: 0s; animation-delay: 0s; }
+html[data-way] :is(.modes .mode, .kind-card).plaque { animation-duration: 0s; animation-delay: 0s; }
 
 .mode {
   display: flex;
@@ -193,7 +194,6 @@ html[data-way] .modes .mode.plaque { animation-duration: 0s; animation-delay: 0s
 .mode-name { font-size: 17px; font-weight: 700; }
 .mode-blurb { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 /* The mode's current status for the player. It is drawn in the mode tint because it is the most useful line on the card. */
-.mode-status { color: var(--mode-tint); font-size: 11.5px; margin-top: 3px; }
 
 #lobby { min-height: 100%; display: grid; grid-template-rows: auto 1fr; }
 /* The seats, the Add a seat button and the Play button are kept together as one block. They are not pushed to opposite edges. */
@@ -202,6 +202,8 @@ html[data-way] .modes .mode.plaque { animation-duration: 0s; animation-delay: 0s
 /* The top bar on every page. It holds the wordmark, the page's own middle content, and the page's buttons on the right. */
 .page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
 .head-right { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+/* As tall as a text button, so a header is the same height with or without its Back button */
+.page-head .head-right { min-height: 34px; }
 
 .role { font-size: 10.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; padding: 2px 7px; border-radius: 4px; }
 .role.archenemy { background: var(--brass); color: var(--on-brass); }
@@ -219,6 +221,8 @@ html[data-way] .modes .mode.plaque { animation-duration: 0s; animation-delay: 0s
 .format-play b { color: var(--text); font-weight: 600; }
 
 .seats { display: grid; justify-content: center; gap: 18px; grid-template-columns: repeat(2, auto); }
+/* Two-Headed Giant's teams are seats 1 and 2 against 3 and 4, so each team fills a column. A phone lists the seats in one column, already in team order */
+html:not([data-form="portrait"]) .seats.by-team { grid-template-rows: repeat(2, auto); grid-auto-flow: column; }
 
 .plate {
   display: flex;
@@ -356,6 +360,8 @@ button.team-tab:hover, button.team-tab[aria-expanded="true"] { border-color: var
 .not-yet { background: var(--surface); border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line)); border-radius: 8px; padding: 10px 16px; max-width: 560px; margin-top: 12px; }
 .not-yet b { color: var(--danger); }
 .not-yet ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
+/* A deck's faults can run over several lines, as startGame lists them */
+.not-yet li { white-space: pre-line; }
 .not-yet.warn { border-color: color-mix(in srgb, var(--accent-2) 55%, var(--line)); }
 .not-yet.warn b { color: var(--accent-2); }
 .not-yet .hint { margin: 8px 0 0; font-size: 12.5px; color: var(--faint); }
@@ -377,7 +383,7 @@ button.team-tab:hover, button.team-tab[aria-expanded="true"] { border-color: var
 .rail .dk-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .net-cats { display: flex; flex-direction: column; gap: 2px; margin-left: 12px; padding-left: 6px; border-left: 2px solid var(--line); }
 .net-cats .source { height: 28px; font-size: 13px; }
-.rail .get-net { align-self: flex-start; margin: 4px 10px 0; padding: 0; border: 0; background: none; color: var(--accent-2); font-size: 12.5px; font-weight: 600; }
+.net-cats .get-net { align-self: flex-start; height: 28px; padding: 0 12px; border: 1px dashed var(--line-bright); border-radius: 14px; background: none; color: var(--muted); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 /* In landscape, the deck finder shows the list next to the chosen deck. The sources become tabs across the top. The buttons are placed under the deck they act on. Each row takes only the height it needs, and the list takes the rest. */
 html:not([data-form="portrait"]) .finder:has(.rail) { grid-template-columns: minmax(0, 1fr) clamp(440px, 42%, 600px); grid-template-rows: auto auto minmax(0, 1fr) auto; }
 html:not([data-form="portrait"]) .finder:has(.rail) > .finder-head { grid-column: 1 / -1; border-bottom: 0; padding-bottom: 4px; }
@@ -395,11 +401,25 @@ html:not([data-form="portrait"]) .finder:has(.rail) .rail section > .source[aria
 html:not([data-form="portrait"]) .finder:has(.rail) .net-cats { order: 1; flex: 0 0 100%; flex-flow: row wrap; gap: 6px; margin: 0; padding: 8px 10px; border-left: 0; border-top: 1px solid var(--line); }
 html:not([data-form="portrait"]) .finder:has(.rail) .rail .net-cats .source { height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 14px; font-size: 12.5px; }
 html:not([data-form="portrait"]) .finder:has(.rail) .rail .net-cats .source[aria-pressed="true"] { border-color: var(--accent-2); background: var(--accent-soft); }
-html:not([data-form="portrait"]) .finder:has(.rail) .rail .get-net { align-self: center; margin: 0 6px 0 auto; white-space: nowrap; }
-html:not([data-form="portrait"]) .finder:has(.rail) .results { grid-column: 1; grid-row: 3 / span 2; }
+html:not([data-form="portrait"]) .finder:has(.rail) .results { grid-column: 1; grid-row: 3; }
+html:not([data-form="portrait"]) .finder:has(.rail) .finder-actions { grid-column: 1; grid-row: 4; }
 html:not([data-form="portrait"]) .finder:has(.rail) .dk-chosen { grid-column: 2; grid-row: 3; }
 html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column: 2; grid-row: 4; flex-wrap: wrap; }
-.results { display: grid; grid-template-rows: auto auto 1fr; gap: 10px; padding: 14px; border-right: 1px solid var(--line); min-height: 0; }
+.results { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); gap: 10px; padding: 14px; border-right: 1px solid var(--line); min-height: 0; }
+/* The list and the chosen deck are separate boxes on the dialog's background, as in the draft. Each box is its content over its buttons */
+html:not([data-form="portrait"]) .finder:has(.rail) { column-gap: 16px; background: var(--bg); }
+html:not([data-form="portrait"]) .finder:has(.rail) :is(.results, .dk-chosen, .finder-actions, .finder-foot) { background: var(--surface); border: 1px solid var(--line); }
+html:not([data-form="portrait"]) .finder:has(.rail) :is(.results, .dk-chosen) { margin-top: 14px; border-bottom: 0; border-radius: 12px 12px 0 0; overflow: hidden; }
+html:not([data-form="portrait"]) .finder:has(.rail) :is(.finder-actions, .finder-foot) { margin-bottom: 18px; border-radius: 0 0 12px 12px; }
+html:not([data-form="portrait"]) .finder:has(.rail) :is(.results, .finder-actions) { margin-left: 18px; }
+html:not([data-form="portrait"]) .finder:has(.rail) :is(.dk-chosen, .finder-foot) { margin-right: 18px; }
+.finder-find { display: flex; align-items: center; gap: 8px; }
+.finder-find .find { flex: 1; min-width: 0; }
+.finder-find .select:has(> .sort-by) { align-self: stretch; }
+/* The Net decks tab explains net decks while none are downloaded, and offers the download there */
+.net-empty { display: grid; justify-items: center; gap: 10px; padding: 48px 24px; text-align: center; }
+.net-empty h3 { margin: 0; color: var(--text); font-size: 16px; }
+.net-empty p { margin: 0; max-width: 380px; }
 .find { background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; color: var(--text); font: inherit; }
 .random { display: flex; align-items: center; gap: 7px; border-color: var(--accent-2); background: var(--accent-soft); color: var(--accent-2); font-weight: 600; white-space: nowrap; }
 .random svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
@@ -407,15 +427,16 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 .dk-hits { overflow: auto; display: grid; align-content: start; }
 
 .dk-hit { min-width: 0; display: flex; align-items: center; gap: 10px; text-align: left; background: none; border: 0; border-left: 3px solid transparent; border-bottom: 1px solid color-mix(in srgb, var(--text) 4%, transparent); border-radius: 0; padding: 9px 10px; }
+.dk-hit:nth-child(even) { background: color-mix(in srgb, var(--text) 3%, transparent); }
 .dk-hit:hover { background: var(--surface-2); }
 .dk-hit[aria-pressed="true"] { background: var(--accent-soft); border-left-color: var(--accent-2); }
-/* The colour pips have their own fixed-width column before the name, so the names line up down the list */
-.dk-hit-title { flex: 1; min-width: 0; display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 10px; }
+/* The name takes the free width, so the colour pips after it line up in their own column */
+.dk-hit-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .dk-hit-title .pips { flex: none; width: 88px; }
-.dk-hit-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-hit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-hit-title .pip { width: 16px; height: 16px; }
 .tag { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-.dk-hit .tag { flex: none; width: 76px; text-align: right; }
+.dk-hit .tag { flex: none; width: 84px; text-align: right; }
 /* A tag that shows the deck is being chosen for a computer player. This matters because it changes which decks are good choices. */
 .finder-head .for-ai { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; padding: 2px 10px 2px 7px; border: 1px solid var(--line-bright); border-radius: 99px; color: var(--muted); font-size: 12px; }
 :is(.for-ai, .ai-skips-tag, .ai-skips-note) svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -434,10 +455,27 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 
 .dk-chosen { display: grid; grid-template-rows: auto 1fr; min-height: 0; }
 .dk-chosen-head { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+/* A coloured deck's head is tinted as the card preview tints its rules text, running from the deck's first colour to its last */
+.dk-banner:not(.bare) { margin: -14px -18px 10px; padding: 14px 18px 10px; border-bottom: 1px solid color-mix(in srgb, var(--tint-a) 45%, transparent);
+  background: linear-gradient(165deg, color-mix(in srgb, var(--tint-a) 40%, #1b2029), color-mix(in srgb, var(--tint-b) 16%, #0d1016)); }
+.dk-banner:not(.bare) .sizes { color: var(--text); }
 .dk-chosen-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .dk-chosen-title h3 { margin: 0; min-width: 0; }
 .dk-chosen-title .seg { flex: none; }
 .dk-chosen-title .seg button { padding: 2px 9px; font-size: 11.5px; }
+.dk-banner { display: flex; align-items: center; gap: 18px; }
+.dk-banner-text { flex: 1; min-width: 0; }
+/* A deck box drawn in CSS (deckfinder.tsx). The cover card's art covers the front, and the deck's tint colours the side and lid */
+.dk-box { position: relative; flex: none; width: 80px; height: 110px; margin: 10px 14px 4px 0; }
+.dk-box i { position: absolute; display: block; }
+.dk-box .front { inset: 0; border-radius: 3px; background: var(--art) center / cover no-repeat, var(--surface-3); box-shadow: inset 0 0 0 1px #ffffff30, 0 6px 14px #0009; }
+.dk-box .front::before { content: ''; position: absolute; inset: 0; border-radius: 3px; background: linear-gradient(115deg, #ffffff26 0%, transparent 30%, transparent 64%, #00000059 100%); }
+.dk-box .front::after { content: ''; position: absolute; left: 0; right: 0; top: 24%; height: 1px; background: #0000008c; box-shadow: 0 1px 0 #ffffff2a; }
+.dk-box .side { top: 0; bottom: 0; left: 100%; width: 15px; transform: skewY(-28deg); transform-origin: left top; border-radius: 0 2px 2px 0; box-shadow: inset 0 0 0 1px #ffffff14;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tint-b, var(--line-bright)) 60%, #0c0e12), color-mix(in srgb, var(--tint-a, var(--line)) 40%, #050608)); }
+.dk-box .side::after { content: ''; position: absolute; left: 0; right: 0; top: 24%; height: 1px; background: #00000080; }
+.dk-box .lid { left: 0; right: 0; top: -8px; height: 8px; transform: skewX(-62deg); transform-origin: left bottom;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tint-a, var(--line-bright)) 60%, #1a1d24), color-mix(in srgb, var(--tint-b, var(--line)) 50%, #14171d)); }
 .verdict { margin: 0; font-size: 13px; }
 .verdict.yes { color: var(--muted); }
 
@@ -466,8 +504,7 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 .bracket-more .reason { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 6px 8px; border-radius: 7px; background: var(--surface-2); }
 .bracket-more .reason b { font-size: 12.5px; }
 .bracket-more .to { font-size: 10.5px; font-weight: 700; color: var(--accent-2); align-self: center; }
-.bracket-more .cards, .bracket-more .because { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
-.bracket-more .because { color: var(--faint); font-size: 11.5px; }
+.bracket-more .cards { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
 .bracket-more .clearline { margin: 0; font-size: 11.5px; color: var(--muted); }
 /* A game changer card, highlighted in the deck's list */
 .dk-line.changer { background: color-mix(in srgb, var(--accent-2) 9%, transparent); }
@@ -481,6 +518,8 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 /* The board's rows also have groups, which this spacing is not for */
 .group:not(:where(#match *)) { margin-bottom: 14px; }
 .group h4 { display: flex; justify-content: space-between; margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+/* A lighter count keeps it from reading as part of the next column's name */
+.group h4 > span:last-child:not(.hn) { color: color-mix(in srgb, var(--muted) 50%, var(--text)); }
 .none { color: var(--muted); padding: 18px; }
 
 .sleeves { width: min(1100px, 92vw); grid-template-rows: auto 1fr; }
@@ -529,7 +568,7 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 
 .count-row { display: flex; gap: 10px; align-items: center; }
 .count-row .shown { flex: 1; }
-.count-row select, .fbar .sort-by { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 13px; }
+.count-row .select-button, :is(.fbar, .finder-find, .tool-line) .sort-by { font-size: 13px; }
 
 /* One strip of colour pips. With none selected, every deck is shown. Selecting some dims the unselected pips. */
 .colours { display: flex; gap: 2px; margin: 0 10px; padding: 3px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; align-self: flex-start; }
@@ -542,11 +581,12 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 .pips { display: inline-flex; gap: 2px; vertical-align: middle; }
 
 .shown { margin: 0; color: var(--faint); font-size: 12px; }
-.dk-hit .size { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; }
+.dk-hit .size { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; width: 46px; text-align: right; }
+.dk-hit .legal { flex: none; width: 64px; text-align: right; }
 
 .sizes { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 .stats { display: grid; grid-template-columns: auto 1fr; gap: 18px; margin-top: 12px; }
-.curve h4, .types h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.curve h4, .types h4, .extra-body h4, .planar-list h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .bars { display: flex; align-items: flex-end; gap: 4px; }
 .bars .bar { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; width: 22px; gap: 3px; }
 /* Each bar shows permanents in brass below instants and sorceries in pale steel (deckview.tsx). The two colours differ in lightness as well as hue. */
@@ -561,7 +601,7 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 .types { display: grid; align-content: start; gap: 1px; }
 .types .type { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); }
 .types .type b { color: var(--text); font-variant-numeric: tabular-nums; }
-.types .type.avg { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
+.types .type.avg { margin-top: 4px; }
 
 .dk-line { display: flex; gap: 8px; font-size: 13px; padding: 1px 0; cursor: default; }
 .dk-line:hover { background: var(--surface-2); }
@@ -584,8 +624,7 @@ html:not([data-form="portrait"]) .finder:has(.rail) > .finder-foot { grid-column
 
 .deck-formats { margin: 2px 0 0; color: var(--faint); font-size: 12px; }
 
-.dk-hit .note { flex: 1; color: var(--muted); font-size: 12px; }
-.dk-hit.generated .dk-hit-title { flex: none; max-width: 50%; }
+.dk-hit .note { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--muted); font-size: 12px; }
 
 
 /* A question that blocks the host until it is answered, so it is drawn above every other dialog */
@@ -703,16 +742,48 @@ html[data-motion="reduced"] .dock-new { animation: none; }
 .dock-say { padding: 0 14px 14px; }
 .dock-say input { width: 100%; font-size: 12px; padding: 8px 11px; }
 
-/* The picker for a planar deck, scheme deck or avatar. It uses the finder's frame with one list, or a grid of avatar cards. */
+/* The picker for a planar deck, scheme deck or avatar. It uses the finder's frame. A deck picker is only as tall as its choices. */
 .extra-picker { width: min(900px, calc(100vw - 32px)); }
+.extra-picker:is(.planes, .schemes) { width: min(640px, calc(100vw - 32px)); height: auto; max-height: 92vh; grid-template-rows: auto minmax(0, 1fr); }
 .extra-picker .finder-head { gap: 10px; align-items: baseline; }
 .extra-picker .seat-note { color: var(--muted); font-size: 12.5px; }
-.extra-body { display: grid; gap: 12px; padding: 14px 16px; max-height: 70vh; overflow-y: auto; }
-.extra-list { display: grid; gap: 4px; }
-.extra-choice { display: flex; align-items: center; gap: 12px; text-align: left; }
-.extra-choice .name { flex: 1; font-weight: 550; }
-.extra-choice .count { color: var(--muted); font-size: 12px; }
-.extra-choice.illegal .name { color: var(--muted); }
+.extra-body { display: grid; align-content: start; gap: 12px; padding: 14px 16px; min-height: 0; overflow-y: auto; }
+.extra-body h4 { display: flex; align-items: center; justify-content: space-between; min-height: 24px; margin: 4px 0 -4px; }
+.extra-body small.no { color: var(--danger); }
+/* Only a card's art. A plane's scan is turned to landscape, then scaled and moved so its art box covers the space. A scheme's scan is upright. */
+.art-crop { position: relative; overflow: hidden; container-type: size; background: var(--surface-2); }
+.art-crop img { --long: max(128cqw, 280cqh); position: absolute; left: 50%; top: calc(50% + var(--long) * .082); width: calc(var(--long) * .716); height: var(--long); max-width: none; object-fit: cover; transform: translate(-50%, -50%) rotate(90deg); }
+.extra-picker.schemes .art-crop img { width: max(132cqw, 135cqh); height: auto; top: 50%; transform: translate(-50%, -38%); }
+.extra-body .art-crop:has(img[hidden]) { display: none; }
+.extra-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.extra-source { position: relative; height: 132px; padding: 0; overflow: hidden; border-radius: 10px; border: 1px solid var(--line-bright); background: var(--surface-2); text-align: left; }
+.extra-source .pics { position: absolute; inset: 0 -12px; display: flex; }
+.extra-source .art-crop { flex: 1; margin: 0 -8px; clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%); }
+.extra-source::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 10%, color-mix(in srgb, var(--bg-deep) 92%, transparent) 74%); }
+.extra-source .words { position: absolute; z-index: 1; left: 14px; right: 14px; bottom: 11px; }
+.extra-source .words b { font-size: 15px; }
+.extra-source .words small { color: color-mix(in srgb, var(--text) 75%, var(--muted)); }
+.extra-source .tick { position: absolute; z-index: 1; right: 10px; top: 10px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--brass); color: var(--on-brass); }
+.extra-source .tick svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.extra-source.new { background: none; border: 1px dashed var(--line-bright); }
+.extra-source.new::after { display: none; }
+.extra-source.new:hover { border-color: var(--accent-2); }
+.extra-source .plus { position: absolute; left: 14px; top: 16px; width: 38px; height: 38px; box-sizing: border-box; border: 1.5px solid var(--accent-2); border-radius: 50%; display: grid; place-items: center; color: var(--accent-2); }
+.extra-source .plus svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.extra-source[aria-pressed="true"], .extra-row.on { border-color: var(--accent-2); box-shadow: 0 0 0 1px var(--accent-2); }
+:is(.extra-source, .extra-choice) .words { display: grid; min-width: 0; white-space: normal; }
+:is(.extra-source, .extra-choice) small { font-size: 12px; }
+.extra-list { display: grid; gap: 6px; }
+.extra-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-right: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.extra-row:hover { border-color: var(--line-bright); }
+.extra-choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 6px 12px 6px 6px; text-align: left; border: 0; border-radius: 9px; background: none; }
+.extra-choice .thumbs { display: flex; }
+.extra-choice .art-crop { width: 74px; height: 46px; border-radius: 5px; box-shadow: 0 0 0 1.5px var(--surface-2); }
+.extra-choice .art-crop:not(:has(img[hidden])) ~ .art-crop { margin-left: -26px; }
+.extra-choice .words b { font-size: 14px; font-weight: 600; }
+.extra-choice .words small:not(.no) { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.extra-choice .count { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.extra-row.illegal .words b { color: var(--muted); }
 .avatar-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; }
 .avatar-choice { display: grid; gap: 4px; justify-items: center; padding: 6px; background: none; border: 1px solid transparent; border-radius: 8px; }
 .avatar-choice:hover, .avatar-choice:focus-visible { border-color: var(--accent-2); background: var(--accent-soft); }
@@ -723,6 +794,8 @@ html[data-motion="reduced"] .dock-new { animation: none; }
 
 .finder-head .head-tools { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .finder-head .legality { margin-left: 16px; }
+.select:has(> .source-pick) { display: none; }
+.finder-actions { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
 .finder-foot .delete-deck { margin-right: auto; color: var(--danger); }
 /* Delete asks for confirmation once, in the footer, because the finder is already a dialog */
 .finder-foot :is(.delete-line, .linked-line) { margin-right: auto; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
@@ -842,15 +915,14 @@ html[data-motion="reduced"] .dock-new { animation: none; }
 .count button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-2); font-weight: 700; }
 .count button:disabled:not([aria-pressed="true"]) { opacity: .4; }
 .plate.leaving { opacity: .38; border-style: dashed; }
-.seat-note { margin: 0; font-size: 12.5px; color: var(--muted); }
 
 .popup-anchor { position: relative; }
-.popup.wide { width: min(560px, calc(100vw - 32px)); }
+.popup.wide { width: min(600px, calc(100vw - 32px)); }
 .popup { position: absolute; z-index: 30; top: calc(100% + 10px); left: -14px; padding: 12px; background: var(--surface); border: 1px solid var(--line-bright);
   border-radius: 10px; box-shadow: 0 12px 32px #000a; min-width: 240px; }
 .page-head .popup { left: auto; right: 0; }
-.game-menu-list { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px; min-height: 300px; }
-.game-choices { display: grid; gap: 10px; align-content: start; }
+.game-menu-list { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; min-height: 300px; }
+.game-choices { display: grid; gap: 10px; align-content: start; max-height: min(70vh, 620px); overflow-y: auto; padding-right: 12px; }
 .game-group { display: grid; gap: 2px; }
 .game-group-name { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); margin-bottom: 2px; }
 .game-choice { display: flex; align-items: center; gap: 9px; text-align: left; background: none; border: 0; padding: 5px 8px; border-radius: 7px; color: var(--text); font: inherit; font-size: 13px; }
@@ -867,27 +939,10 @@ html[data-motion="reduced"] .dock-new { animation: none; }
 .game-card .desc { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .game-card .fact { font-size: 12px; padding: 2px 9px; }
 .game-card .format-play { border-top: 1px solid var(--line); padding-top: 10px; }
-.variant-list { display: grid; gap: 8px; width: min(340px, calc(100vw - 32px)); }
-.variant { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
-.variant span { display: grid; gap: 1px; }
-.variant .muted { font-size: 12px; }
-.variant.blocked { opacity: .55; }
-@media (max-width: 560px) { .game-menu-list { grid-template-columns: 1fr; } .game-card { border-left: 0; padding-left: 0; } }
-
-/* The card pool picker. Sanctioned formats are tiles and casual formats are chips. Blocks and old snapshots are on the bottom line. */
-.pool-picker { display: grid; gap: 10px; }
-.pool-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; }
-.pool-tile { display: grid; gap: 1px; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
-.pool-tile b { font-size: 13px; }
-.pool-tile span { font-size: 11px; color: var(--muted); }
-.pool-tile:hover { border-color: var(--line-bright); }
-.pool-tile[aria-pressed="true"] { border-color: var(--accent-2); background: var(--accent-soft); }
-.pool-tile[aria-pressed="true"] b { color: var(--accent-2); }
-.pool-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.pool-chip { font: inherit; font-size: 12.5px; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
-.pool-chip[aria-pressed="true"] { border-color: var(--accent-2); color: var(--accent-2); background: var(--accent-soft); }
-.pool-more { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; border-top: 1px solid var(--line); padding-top: 10px; font-size: 12.5px; color: var(--muted); }
-.pool-more label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.variant-menu { width: min(300px, calc(100vw - 32px)); }
+.variant-menu button:disabled { opacity: .55; }
+/* On a phone the card would sit below the whole list, so only the deck size beside each name is shown */
+@media (max-width: 560px) { .game-menu-list { grid-template-columns: 1fr; min-height: 0; } .game-card { display: none; } }
 
 .host-choice.pictured { width: min(900px, 94vw); }
 .host-pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; max-height: 62vh; overflow: auto; padding: 4px; }

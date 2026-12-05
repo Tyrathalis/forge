@@ -1,6 +1,6 @@
 // The editor's left half. Cards the deck can't use are hidden until a filter shows them
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { imageUrl, hideBroken, smallImage } from '../images';
 import { lift, liftFromLine } from '../flight';
 import { ColourToggles, SymbolText, toggled } from '../symbols';
@@ -11,13 +11,17 @@ import type { CardHandlers } from './drag';
 import type { Model } from '../model';
 import type { CataloguePage, CatalogueQuery, CatalogueRow, DeckSection, EditorState, LimitedEdition } from '../protocol';
 import { store, stored } from '../storage';
-import { addCard, choosesPrintings, preferredPrinting } from './preferred';
+import { isPlanar } from './planareditor';
+import { addCard, choosesPrintings, preferredPrinting, showPrintings } from './preferred';
 import { CARD_TYPES } from './decklist';
-import { CARD_POOL_NAMES, t, type TextKey } from '../text';
+import { t, type TextKey } from '../text';
+import { groupsOf, isCardPool } from '../formatmenu';
+import { Select } from '../select';
+import { playPackIntro, takeSealedIntro } from '../limited/packintro';
 
 export const TYPES: [string, TextKey][] = [['any', 'lblWebCatalogueAnyType'], ...CARD_TYPES.map(([type, , heading]): [string, TextKey] => [type.toLowerCase(), heading])];
-const SORTS: [string, TextKey][] = [['name', 'lblWebEditorSortName'], ['mv', 'lblWebCatalogueSortManaValue'], ['colour', 'lblWebEditorSortColour'],
-  ['type', 'lblWebCatalogueSortType']];
+const SORTS: [string, TextKey][] = [['name', 'lblName'], ['mv', 'lblCMC'], ['colour', 'lblColor'],
+  ['type', 'lblType']];
 const VIEW_KEY = 'forge.catalogueView';
 // Tips for Forge's card search syntax, the same syntax desktop's card search reads
 const SEARCH_TIPS: [string, TextKey][] = [
@@ -104,17 +108,34 @@ export function Catalogue({ model, actions, state, handlers, adding, stopAdding 
   // A section other than the main deck lists only its own kind of card, with no copy limit. No commander is chosen from it
   const extra = adding ? state.sections.find(s => s.section === adding) : undefined;
   const wanted = state.commanderWanted && !extra;
+  const planar = isPlanar(state);
 
   // A page with a source is left over from a collection's own list. It is not this deck's catalogue
   const page = model.catalogue && !model.catalogue.source ? model.catalogue : null;
   // The deck's rules decide which cards are shown. A change of commander or check asks for the first page again
   const more = useCataloguePages(actions, query, page, [text, query.colours, type, query.filters, sort, filter.showAll, query.identity,
     filter.sets.join(), filter.format, state.check, state.identity, state.commanderWanted, adding]);
-  // Each card is shown in the printing this browser prefers. This applies to the tile, the table, the preview and the drag
+  // Each card is shown in the printing this browser prefers. This applies to the tile, the table, the preview and the drag.
+  // A filter on printings, such as a set or a rarity, shows the printing the server chose to match it instead
+  const filtered = !!page?.printed;
   const rows = (page?.rows ?? []).map(row => {
-    const key = choosesPrintings(state) ? preferredPrinting(row.name) : undefined;
+    const key = choosesPrintings(state) && !filtered ? preferredPrinting(row.name) : undefined;
     return key ? { ...row, image: key } : row;
   });
+  showPrintings(filtered ? rows : []);
+  // A sealed pool that has just been opened is dealt onto its first page of cards
+  const grid = useRef<HTMLDivElement>(null);
+  const endIntro = useRef<() => void>(() => { });
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (!el || !rows.length || view !== 'cards') return;
+    const intro = takeSealedIntro();
+    if (!intro) return;
+    const bottom = el.getBoundingClientRect().bottom;
+    const tiles = [...el.querySelectorAll<HTMLElement>('.slot')].filter(s => s.getBoundingClientRect().bottom <= bottom + 1);
+    endIntro.current = playPackIntro(intro, el, tiles, (page?.total ?? rows.length) - tiles.length, null);
+  }, [rows.length > 0]);
+  useEffect(() => () => endIntro.current(), []);
   const counts = extra ? new Map(extra.cards.map(c => [c.name, c.count])) : countsInDeck(state);
   const room = (row: CatalogueRow, count: number) => (extra ? Infinity : roomFor(state, row, count));
   const canAdd = (row: CatalogueRow) => !row.problem && room(row, counts.get(row.name) ?? 0) > 0;
@@ -124,12 +145,12 @@ export function Catalogue({ model, actions, state, handlers, adding, stopAdding 
     // A card with no room left is not sent. Its tile already shows that the deck holds as many as it may
     const row = rows.find(r => r.name === name);
     if (row && !canAdd(row)) return;
-    liftCard(name, to);
+    if (!planar) liftCard(name, to);
     addCard(actions, state, name, to);
   };
   const remove = (name: string) => actions.edit({ op: 'remove', name, from: adding ?? 'Main', count: 1 });
   const makeCommander = (name: string) => actions.edit({ op: 'commander', name, count: 1 });
-  const kinds = catalogueKinds(state, model, actions).filter(k => !extra || (k.id !== 'identity' && k.id !== 'unusable'));
+  const kinds = catalogueKinds(state, model, actions).filter(k => !adding || (k.id !== 'identity' && k.id !== 'unusable'));
   const narrowed = !!typed || colours.size > 0 || type !== 'any'
     || kinds.some(k => k.id !== 'identity' && k.chip(filter) !== null && !k.fixed?.(filter));
   const clearAll = () => {
@@ -139,7 +160,7 @@ export function Catalogue({ model, actions, state, handlers, adding, stopAdding 
     setFilter(opening);
   };
   return (
-    <section class="catalogue" data-zone="catalogue">
+    <section class="catalogue" data-zone="catalogue" data-sideways={adding === 'Planes' ? '' : undefined}>
       <div class="cat-bar">
         <FilterBar kinds={kinds} filter={filter} set={setFilter} clearAll={clearAll} narrowed={narrowed}>
           <span class="search-wrap">
@@ -153,10 +174,8 @@ export function Catalogue({ model, actions, state, handlers, adding, stopAdding 
               </tbody>
             </table>
           </span>
-          <ColourToggles label={t('lblColors')} colourless only={pickable} pressed={c => colours.has(c)} toggle={c => setColours(toggled(colours, c))} />
-          <select class="type-by" aria-label={t('lblCardType')} value={type} onChange={e => setType(e.currentTarget.value)}>
-            {TYPES.map(([id, name]) => <option key={id} value={id}>{t(name)}</option>)}
-          </select>
+          {!planar && <ColourToggles label={t('lblColors')} colourless only={pickable} pressed={c => colours.has(c)} toggle={c => setColours(toggled(colours, c))} />}
+          {!planar && <Select cls="type-by" label={t('lblCardType')} value={type} change={setType} choices={TYPES.map(([id, name]) => ({ value: id, label: t(name) }))} />}
         </FilterBar>
         {extra && (
           <p class="adding-to">{t('lblWebEditorAddingTo', extra.name)}
@@ -166,22 +185,20 @@ export function Catalogue({ model, actions, state, handlers, adding, stopAdding 
       <div class="count-row">
         <p class={wanted ? 'shown commanders-only' : 'shown'}>{shownLine(page?.total, searched, wanted)}</p>
         {text.trim() && page?.ranked !== false
-          ? <select class="sort-by" aria-label={t('lblSort')} disabled><option>{t('lblWebEditorSortBestMatch')}</option></select>
-          : <select class="sort-by" aria-label={t('lblSort')} value={sort} onChange={e => setSort(e.currentTarget.value)}>
-              {SORTS.map(([id, name]) => <option key={id} value={id}>{t(name)}</option>)}
-            </select>}
+          ? <Select cls="sort-by" label={t('lblSort')} disabled value="best" change={() => {}} choices={[{ value: 'best', label: t('lblWebSortBy', t('lblWebEditorSortBestMatch')) }]} />
+          : <Select cls="sort-by" label={t('lblSort')} value={sort} change={setSort} choices={SORTS.map(([id, name]) => ({ value: id, label: t('lblWebSortBy', t(name)) }))} />}
         <span class="seg" role="group" aria-label={t('lblView')}>
           <button aria-pressed={view === 'cards'} onClick={() => { setView('cards'); store(VIEW_KEY, 'cards'); }}>{t('lblCards')}</button>
           <button aria-pressed={view === 'table'} onClick={() => { setView('table'); store(VIEW_KEY, 'table'); }}>{t('lblWebDraftList')}</button>
         </span>
       </div>
-      <div class={view === 'cards' ? 'cat-grid' : 'cat-table'} data-list onScroll={more}>
+      <div class={view === 'cards' ? 'cat-grid' : 'cat-table'} data-list onScroll={more} ref={grid}>
         {page && page.total === 0 && <Empty text={searched} identity={state.identity} hidden={page.hiddenBySwitch}
           showThem={() => setFilter(f => ({ ...f, showAll: true }))} />}
         {view === 'cards'
           ? rows.map(row => <Tile key={row.name} row={row} count={counts.get(row.name) ?? 0} top={row === top}
               limit={extra ? Infinity : copyLimit(state, row.name, row.count, row.ownLimit)} room={room(row, counts.get(row.name) ?? 0)} limited={state.limited}
-              commanderWanted={wanted} mainOnly={state.mainOnly || !!extra} add={add} remove={remove}
+              commanderWanted={wanted} mainOnly={state.mainOnly || !!adding} planar={planar} add={add} remove={remove}
               makeCommander={makeCommander} handlers={handlers} />)
           : <Table rows={rows} counts={counts} room={room} add={add} remove={remove} handlers={handlers} />}
       </div>
@@ -270,9 +287,9 @@ function catalogueKinds(state: EditorState, model: Model, actions: Actions): Fil
       clear: f => ({ ...f, format: null }),
       panel: (f, set, done) => (
         <div class="fopts" role="radiogroup">
-          {model.cardPools.flatMap(group => [
-            <span key={group.kind} class="mhead">{t(CARD_POOL_NAMES[group.kind])}</span>,
-            ...group.formats.map(name => (
+          {groupsOf(model.formats.filter(isCardPool)).flatMap(([group, formats]) => [
+            <span key={group} class="mhead">{group}</span>,
+            ...formats.map(({ id: name }) => (
               <button key={name} role="radio" aria-checked={f.format === name} class={f.format === name ? 'fopt on' : 'fopt'}
                 onClick={() => { set({ ...f, format: name }); done(); }}><i class="dot" />{name}</button>
             )),
@@ -318,7 +335,7 @@ function SetsPanel({ sets, ask, value, apply }: { sets: readonly LimitedEdition[
   const [find, setFind] = useState('');
   const [ticked, setTicked] = useState<Set<string>>(() => new Set(value));
   useEffect(() => { if (!sets) ask(); }, []);
-  if (!sets) return <p class="fnote">{t('lblWebEventLoading')}</p>;
+  if (!sets) return <p class="fnote">{t('lblLoadingEllipsis')}</p>;
   const words = find.trim().toLowerCase();
   const shown = sets.filter(s => ticked.has(s.code) || !words || s.name.toLowerCase().includes(words) || s.code.toLowerCase() === words);
   return (
@@ -345,19 +362,19 @@ function liftCard(name: string, to: string): void {
 /** The card whose last click took a copy out, until the next click that starts afresh. */
 let takenOut: string | null = null;
 
-function Tile({ row, count, top, limit, room, limited, commanderWanted, mainOnly, add, remove, makeCommander, handlers }: {
-  row: CatalogueRow; count: number; top: boolean; limit: number; room: number; limited: boolean; commanderWanted: boolean; mainOnly: boolean;
+function Tile({ row, count, top, limit, room, limited, commanderWanted, mainOnly, planar, add, remove, makeCommander, handlers }: {
+  row: CatalogueRow; count: number; top: boolean; limit: number; room: number; limited: boolean; commanderWanted: boolean; mainOnly: boolean; planar: boolean;
   add: (name: string, to?: DeckSection) => void; remove: (name: string) => void; makeCommander: (name: string) => void;
   handlers: CardHandlers;
 }) {
   const full = room <= 0;
   // The count is shown against the most the deck may hold. In a limited deck that is the copies in the pool
   const most = limited ? count + room : limit;
-  // With every copy the player has already in the deck, a click takes one out instead of adding one they do not have
-  const takesOut = full && count > 0 && (limited || limit === row.count);
+  // With every copy the player has already in the deck, a click takes one out instead of adding one they do not have. So does a click on a planar deck's one copy
+  const takesOut = full && count > 0 && (limited || limit === row.count || planar);
   const click = (e: MouseEvent) => {
-    // The second click of a double-click would put the copy straight back
-    if (e.detail > 1 && takenOut === row.name) return;
+    // The second click of a double-click would put the copy straight back, or take the only copy out again
+    if (e.detail > 1 && (takenOut === row.name || limit === 1)) return;
     takenOut = null;
     if (commanderWanted) makeCommander(row.name);
     else if (takesOut) {

@@ -48,7 +48,7 @@ export function verdictFor(carried: Carried, zone: Zone, state: EditorState): Ve
   }
   if (zone === 'Commander') {
     if (!state.commanderZone) {
-      return { zone, accepts: false, refused: true, verb: refused('lblWebEditorDragOnlyCommanderFormats') };
+      return { zone, accepts: false, refused: true, verb: refused('lblWebCardMenuOnlyCommanderFormats') };
     }
     return { zone, accepts: true, verb: state.commanders.length ? t('lblWebEditorDragReplaceCommander') : t('lblWebEditorDragMakeCommander') };
   }
@@ -62,7 +62,7 @@ export function verdictFor(carried: Carried, zone: Zone, state: EditorState): Ve
   const have = countsInDeck(state).get(carried.name) ?? 0;
   const limit = carried.limit ?? copyLimit(state, carried.name);
   if (have + n > limit) {
-    return { zone, accepts: false, refused: true, verb: limit === 1 ? refused('lblWebEditorDragSingleton') : refused('lblWebEditorDragAtLimit', have, limit) };
+    return { zone, accepts: false, refused: true, verb: limit === 1 ? refused('lblWebEditorDragSingleton') : refused('lblWebEditorCopiesAlready', have, limit) };
   }
   return { zone, accepts: true, verb: t(ADD[zone], n) };
 }
@@ -108,9 +108,9 @@ export function startDrag(e: PointerEvent, carried: Carried, image: string, judg
 
 /** Pointer handlers for a draggable card. Its menu opens on right-click or from the More button in its preview. */
 export type CardHandlers = (name: string, from: Zone, image: string, count: number, limit?: number) => {
-  'data-menu': string;
-  onPointerDown: (e: PointerEvent) => void;
-  onContextMenu: (e: MouseEvent) => void;
+  'data-menu'?: string;
+  onPointerDown?: (e: PointerEvent) => void;
+  onContextMenu?: (e: MouseEvent) => void;
 };
 
 function makeChip(carried: Carried, image: string): HTMLElement {

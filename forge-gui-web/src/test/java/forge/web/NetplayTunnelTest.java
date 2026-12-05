@@ -1,6 +1,5 @@
 package forge.web;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import forge.gamemodes.match.GameLobby.GameLobbyData;
@@ -13,7 +12,6 @@ import forge.gamemodes.net.event.UpdateLobbyPlayerEvent;
 import forge.interfaces.ILobbyListener;
 import forge.web.match.WebGuiGame;
 import forge.web.protocol.BrowserChannel;
-import forge.web.protocol.JsonCodec;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -51,7 +49,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.TrustManagerFactory;
 
 /** Tests desktop or mobile Forge joining a web host. The netplay client connects through the web port by the invite link. */
-public class NetplayTunnelTest extends SessionsTest {
+public class NetplayTunnelTest extends WebHubTest {
     private static final String GUEST_TOKEN = "link-token";
     private WebServer server;
     private final List<App> apps = new ArrayList<>();
@@ -82,7 +80,7 @@ public class NetplayTunnelTest extends SessionsTest {
     /** A netplay client built the way desktop Forge builds one, with a screen state that a test can read. */
     private static final class App implements ILobbyListener {
         final ClientGameLobby lobby = new ClientGameLobby();
-        final WebGuiGame gui = new WebGuiGame();
+        final WebGuiGame gui = new WebGuiGame(PlayerSettings.saved());
         final TestBrowser screen = new TestBrowser();
         final CountDownLatch seated = new CountDownLatch(1);
         /** The chat lines this app has received, as "source: message". */
@@ -138,7 +136,7 @@ public class NetplayTunnelTest extends SessionsTest {
         return type.equals(s.get("type").getAsString()) && name.equals(s.get("name").getAsString());
     }
 
-/** Fails if a netplay client with the invite link cannot take a seat, is missing from the table or the presence list, or is left out of the match. */
+    // Fails if a netplay client with the invite link cannot take a seat, is missing from the table or the presence list, or is left out of the match
     @Test(timeOut = 120_000)
     public void anAppSitsDownByTheInviteLinkAndFollowsTheHostIntoTheMatch() throws Exception {
         final TestBrowser host = hostAt("invite");
@@ -148,14 +146,7 @@ public class NetplayTunnelTest extends SessionsTest {
         Assert.assertTrue(app.seated.await(60, TimeUnit.SECONDS), "the app never took a seat through the web port");
         Assert.assertNotEquals(app.seat, hostSeat, "the app was given the host's seat");
         Assert.assertNotNull(host.awaitLobby(l -> seatIs(l, app.seat, "REMOTE", "Desk")), "the host's table never showed the app arriving");
-        host.awaitMatching("presence", p -> {
-            for (final JsonElement person : p.getAsJsonArray("people")) {
-                if ("Desk".equals(person.getAsJsonObject().get("name").getAsString())) {
-                    return true;
-                }
-            }
-            return false;
-        }, "the app was never listed among who is here");
+        host.awaitMatching("presence", p -> person(p, "Desk") != null, "the app was never listed among who is here");
 
         // A browser cannot use the name of a player on an app, just as it cannot use another browser's name
         final TestBrowser guest = connect("guest");
@@ -164,7 +155,7 @@ public class NetplayTunnelTest extends SessionsTest {
                 "a browser was let play under the app's name");
         sessions.disconnected(guest);
 
-        sessions.onMessage(host, JsonCodec.message("decks"));
+        sessions.onMessage(host, TestBrowser.action("decks"));
         // The list can arrive before hostAt clears the messages, and the server never sends the same list to a browser twice
         final String deck = TestDecks.firstLegal(host.awaitDecks());
         final JsonObject choose = message("setSeat", "index", hostSeat);
@@ -180,7 +171,7 @@ public class NetplayTunnelTest extends SessionsTest {
         app.screen.awaitMatching("state", m -> m.get("full").getAsBoolean(), "the app was never shown the table of the match");
     }
 
-    /** Fails if chat between a browser and an app at the same table does not arrive, or a browser is shown its own line twice. */
+    // Fails if chat between a browser and an app at the same table does not arrive, or a browser is shown its own line twice
     @Test(timeOut = 120_000)
     public void aBrowserAndAnAppReadEachOthersChat() throws Exception {
         final TestBrowser host = hostAt("invite");
@@ -201,7 +192,7 @@ public class NetplayTunnelTest extends SessionsTest {
                 "the browser was shown its own line again from netplay");
     }
 
-    /** Fails if the netplay route accepts a client whose link has the wrong token or no token. */
+    // Fails if the netplay route accepts a client whose link has the wrong token or no token
     @Test(timeOut = 60_000)
     public void anAppWithoutTheTokenIsTurnedAway() throws Exception {
         hostAt("invite");
@@ -220,7 +211,7 @@ public class NetplayTunnelTest extends SessionsTest {
         Assert.assertNotEquals(byLink, 403, "the netplay route turned away the token it should take");
     }
 
-    /** Fails if an old-style address is treated as an invite link. That would send a desktop host's guests to a web port. */
+    // Fails if an old-style address is treated as an invite link, which would send a desktop host's guests to a web port
     @Test
     public void onlyAnInviteLinkIsTunnelled() {
         Assert.assertNull(WebSocketTunnel.of("localhost:36743"));
@@ -231,7 +222,7 @@ public class NetplayTunnelTest extends SessionsTest {
         Assert.assertEquals(String.valueOf(WebSocketTunnel.of(" HTTPS://play.example.com/?token=abc ").uri()), "wss://play.example.com:443/netplay?token=abc");
     }
 
-    /** Fails if an https invite link is not joined over TLS, or the host's certificate is not checked against the client's trusted certificates. */
+    // Fails if an https invite link is not joined over TLS, or the host's certificate is not checked against the client's trusted certificates
     @Test(timeOut = 120_000)
     public void anHttpsLinkIsJoinedEncrypted() throws Exception {
         hostAt("invite");

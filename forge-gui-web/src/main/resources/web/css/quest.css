@@ -1,6 +1,6 @@
-/* Quest. The save shelf reuses the Limited shelf (limited.css). The bar, side panel and reveal reuse the campaign styles in conquest.css. */
+/* Quest. The save shelf reuses the Limited shelf (limited.css). The bar, side panel and reveal reuse the campaign styles in campaign.css. */
 
-.qu-save .ev-line .cq-coin { margin-left: 6px; }
+.qu-save .ev-line .camp-coin { margin-left: 6px; }
 .qu-save.current { border-color: color-mix(in srgb, var(--accent-2) 60%, #000); }
 
 .qu-list { min-width: 0; overflow-y: auto; padding: 20px 28px 90px; display: grid; gap: 14px; align-content: start; background: radial-gradient(100% 80% at 50% 40%, #131a26 0%, #080b11 100%); }
@@ -8,7 +8,7 @@
 .qu-list-head h2 { margin: 0; font: 700 22px/1.2 Georgia, "Times New Roman", serif; letter-spacing: .02em; }
 .qu-list-head p { margin: 0 0 2px; color: var(--muted); font-size: 13.5px; }
 .qu-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
-.qu-status .cq-chip b { font-weight: 700; color: var(--text); }
+.qu-status .camp-chip b { font-weight: 700; color: var(--text); }
 
 .qu-events { display: grid; grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: 14px; align-items: stretch; }
 .qu-ev { display: grid; grid-template-rows: 172px minmax(0, 1fr); padding: 0; overflow: hidden; border-radius: 12px; background: var(--surface); text-align: left; color: var(--text); }
@@ -30,11 +30,12 @@
 .qu-diff i.on { background: var(--text); box-shadow: none; }
 .qu-diff span { margin-left: 5px; line-height: 1; }
 
-/* The player's pet, plant and match length rows under the side panel (questduels.tsx) */
+/* The player's pet, plant and match length rows under the side panel (quest/duels.tsx) */
 .qu-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
 .qu-row > span:first-child { color: var(--muted); flex: 1; }
 .qu-row .seg button { padding: 4px 10px; font-size: 12px; }
-.qu-row select { flex: none; max-width: 170px; background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 12.5px; }
+.qu-row .select { flex: none; max-width: 170px; }
+.qu-row .select-button { font-size: 12.5px; }
 .qu-check { display: inline-flex; align-items: center; gap: 7px; }
 
 /* The Decks page. This covers the new-deck button and the questions asked at the bottom of the panel. */
@@ -56,7 +57,7 @@
 .qu-price { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .qu-price img { width: 15px; height: 15px; }
 
-/* A new-quest step that shows tiles together with extra choices, such as colours, a checkbox or a number (questnew.tsx) */
+/* A new-quest step that shows tiles together with extra choices, such as colours, a checkbox or a number (quest/new.tsx) */
 .qu-dist { display: grid; gap: 12px; }
 .qu-dist .tile-choice[aria-pressed="true"] { border-color: var(--accent-2); box-shadow: 0 0 0 1px var(--accent-2); }
 .qu-dist input[type="number"] { width: 70px; margin-left: 8px; }
@@ -121,3 +122,5 @@
 .qu-seat.empty { border-style: dashed; color: var(--muted); }
 .qu-seat.you { border: 2px solid #fff; }
 .qu-you { padding: 1px 7px; border-radius: 999px; background: #fff; color: #10131a; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+
+.camp-mote[data-icon="ICO_QUEST_COINSTACK"] { filter: drop-shadow(0 0 6px var(--accent-2)); }

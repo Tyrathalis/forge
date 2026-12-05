@@ -3,8 +3,8 @@
 
 import { useEffect, useState } from 'preact/hooks';
 import { changeUi, ui, type Picker } from '../ui';
-import { sleeveUrl, avatarUrl } from '../looks';
-import { LookPicker } from '../lookpicker';
+import { sleeveUrl, avatarUrl } from '../avatarsleeves';
+import { AvatarPicker } from '../avatarpicker';
 import { rememberAvatar, rememberSleeve } from '../identity';
 import { BracketMark, DeckFinder } from '../deck/deckfinder';
 import { imageUrl, smallImage } from '../images';
@@ -15,14 +15,14 @@ import { EventHead } from './event';
 import { Invite, MatchBar, TableHeader, seatsLeaving } from './matchbar';
 import { backStep, PhoneHead, SetupHead, WAY_NAMES } from '../header';
 import { isPortrait } from '../form';
-import { t, type TextKey } from '../text';
+import { t, tCap, type TextKey } from '../text';
 import type { Actions } from '../actions';
 import type { Model } from '../model';
-import type { CommanderChoice, DeckSummary, LobbyTable, Seat, SeatExtra } from '../protocol';
+import type { CommanderChoice, DeckSummary, Format, LobbyTable, Seat, SeatExtra } from '../protocol';
 import { Backdrop, Dropdown } from '../dialog';
 import { ICONS, Icon } from '../icons';
 import { byId } from '../dom';
-import { dimIntoMatch } from '../match/entry';
+import { dimIntoMatch } from '../match/matchentry';
 
 export function Lobby({ model, actions }: { model: Model; actions: Actions }) {
   const picker = ui.picker;
@@ -36,6 +36,7 @@ export function Lobby({ model, actions }: { model: Model; actions: Actions }) {
   const seat = picker ? lobby.seats[picker.seat] : undefined;
   const close = () => changeUi(u => { u.picker = null; });
   const lim = lobby.limited;
+  const format = model.formats.find(f => f.id === lobby.format);
   const leaving = preview === null ? new Set<number>() : seatsLeaving(lobby, preview);
   // A guest only reaches a table through a link, so a guest's table is always a friends table
   const way = lobby.shareable || !lobby.host ? 'friends' : 'play';
@@ -44,10 +45,10 @@ export function Lobby({ model, actions }: { model: Model; actions: Actions }) {
     changeUi(u => { u.menuChoice = to; });
     actions.leaveLobby();
   } : undefined;
-  const kind = t(lim ? (lim.kind === 'draft' ? 'lblDraft' : 'lblSealed') : 'lblConstructed');
+  const kind = t(lim ? (lim.kind === 'BOOSTER_DRAFT' ? 'lblDraft' : 'lblSealed') : 'lblConstructed');
   const trail = [{ label: t('lblStart'), go: back(null) }, { label: WAY_NAMES[way], go: back(way) }, { label: kind }];
   const title = t(lobby.host ? 'lblWebLobbySetUpGame' : lim?.activeEventId ? 'lblWebLobbyBuildThenPlay'
-    : lim?.started ? (lim.kind === 'draft' ? 'lblWebLobbyDraftOn' : 'lblWebLobbyOpeningPacks') : 'lblWebLobbyHostSettingUp');
+    : lim?.started ? (lim.kind === 'BOOSTER_DRAFT' ? 'lblWebEventDraftIsOn' : 'lblWebEventOpeningPacks') : 'lblWebLobbyHostSettingUp');
   const phoneBack = isPortrait() ? backStep(trail) : undefined;
   return (
     <>
@@ -59,14 +60,14 @@ export function Lobby({ model, actions }: { model: Model; actions: Actions }) {
         {/* A new kind of event needs a fresh setup. The key remounts the event head so its dialog opens again */}
         {lim
           ? <EventHead key={lim.kind} model={model} lobby={lobby} actions={actions} preview={setPreview} start={() => dimIntoMatch(byId('lobby'), () => actions.startMatch(ui.spectate))} />
-          : <MatchBar model={model} lobby={lobby} actions={actions} preview={setPreview} />}
-        <div class="seats" id="seats">
+          : <MatchBar lobby={lobby} formats={model.formats} actions={actions} preview={setPreview} />}
+        <div class={`seats${lobby.fixedPairs ? ' by-team' : ''}`} id="seats">
           {/* The key includes who sits there, so an added or newly taken seat mounts again and plays its entry animation (lobby.css) */}
-          {lobby.seats.map((s, i) => <Plate key={`${i} ${s.type} ${s.name ?? ''}`} seat={s} index={i} lobby={lobby} actions={actions} leaving={leaving.has(i)} joinable={model.networked}
+          {lobby.seats.map((s, i) => <Plate key={`${i} ${s.type} ${s.name ?? ''}`} seat={s} index={i} lobby={lobby} format={format} actions={actions} leaving={leaving.has(i)} joinable={model.networked}
             avatarCount={model.looks?.avatarCount ?? 0} sleeveCount={model.looks?.sleeveCount ?? 0}
             choose={kind => changeUi(u => { u.picker = { kind, seat: i }; })} random={() => randomDeck(model, actions, i)} />)}
           {/* This button adds a seat where it will appear. The player count above can also add seats */}
-          {lobby.host && !lim && lobby.seats.length < lobby.maxSeats && (
+          {lobby.host && !lim && !lobby.fixedPairs && lobby.seats.length < lobby.maxSeats && (
             <button class="add-seat" onClick={() => actions.setPlayerCount(lobby.seats.length + 1)}>
               <Icon d={ICONS.plus} />{t('lblWebLobbyAddSeat')}
             </button>
@@ -82,7 +83,7 @@ export function Lobby({ model, actions }: { model: Model; actions: Actions }) {
       {seat && picker?.kind === 'sleeve' && <SleevePicker model={model} actions={actions} index={picker.seat} seat={seat} close={close} />}
       {seat && picker?.kind === 'commander' && <CommanderPicker actions={actions} index={picker.seat} seat={seat} close={close} />}
       {seat && picker?.kind === 'avatar' && (
-        <LookPicker title={t('lblWebLobbyChooseAvatarFor', seat.name ?? '')} count={model.looks?.avatarCount ?? 0} urlOf={avatarUrl}
+        <AvatarPicker title={t('lblWebLobbyChooseAvatarFor', seat.name ?? '')} count={model.looks?.avatarCount ?? 0} urlOf={avatarUrl}
           current={seat.avatar} taken={lobby.seats.filter((_, i) => i !== picker.seat).map(s => s.avatar)} close={chosen => {
             if (chosen !== null) {
               if (seat.mine) rememberAvatar(chosen);
@@ -96,15 +97,16 @@ export function Lobby({ model, actions }: { model: Model; actions: Actions }) {
 }
 
 // The seat types a netplay lobby can hold. Offline shows only the first two
-const KIND: Record<string, TextKey> = { LOCAL: 'lblWebLobbyKindYou', AI: 'lblAI', OPEN: 'lblWebLobbyKindOpen', REMOTE: 'lblWebLobbyKindRemote' };
+const KIND: Record<string, TextKey> = { LOCAL: 'lblYou', AI: 'lblAI', OPEN: 'lblWebLobbyKindOpen', REMOTE: 'lblWebLobbyKindRemote' };
 
-const kindName = (type: string): string => (KIND[type] ? t(KIND[type]) : type);
+const kindName = (type: string): string => (KIND[type] ? tCap(KIND[type]) : type);
 
 const PLAYER_ICON = <Icon d={ICONS.user} />;
 
-/** Who plays a seat the host may change. A chip opens the two choices, each with a line that explains it. */
-function SeatKind({ type, toAi, toOpen }: { type: string; toAi: () => void; toOpen: () => void }) {
-  const ai = type === 'AI';
+/** Who plays a seat the host may change: the AI or someone else. A chip opens the two choices, each with a line that explains it. */
+function SeatKind({ ai, name, aiHint, other, otherHint, toAi, toOther }: {
+  ai: boolean; name: string; aiHint: string; other: string; otherHint?: string; toAi: () => void; toOther: () => void;
+}) {
   // Choosing the seat's current type only closes the menu, because asking again would give the AI a new name
   const choose = (close: () => void, change: boolean, act: () => void) => () => {
     close();
@@ -113,13 +115,13 @@ function SeatKind({ type, toAi, toOpen }: { type: string; toAi: () => void; toOp
   return (
     <Dropdown cls="popup-anchor" button={(open, toggle) => (
       <button class="kind chip" title={t('lblWebLobbyWhoPlaysSeat')} aria-expanded={open} onClick={toggle}>
-        {ai ? AI_ICON : PLAYER_ICON}{kindName(type)}<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        {ai ? AI_ICON : PLAYER_ICON}{name}<svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
       </button>
     )}>
       {close => (
         <div class="popup kind-menu" role="menu">
-          <button role="menuitemradio" aria-checked={ai} onClick={choose(close, !ai, toAi)}>{AI_ICON}<span>{t('lblAI')}</span><small>{t('lblWebLobbyAiPlaysSeat')}</small></button>
-          <button role="menuitemradio" aria-checked={!ai} onClick={choose(close, ai, toOpen)}>{PLAYER_ICON}<span>{t('lblWebLobbyOpenForPlayer')}</span><small>{t('lblWebLobbyOpenForPlayerHint')}</small></button>
+          <button role="menuitemradio" aria-checked={ai} onClick={choose(close, !ai, toAi)}>{AI_ICON}<span>{t('lblAI')}</span><small>{aiHint}</small></button>
+          <button role="menuitemradio" aria-checked={!ai} onClick={choose(close, ai, toOther)}>{PLAYER_ICON}<span>{other}</span>{otherHint && <small>{otherHint}</small>}</button>
         </div>
       )}
     </Dropdown>
@@ -202,8 +204,8 @@ function randomDeck(model: Model, actions: Actions, index: number): void {
   if (pool.length) actions.setSeat(index, { deck: pool[Math.floor(Math.random() * pool.length)].key });
 }
 
-function Plate({ seat, index, lobby, actions, leaving, joinable, avatarCount, sleeveCount, choose, random }: {
-  seat: Seat; index: number; lobby: LobbyTable; actions: Actions; leaving: boolean; joinable: boolean; avatarCount: number; sleeveCount: number;
+function Plate({ seat, index, lobby, format, actions, leaving, joinable, avatarCount, sleeveCount, choose, random }: {
+  seat: Seat; index: number; lobby: LobbyTable; format: Format | undefined; actions: Actions; leaving: boolean; joinable: boolean; avatarCount: number; sleeveCount: number;
   choose: (kind: Picker['kind']) => void; random: () => void;
 }) {
   // Your own seat is the one the server gave you, whatever type the host has for it
@@ -212,7 +214,6 @@ function Plate({ seat, index, lobby, actions, leaving, joinable, avatarCount, sl
   // Another player's deck comes from their own catalog, so it has a name here but no key
   const hasDeck = seat.deck != null || seat.deckName != null;
   // Momir Basic and MoJhoSto give every seat its deck at the start, so there is none to choose
-  const format = lobby.formats.find(f => f.id === lobby.format);
   const dealt = !!format && format.deckCards == null;
   // A Limited seat has no deck to choose until its pool is out. Until then it shows whether it is ready
   const lim = lobby.limited;
@@ -246,14 +247,13 @@ function Plate({ seat, index, lobby, actions, leaving, joinable, avatarCount, sl
   const commander = seat.commander;
   return (
     <div class={`plate${mine ? ' mine' : ''}${waiting ? ' waiting' : ''}${!mine && !waiting && seat.type !== 'AI' ? ' guest' : ''}${seat.sittingOut ? ' sitting-out' : ''}${leaving ? ' leaving' : ''}${seat.team != null ? ' teamed' : ''}`}>
-      {seat.team != null && <TeamTab team={seat.team} teams={lobby.teams} change={lobby.host || mine ? team => actions.setTeam(index, team) : null} />}
+      {seat.team != null && <TeamTab team={seat.team} teams={lobby.teams} change={(lobby.host || mine) && !lobby.fixedPairs ? team => actions.setTeam(index, team) : null} />}
       <div class={hasDeck && seat.mayEdit && !dealt && seat.commanderChoices.length > 1 ? 'sleeve-slot three' : 'sleeve-slot'}
         hidden={beforePools} data-image={commander ?? undefined}>
         <button class={`sleeve${hasDeck || dealt ? '' : ' empty'}${seat.sleeveArt && !commander ? ' card-art' : ''}`} title={dealt ? '' : t('lblWebLobbyChooseDeck')}
           data-label={seat.mayEdit ? t('lblWebLobbyChooseDeck') : (waiting ? '' : t('lblNoDeck'))}
           disabled={!seat.mayEdit || dealt} onClick={() => choose('deck')}
-          // A new sleeve would be hidden under the commander's image
-          onContextMenu={e => { if (hasDeck && seat.mayEdit && !commander) { e.preventDefault(); randomSleeve(); } }}>
+          onContextMenu={e => { if (randomable) { e.preventDefault(); random(); } }}>
           <img alt="" hidden={!hasDeck && !dealt} src={commander ? smallImage(imageUrl(commander)) : hasDeck || dealt ? sleeveSrc : undefined}
             style={commander ? undefined : { objectPosition: objectPosition(seat.sleeveOffset) }} />
           {/* The sleeve has two controls, so hovering over it labels what each part does */}
@@ -265,9 +265,11 @@ function Plate({ seat, index, lobby, actions, leaving, joinable, avatarCount, sl
         )}
         {/* A sleeve belongs to a deck, so it cannot be chosen until there is a deck */}
         <button class="sleeve-style" title={t('lblWebSleevesChooseSleeve')} hidden={!hasDeck || !seat.mayEdit}
-          onClick={() => choose('sleeve')}>{t('lblWebLobbyChangeSleeve')}</button>
+          onClick={() => choose('sleeve')}
+          // A new sleeve would be hidden under the commander's image
+          onContextMenu={e => { if (!commander) { e.preventDefault(); randomSleeve(); } }}>{t('lblWebLobbyChangeSleeve')}</button>
       </div>
-      <button class="drop" aria-label={t('lblWebLobbyRemoveSeat')} hidden={mine || !lobby.host || lobby.seats.length <= 2}
+      <button class="drop" aria-label={t('lblWebLobbyRemoveSeat')} hidden={mine || !lobby.host || lobby.fixedPairs || lobby.seats.length <= 2}
         onClick={() => actions.removeSeat(index)}><Icon d={ICONS.x} /></button>
       <div class="plate-body">
         <div class="who">
@@ -277,10 +279,11 @@ function Plate({ seat, index, lobby, actions, leaving, joinable, avatarCount, sl
             <img alt="" src={avatarUrl(seat.avatar)} /></button>
           <SeatName seat={seat} rename={name => actions.setSeat(index, { name })} />
           {watchable
-            ? <button class="kind" title={t('lblWebLobbyWhoPlaysSeat')} aria-pressed={ui.spectate}
-                onClick={() => changeUi(u => { u.spectate = !u.spectate; })}>{t(ui.spectate ? 'lblAI' : KIND.LOCAL)}</button>
+            ? <SeatKind ai={ui.spectate} name={kindName(ui.spectate ? 'AI' : 'LOCAL')} aiHint={t('lblWebLobbyComputerPlaysSeat')} other={kindName('LOCAL')}
+                toAi={() => changeUi(u => { u.spectate = true; })} toOther={() => changeUi(u => { u.spectate = false; })} />
             : swappable
-              ? <SeatKind type={seat.type} toAi={() => actions.aiSeat(index)} toOpen={() => actions.openSeat(index)} />
+              ? <SeatKind ai={seat.type === 'AI'} name={kindName(seat.type)} aiHint={t('lblWebLobbyAiPlaysSeat')} other={t('lblWebLobbyOpenForPlayer')}
+                otherHint={t('lblWebLobbyOpenForPlayerHint')} toAi={() => actions.aiSeat(index)} toOther={() => actions.openSeat(index)} />
               : <span class="kind">{mine ? t(KIND.LOCAL) : kindName(seat.type)}</span>}
           {seat.aiProfile && <PlayStyle profile={seat.aiProfile} profiles={lobby.aiProfiles}
             change={lobby.host && seat.mayEdit ? aiProfile => actions.setSeat(index, { aiProfile }) : null} />}
@@ -289,7 +292,6 @@ function Plate({ seat, index, lobby, actions, leaving, joinable, avatarCount, sl
             <button class="make-archenemy" onClick={() => actions.setArchenemy(index)}>{t('lblWebLobbyMakeArchenemy')}</button>
           )}
         </div>
-        {watchable && ui.spectate && <p class="seat-note">{t('lblWebLobbyComputerPlaysSeat')}</p>}
         {dealt && !waiting && <p class="deck-row fixed">{format?.facts[0]}</p>}
         {beforePools && !waiting && <Ready seat={seat} actions={actions} disabled={lim.started} />}
         {/* Sitting out only matters when the table has more players than a match needs */}
@@ -330,7 +332,7 @@ function Ready({ seat, actions, disabled }: { seat: Seat; actions: Actions; disa
   return seat.mine
     ? <button class={`deck-row ready-toggle${seat.ready ? '' : ' unset'}`} disabled={disabled}
         aria-pressed={seat.ready} title={seat.ready ? t('lblWebLobbyNotReadyAfterAll') : ''}
-        onClick={() => actions.ready(!seat.ready)}>{t(seat.ready ? 'lblWebLobbyReadyTick' : 'lblWebLobbyPressWhenReady')}</button>
+        onClick={() => actions.ready(!seat.ready)}>{seat.ready ? `✓ ${t('lblReady')}` : t('lblWebLobbyPressWhenReady')}</button>
     : <p class="deck-row fixed">{t(seat.ready ? 'lblReady' : 'lblWebLobbyNotReadyYet')}</p>;
 }
 
@@ -396,6 +398,7 @@ function Verdict({ lobby, start }: { lobby: LobbyTable; start: () => void }) {
       <button id="play" class="primary play" disabled={!lobby.canStart} onClick={play} title={over.length ? '' : t('ttWebEventEnterStarts')}>
         {t(asking ? 'lblWebLobbyPlayAnyway' : 'lblPlay')}
       </button>
+      {ui.spectate && <p class="match-line">{t('lblWebLobbyYouSpectate')}</p>}
       <div class="not-yet" hidden={lobby.canStart}>
         <b>{t('lblWebLobbyNotPlayableYet')}</b>
         <ul>{problems.map(p => <li key={p}>{p}</li>)}</ul>

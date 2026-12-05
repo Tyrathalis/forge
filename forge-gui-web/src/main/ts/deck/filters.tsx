@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { t } from '../text';
+import { t, tCap } from '../text';
 import { toggled } from '../symbols';
-import { useDismiss } from '../hooks';
+import { useDismiss, usePlacedMenu } from '../hooks';
+import { isPortrait } from '../form';
 
 export interface FilterKind<F> {
   id: string;
@@ -35,6 +36,10 @@ export function FilterBar<F>({ kinds, filter, set, clearAll, narrowed, children 
   const shown = kinds.filter(k => k.label.toLowerCase().includes(find.trim().toLowerCase()));
   const groups = [...new Set(shown.map(k => k.group))];
   const kind = kinds.find(k => k.id === open?.kind);
+  // The menu is placed against the window, so the panel around the bar cannot clip it. A phone shows it as a sheet instead
+  const add = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const at = usePlacedMenu(!!open, add, menu, [open?.kind]);
   return (
     <div class="fbar" ref={root}>
       {children}
@@ -52,11 +57,11 @@ export function FilterBar<F>({ kinds, filter, set, clearAll, narrowed, children 
         );
       })}
       <span class="add-wrap">
-        <button class={open ? 'add open' : 'add'} aria-expanded={!!open} onClick={() => setOpen(open ? null : { kind: null })}>
+        <button ref={add} class={open ? 'add open' : 'add'} aria-expanded={!!open} onClick={() => setOpen(open ? null : { kind: null })}>
           {t('lblWebFilterAdd')}
         </button>
         {open && (
-          <div class="filter-menu">
+          <div ref={menu} class={kind ? 'filter-menu picked' : 'filter-menu'} style={isPortrait() ? undefined : at ? { top: `${at.top}px`, left: `${at.left}px` } : { visibility: 'hidden' }}>
             <div class="mlist" role="menu">
               <input class="mfind" type="search" placeholder={t('lblWebFilterFind')} value={find} autoFocus
                 onInput={e => setFind(e.currentTarget.value)} />
@@ -82,7 +87,7 @@ export function FilterBar<F>({ kinds, filter, set, clearAll, narrowed, children 
           </div>
         )}
       </span>
-      {narrowed && <button class="clear-all" onClick={clearAll}>{t('lblWebEditorClearFilters')}</button>}
+      {narrowed && <button class="clear-all" onClick={clearAll}>{t('lblClearFilter')}</button>}
     </div>
   );
 }
@@ -132,9 +137,9 @@ export function Between({ from, to, apply, min = 0 }: {
   return (
     <>
       <div class="frange">
-        <input type="number" min={min} placeholder={t('lblWebFilterFrom')} value={lo} onInput={e => setLo(e.currentTarget.value)} />
+        <input type="number" min={min} placeholder={tCap('lblFrom')} value={lo} onInput={e => setLo(e.currentTarget.value)} />
         <span>–</span>
-        <input type="number" min={min} placeholder={t('lblWebFilterTo')} value={hi} onInput={e => setHi(e.currentTarget.value)} />
+        <input type="number" min={min} placeholder={tCap('lblTo')} value={hi} onInput={e => setHi(e.currentTarget.value)} />
       </div>
       <div class="fapply"><button class="primary" onClick={() => apply(num(lo), num(hi))}>{t('lblWebFilterApply')}</button></div>
     </>

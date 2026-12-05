@@ -7,9 +7,9 @@ This file describes the module's architecture and the rules it is built on. Clas
 ## Building and running
 
     mvn -Pweb -pl forge-gui-web -am install -DskipTests
-    java -jar forge-gui-web/target/forge-gui-web.jar
+    java -jar forge-gui-web/target/forge-gui-web-<version>-jar-with-dependencies.jar
 
-Forge's default build leaves this module out, so `-Pweb` is needed. Maven downloads its own Node and runs npm. The jar needs the `lib/` folder Maven writes beside it, and looks for Forge's `res` folder in the folders above where it runs. It takes options as `-Dforge.web.*` system properties, such as `forge.web.port`.
+Forge's default build leaves this module out, so `-Pweb` is needed. Maven downloads its own Node and runs npm. The build also writes the `forge-web` launchers beside the jar, as the desktop download ships them. The jar looks for Forge's `res` folder in the folders above where it runs. It takes options as `-Dforge.web.*` system properties, such as `forge.web.port`.
 
 To work on the page, start the jar with `-Dforge.web.pageDir=forge-gui-web/src/main/resources/web`, so the page is served from the source folder, and run `npm run watch` in this folder. A change to the page then needs only a reload.
 
@@ -31,7 +31,7 @@ desktop / mobile Forge ──WebSocket tunnel──▶ WebServer ─────
 
 ### The server side
 
-`WebServer` serves the page, images, sounds and sockets on one port. Every request must carry one of two link tokens, the host's or the guests', and only the host's can take the host's seat.
+`WebServer` serves the page, images, sounds and sockets on one port. Every request must carry the link token. `PageBundle` builds the page from its files, and `ImageReplies` and `AudioReplies` answer the requests for pictures and sounds.
 
 Each browser has one `WebSession`, which survives reloads. A session is always at one stage (the menu, a table, a match, an event, a campaign), and it routes the browser's messages to the class that owns that stage. During a match the browser's seat is a `WebGuiGame`, the web's `IGuiGame`, which turns game state, events and questions into messages.
 
@@ -56,18 +56,24 @@ Forge's models were written for a single UI thread, and most have no locks. The 
 - Browser messages arrive on the web server's threads. A handler that is slow, or that touches one of the models above, hands its work to the owning thread instead of running it there.
 - Deck lists, deck and card searches and the card catalogue run on each session's deck thread, in the order they were asked for, because the web server's threads also serve every picture.
 
+A campaign mode may have a thread of its own instead of the campaign session's (`Campaign.runsItself`). Its own commands and the deck commands of its pages then reach `handle` on the web server's thread, and a reload asks for its pages there. Its `gameOver`, `resultSent`, `left`, `claim`, `opening` and `mayLeave`, the commands every mode shares and those it takes `anywhere` still run on the campaign session's thread. For every mode, `leavingMatch` runs on the UI thread. So does a match's `failed`, or it runs on the thread that asked for the match when the browser has already left the mode. `home` and `page` may be asked for on any of these threads. `disconnected` and `reconnectedToMatch` run on the web server's thread, under the session's lock.
+
 Each seat's netplay client runs its calls on a thread of its own, so a game question waiting on a browser holds only that seat's thread, never a web server thread.
 
-The table a browser sits at (`Lobby` and `LocalGame`) is changed only on the UI thread, which also opens, starts and leaves it. Other threads may read it, which is why its maps are concurrent and its fields volatile.
+The table a browser sits at (`Lobby` and `NetplaySeat`) is changed only on the UI thread, which also opens, starts and leaves it. Other threads may read it, which is why its maps are concurrent and its fields volatile.
+
+Forge's preferences have no lock, and two saves at once can garble their file, so the host's preferences are also written on the UI thread. A seat's settings and stops during a match are the exception. The match writes them as they change, under the seat's `mirrorLock`.
 
 A few locks remain where several threads share one thing:
 
+- `WebHub`' own lock covers the list of sessions, the host's seat and the chat.
 - `DeckCatalog.DECKS` guards the deck lists and stores every session reads.
-- `WebSession`'s own lock covers moving between stages and a browser arriving or leaving.
+- `WebSession`'s own lock covers moving between stages and a browser arriving or leaving. `OfflineLimited` also uses it to guard its draft.
+- `DeckWorkspace`'s own lock covers the open deck editor.
 - `Lobby`'s `sentLock` keeps the deck list and table messages to one browser in order.
-- `WebGuiGame`'s `mirrorLock` keeps the server's copy of the browser's game in step with what was sent.
+- `WebGuiGame`'s `mirrorLock` keeps the server's copy of the browser's game in step with what was sent. `PromptState` and `ShownZones` each lock themselves under it, and `PromptState` takes `ShownZones` when it sends.
 
-They are taken in that order: the session's lock, then `sentLock`, then `DECKS`.
+They are taken in that order: `WebHub`, the session's lock, then `DeckWorkspace`'s lock, then `sentLock`, then `DECKS`. `mirrorLock` comes after the session's lock, then `PromptState`, then `ShownZones`. A campaign mode's own lock comes after the session's lock too. A reload asks for the mode's pages under the session's lock, so a mode never holds its own lock across a call into the session, such as `startMatch` or `show`. Sending with the session's `tell` takes no lock, so a mode may send while it holds its own.
 
 ### The page
 
@@ -85,13 +91,13 @@ The pages outside a match use Preact. The match screen is drawn by hand, because
 
 The card preview is shared by every page. Elements join it through data attributes rather than code, as `preview.ts` describes. The match's cards call `hoverable()` and carry `data-zoom`, `data-key` and `data-from` instead.
 
-The campaign modes are kept apart so a build can leave them out. On the server they sit behind `Campaigns`, made in `WebSession`'s constructor, and their messages are in `CampaignProtocol`. On the page, `campaign/register.tsx` adds their model fields, actions and pages through the hooks in `campaigns.tsx`.
+The campaign modes are kept apart so a build can leave them out. On the server they sit behind `Campaigns`, made in `WebSession`'s constructor, and their messages are in `CampaignProtocol` and a class for each mode. On the page, `campaign/register.tsx` adds what the modes share through the hooks in `campaigns.tsx`, and each mode's `register.tsx` adds its own model fields, actions and pages through the hooks in `campaign/modes.ts`.
 
 ## The protocol
 
-The messages are Java records in `ToBrowser` and `FromBrowser`, and the campaigns' in `CampaignProtocol`. Each build generates the page's TypeScript types from them, so a change to a record fails the build wherever the page uses it. A field may be null only when it is marked `@Nullable`.
+The messages are Java records in `ToBrowser` and `FromBrowser`, and the campaigns' in `CampaignProtocol` and a class for each mode. Each build generates the page's TypeScript types from them, so a change to a record fails the build wherever the page uses it. A field may be null only when it is marked `@Nullable`.
 
-Each command the page sends has one owner, which handles it from its `Commands` table: the session, the deck editor, the Limited pages, the match or a campaign. The tests check that every `IGuiGame` method is answered and that every command has exactly one owner.
+Each command the page sends has one owner, which handles it from its `Commands` table: the session, the table (`TableCommands`), the deck editor, the Limited pages, the match or a campaign. The tests check that every `IGuiGame` method is answered and that every command has exactly one owner.
 
 Game state needs no protocol work. It travels as Forge's own `TrackableProperty` values, so a new property reaches the page without a change here.
 
@@ -117,7 +123,7 @@ A new command from the page:
 A new setting:
 
 - an entry in `SETTINGS` in `settings.ts`
-- for one marked `server: true`, which the game must know, its preference in `WebSettings` and its value in `ServerSettings`
+- for one marked `server: true`, which the game must know, its preference in `Options` and its value in `ServerSettings`
 
 ## Text and languages
 
@@ -133,7 +139,7 @@ Git ignores the page bundle (`src/main/resources/web/js/`) and the two generated
 
 ## Tests
 
-The Java tests and Vitest run with `mvn -Pweb -pl forge-gui-web -am test`, and CI runs them. They catch changes elsewhere in Forge that would break this module without anyone noticing. `-Drun.stress.tests=true` adds the Quest and Conquest tests that play whole matches.
+The Java tests and Vitest run with `mvn -Pweb -pl forge-gui-web -am test`, and CI runs them. They catch changes elsewhere in Forge that would break this module without anyone noticing. `-Drun.stress.tests=true` adds the Quest, Conquest and Rogue Commander tests that play whole matches.
 
 A few tests fail on purpose when something outside this module changes, because the page depends on it. When one of them fails after a change elsewhere, the fix belongs in this module:
 

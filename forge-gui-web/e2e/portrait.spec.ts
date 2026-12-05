@@ -607,7 +607,7 @@ probe('after viewing the final battlefield, the way back to the result can be ta
   // Nothing is left to answer or pass, so the dock and the tools are hidden
   await expect(p.page.locator('#prompt')).toBeHidden();
   await expect(p.page.locator('#match > .tools')).toBeHidden();
-  await p.page.locator('#game-over .to-result').tap({ timeout: 5000 });
+  await p.page.locator('#game-over .to-result button').tap({ timeout: 5000 });
   await expect(p.page.locator('#game-over .actions button', { hasText: 'Quit match' })).toBeVisible();
 }, PHONE);
 

@@ -8,7 +8,7 @@ import type { Actions } from '../actions';
 import type { Model } from '../model';
 import type { LobbyTable, PastEvent } from '../protocol';
 import { GameMenu, PlayerCount } from './matchbar';
-import { t, shortDay } from '../text';
+import { t, tCap, shortDay } from '../text';
 import { Backdrop, Confirm, CloseButton } from '../dialog';
 
 /** What the setup dialog shows. 'choose' asks for a new event or an earlier one. The other two show that choice's form. */
@@ -25,7 +25,7 @@ export function EventHead({ model, lobby, actions, preview, start }: {
   const [view, setView] = useState<SetupView>(firstView);
   const [leaving, setLeaving] = useState(false);
   const openSetup = () => { setView(firstView()); setSetting(true); };
-  const draft = lim.kind === 'draft';
+  const draft = lim.kind === 'BOOSTER_DRAFT';
   const unready = lobby.seats.filter(s => s.type !== 'OPEN' && !s.ready);
   const close = () => setSetting(false);
   const stages = [t('lblWebEventStageReady'), draft ? t('lblDraft') : t('lblWebEventStageOpen'), t('lblWebEventStageBuild'), t('lblPlay')];
@@ -66,19 +66,19 @@ export function EventHead({ model, lobby, actions, preview, start }: {
               : view === 'earlier'
                 ? <PastEvents events={lim.pastEvents} actions={actions} back={() => setView('choose')} />
                 : <>
-                    {lim.pastEvents.length > 0 && !lim.product && <button class="link setup-back" onClick={() => setView('choose')}>{t('lblWebEventBack')}</button>}
-                    {!model.limitedOptions ? <p class="muted">{t('lblWebEventLoading')}</p>
+                    {lim.pastEvents.length > 0 && !lim.product && <button class="link setup-back" onClick={() => setView('choose')}>‹ {t('lblBack')}</button>}
+                    {!model.limitedOptions ? <p class="muted">{t('lblLoadingEllipsis')}</p>
                       : draft ? <DraftForm model={model} lobby={lobby} actions={actions} done={close} />
                       : <SealedForm model={model} actions={actions} done={close} />}
                   </>}
           </div>
         </Backdrop>
       )}
-      {leaving && <Confirm title={t('lblWebEventStartNewEventQ')} label={t('lblWebEventStartNewEvent')} text={t('lblWebEventNewEventHint')}
+      {leaving && <Confirm title={t('lblWebEventStartNewEvent')} label={t('lblWebEventStartNewEvent')} text={t('lblWebEventNewEventHint')}
         back={() => setLeaving(false)} backLabel={t('lblWebEventKeepThisEvent')}
         go={() => { setLeaving(false); actions.eventNew(); setView('choose'); setSetting(true); }} goLabel={t('lblWebEventNewEvent')} />}
       <div class="eh-main">
-        <div class="eh-mode"><GameMenu lobby={lobby} actions={actions} /></div>
+        <div class="eh-mode"><GameMenu lobby={lobby} formats={model.formats} actions={actions} /></div>
         <div class="eh-title">
           <span class="event-product">{lim.product ?? t('lblWebEventNotSetUp')}</span>
           {lobby.host && !lim.started && <button class="link" onClick={openSetup}>{lim.product ? t('lblEdit') : t('lblWebEventSetUp')}</button>}
@@ -127,11 +127,11 @@ function eventStatus(lobby: LobbyTable): string {
   const lim = lobby.limited!;
   if (!lim.product) return lobby.host ? t('lblWebEventSetUpThenReady') : t('lblWebEventHostSettingUp');
   if (!lim.started) {
-    const unready = lobby.seats.filter(s => s.type !== 'OPEN' && !s.ready).map(s => (s.mine ? t('lblYou') : s.name ?? t('lblWebEventAPlayer')));
+    const unready = lobby.seats.filter(s => s.type !== 'OPEN' && !s.ready).map(s => (s.mine ? tCap('lblYou') : s.name ?? t('lblWebEventAPlayer')));
     if (unready.length) return t('lblWebEventWaitingForReady', unready.join(', '));
     return lobby.host ? t('lblWebEventEveryoneReady') : t('lblWebEventEveryoneReadyWaitHost');
   }
-  if (!lim.activeEventId) return lim.kind === 'draft' ? t('lblWebEventDraftIsOn') : t('lblWebEventOpeningPacks');
+  if (!lim.activeEventId) return lim.kind === 'BOOSTER_DRAFT' ? t('lblWebEventDraftIsOn') : t('lblWebEventOpeningPacks');
   return t('lblWebEventPoolsOut');
 }
 
@@ -161,18 +161,18 @@ function PastEvents({ events, actions, back }: { events: PastEvent[]; actions: A
   const [deleting, setDeleting] = useState<string | null>(null);
   return (
     <div class="past-events">
-      <button class="link setup-back" onClick={back}>{t('lblWebEventBack')}</button>
+      <button class="link setup-back" onClick={back}>‹ {t('lblBack')}</button>
       <h3>{t('lblWebEventEarlierEvents')}</h3>
       {events.length === 0 && <p class="muted">{t('lblWebEventNoEarlierEvents')}</p>}
       <div class="past-list">
         {events.map(p => (
           <div key={p.id} class="past-row">
-            <span class="past-name"><b>{p.product || (p.kind === 'draft' ? t('lblDraft') : t('lblSealed'))}</b>
-              <span class="muted">{t(p.kind === 'draft' ? 'lblWebEventPlayedDraft' : 'lblWebEventPlayedSealed', playedOn(p.date))}</span></span>
+            <span class="past-name"><b>{p.product || (p.kind === 'BOOSTER_DRAFT' ? t('lblDraft') : t('lblSealed'))}</b>
+              <span class="muted">{t(p.kind === 'BOOSTER_DRAFT' ? 'lblWebEventPlayedDraft' : 'lblWebEventPlayedSealed', playedOn(p.date))}</span></span>
             {deleting === p.id
               ? <>
                   <span class="past-ask">{t('lblWebEventDeleteItsPools')}</span>
-                  <button onClick={() => setDeleting(null)}>{t('lblWebLimitedKeep')}</button>
+                  <button onClick={() => setDeleting(null)}>{t('lblKeep')}</button>
                   <button class="danger" onClick={() => { setDeleting(null); actions.eventForget(p.id); }}>{t('lblDelete')}</button>
                 </>
               : <>

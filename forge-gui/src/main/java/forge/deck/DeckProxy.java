@@ -343,6 +343,11 @@ public class DeckProxy implements InventoryItem {
         return highestRarity;
     }
 
+    /** The card whose art stands for the deck: its first commander, else its card with the highest mana value. */
+    public PaperCard getCoverCard() {
+        return getDeck().getCommanders().isEmpty() ? getHighestCMCCard() : getDeck().getCommanders().get(0);
+    }
+
     public PaperCard getHighestCMCCard() {
         PaperCard key = null;
         Map<PaperCard, Integer> keyCMC = new HashMap<>(64);
@@ -508,6 +513,21 @@ public class DeckProxy implements InventoryItem {
             filter = filter.and(DeckFormat.TinyLeaders.hasLegalCardsPredicate(FModel.getPreferences().getPrefBoolean(FPref.ENFORCE_DECK_LEGALITY)));
         }
         addDecksRecursivelly("Tiny Leaders", GameType.TinyLeaders, result, "", FModel.getDecks().getTinyLeaders(), filter);
+        return result;
+    }
+
+    public static Iterable<DeckProxy> getAllDuelCommanderDecks() {
+        return getAllDuelCommanderDecks(null);
+    }
+    /** The Commander decks whose cards Duel Commander allows: its decks are kept with the Commander decks. */
+    public static Iterable<DeckProxy> getAllDuelCommanderDecks(Predicate<Deck> filter) {
+        final List<DeckProxy> result = new ArrayList<>();
+        if (filter == null) {
+            filter = DeckFormat.DuelCommander.hasLegalCardsPredicate(FModel.getPreferences().getPrefBoolean(FPref.ENFORCE_DECK_LEGALITY));
+        } else {
+            filter = filter.and(DeckFormat.DuelCommander.hasLegalCardsPredicate(FModel.getPreferences().getPrefBoolean(FPref.ENFORCE_DECK_LEGALITY)));
+        }
+        addDecksRecursivelly("Commander", GameType.DuelCommander, result, "", FModel.getDecks().getCommander(), filter);
         return result;
     }
 
@@ -752,6 +772,14 @@ public class DeckProxy implements InventoryItem {
         final List<DeckProxy> decks = new ArrayList<>();
         if (category != null) {
             addDecksRecursivelly("Constructed", GameType.Constructed, decks, "", category, null);
+        }
+        return decks;
+    }
+
+    public static List<DeckProxy> getNetArchiveCommanderDecks(final NetDeckArchiveCommander category) {
+        final List<DeckProxy> decks = new ArrayList<>();
+        if (category != null) {
+            addDecksRecursivelly("Commander", GameType.Commander, decks, "", category, null);
         }
         return decks;
     }

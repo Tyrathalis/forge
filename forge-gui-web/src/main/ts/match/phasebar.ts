@@ -1,15 +1,15 @@
 // The phase bar is a pill on the divider. It shows whose turn it is and the five phases. Clicking it opens the grid of phase stops
 
 import { reconcile } from './reconcile';
-import { deref, game, isLocal, me, opponents, players, type Model } from '../model';
-import { playerAvatarUrl } from '../looks';
+import { deref, game, isLocal, me, opponents, players, takesTurn, teamOf, type Model } from '../model';
+import { playerAvatarUrl } from '../avatarsleeves';
 import { byId, q, playOnce, make, onPressOutside, reducedMotion, easeOut, escapeHtml } from '../dom';
 import { changeUi, ui } from '../ui';
-import { t, tNodes, type TextKey } from '../text';
+import { t, tCap, tNodes, type TextKey } from '../text';
 import type { Actions } from '../actions';
 import type { GameView, PhaseType, TurnMarker } from '../protocol';
 import { isPortrait } from '../form';
-import { asksPlayer, boardBehind, passingFor } from './pace';
+import { asksPlayer, boardBehind, passingFor } from './pauserules';
 import { sheet, swipeDown } from '../sheet';
 
 function star(): string {
@@ -40,6 +40,7 @@ const GLYPHS: Record<string, string> = {
   down: '<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>',
   wait: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   stop: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
 };
 const glyph = (name: string, size: number): string => `<svg class="glyph" viewBox="0 0 24 24" style="width:${size}px;height:${size}px;stroke-width:${(1.3 * 24 / size).toFixed(2)}">${GLYPHS[name]}</svg>`;
 
@@ -98,19 +99,21 @@ export function renderPhaseBar(model: Model, g: GameView, actions: Actions): voi
     wired = true;
   }
   const active = deref(model, g.PlayerTurn);
-  const myTurn = !!active && isLocal(model, active);
+  const myTurn = takesTurn(me(model), g.PlayerTurn);
   const theirs = whoseTurns(model);
   const step = stepIndex(g.Phase);
   // Untap (index -1) belongs to the beginning phase
   const phase = step < 0 ? 0 : phaseOf(step);
   const pill = q(root, '.pill');
-  const avatar = active ? playerAvatarUrl(active) : '';
-  const portrait = q<HTMLImageElement>(pill, '.owner img');
-  portrait.hidden = !avatar;
-  if (avatar) {
-    portrait.src = avatar;
-  }
-  swapOwner(q(pill, '.owner'), myTurn ? t('lblWebPhaseYourTurn') : active?.Name ?? '');
+  // A team that shares its turns is named together, with both portraits
+  const team = active ? teamOf(model, active) : [];
+  q(pill, '.owner').querySelectorAll<HTMLImageElement>('img').forEach((portrait, i) => {
+    const avatar = team[i] ? playerAvatarUrl(team[i]) : '';
+    portrait.hidden = !avatar;
+    if (avatar) portrait.src = avatar;
+  });
+  const activeName = team.length > 1 ? t('lblWebPhaseTeamNames', team[0].Name ?? '', team[1].Name ?? '') : active?.Name ?? '';
+  swapOwner(q(pill, '.owner'), myTurn ? t(team.length > 1 ? 'lblWebPhaseYourTeamsTurn' : 'lblWebPhaseYourTurn') : activeName);
   // The server sends the engine's English name for the time of day
   const dayTime = model.controls?.dayTime;
   const time = dayTime === 'Day' ? t('lblDay') : dayTime === 'Night' ? t('lblNight') : dayTime;
@@ -118,7 +121,7 @@ export function renderPhaseBar(model: Model, g: GameView, actions: Actions): voi
   drawTrack(pill, model, step, phase, myTurn, actions);
   slideTo(q(pill, '.track'), phase, step);
   drawWaiting(pill, model);
-  drawUntil(pill, model, myTurn, theirs, active?.Name ?? '');
+  drawUntil(pill, model, myTurn, theirs, activeName);
   stopYield = actions.stopYield;
   const opens = myTurn ? 'up' : 'down';
   // This runs on every render, so the markup is replaced only when it changes
@@ -151,7 +154,7 @@ function build(root: HTMLElement): void {
   const pill = q(root, '.pill');
   // Every segment has the same markup. Only the current one shows its name and pips, so nothing jumps when the phase changes
   const track = PHASES.map(p => `<span class="phase"><span class="mark">${glyph(p.glyph, 12)}<span class="code">${escapeHtml(t(p.code))}</span></span><span class="label"></span><span class="pips"></span></span>`).join('');
-  pill.innerHTML = `<span class="owner"><img alt="" hidden><b></b><span class="turn"></span></span>`
+  pill.innerHTML = `<span class="owner"><img alt="" hidden><img class="mate" alt="" hidden><b></b><span class="turn"></span></span>`
     + `<span class="track"><span class="slide" aria-hidden="true"></span>${track}</span>`
     + `<span class="waiting" hidden>${glyph('wait', 11)}<span class="who"></span><b></b></span>`
     + `<span class="until" hidden>${glyph('skip', 12)}<span class="verb"></span><span class="text"></span><span class="stop">${glyph('stop', 10)}</span></span>`
@@ -343,10 +346,10 @@ function drawWaiting(pill: HTMLElement, model: Model): void {
   chip.classList.toggle('you', onMe);
   // An element, not a string, so the sentence keeps it as a separate bold node
   const you = document.createElement('strong');
-  you.textContent = t('lblYou');
+  you.textContent = tCap('lblYou');
   const words = onMe
     ? (people.length === 1 ? tNodes('lblWebPhaseWaitingOnYou', people[0].Name ?? '', you) : tNodes('lblWebPhasePlayersWaitingOnYou', people.length, you))
-    : [t('lblWebPhaseWaitingOn', holder.Name ?? '')];
+    : [t('lblWaitingForPlayer', holder.Name ?? '')];
   q(chip, '.who').replaceChildren(...words.map(w => (w instanceof Node ? w : String(w))));
   // A short wait shows no chip. A chip that first appeared at 0s looked stuck
   const show = () => {
@@ -387,8 +390,8 @@ function stopsGrid(model: Model, step: number, myTurn: boolean, theirs: Theirs):
   const body = rows.map(r => `<tr class="${r.now ? 'active' : ''}">` + `<td class="who">${r.label}</td>` + STEPS.map((s, i) => {
     const marked = marker && marker.mine === r.mine && marker.phase === s[0];
     const on = r.stops.has(s[0]);
-    const title = t(on ? 'lblWebPhaseCellTitleClear' : 'lblWebPhaseCellTitleStop', t(s[2]), r.mine ? t('lblWebPhaseYourTurnsInSentence') : theirs.turns);
-    const cell = marked ? `<span class="skip">${glyph('skip', 13)}</span>` : `<span class="square ${on ? 'on' : ''} ${r.now && i === step ? 'current' : ''}"></span>`;
+    const title = t(on ? 'lblWebPhaseCellTitleClear' : 'lblWebPhaseCellTitleStop', t(s[2]), r.mine ? t('lblWebPhaseYourTurns') : theirs.turns);
+    const cell = marked ? `<span class="skip">${glyph('skip', 13)}</span>` : `<span class="square ${on ? 'on' : ''} ${r.now && i === step ? 'current' : ''}">${on ? glyph('check', 11) : ''}</span>`;
     return `${gap(i)}<td class="${i === step ? 'now' : ''}"><button class="cell" data-phase="${s[0]}" data-mine="${r.mine}" title="${escapeHtml(title)}">${cell}</button></td>`;
   }).join('') + `<td class="row-tools"><button class="row-tool" data-clear data-mine="${r.mine}">${escapeHtml(t('lblWebOptionsClear'))}</button>`
     + `<button class="row-tool" data-defaults data-mine="${r.mine}">${escapeHtml(t('lblWebPhaseDefaults'))}</button></td></tr>`).join('');

@@ -16,7 +16,7 @@ import forge.itemmanager.SFilterUtil;
 import forge.model.FModel;
 import forge.util.Localizer;
 import forge.web.images.Foil;
-import forge.web.protocol.JsonCodec;
+import forge.web.protocol.PropertyJson;
 import forge.web.protocol.ToBrowser;
 import forge.web.protocol.ToBrowser.CataloguePage;
 import forge.web.protocol.ToBrowser.CatalogueRow;
@@ -43,13 +43,19 @@ public final class CardCatalog {
     static final int PAGE = 60;
     /** The order in which a decklist is written. The headings and the type sort use this order. */
     static final List<String> HEADINGS = List.of("Creatures", "Planeswalkers", "Instants", "Sorceries", "Artifacts",
-            "Enchantments", "Battles", "Lands");
+            "Enchantments", "Battles", "Lands", "Planes", "Phenomena");
     private static final Map<DeckSection, CardCatalog> SECTIONS = new ConcurrentHashMap<>();
     private static final Pattern NOT_NAME_CHARACTER = Pattern.compile("[^a-z0-9 ]");
     private final List<Row> rows;
+    /** A sealed or draft pool holds its own printings, so the set filter does not change the printing shown. */
+    private final boolean pool;
 
     /** filters is the search syntax that the filter bar's chips add. It is read separately from the text, so a typed name is still ranked. */
-    public record Query(String text, String colours, String type, String filters, String sort, int offset, boolean showAll) {
+    /**
+     * printed tests one printing, for the set and format filters, and may be null. With it or with a search term about printings, such as a
+     * set or a rarity, a card passes when one of its printings passes, and it is shown in the newest printing that does.
+     */
+    public record Query(String text, String colours, String type, String filters, String sort, int offset, boolean showAll, Predicate<PaperCard> printed) {
     }
 
     /** What a collection adds to a card's row. key names the card in a trade when its image key is not enough. */
@@ -59,15 +65,20 @@ public final class CardCatalog {
     private record Row(PaperCard card, String normalised, String colours, String cost, int mv, String heading) {
     }
 
-    private CardCatalog(final List<Row> rows) {
+    /** A row that passes the query, and the printing it is shown in. */
+    private record Hit(Row row, PaperCard shown) {
+    }
+
+    private CardCatalog(final List<Row> rows, final boolean pool) {
         this.rows = rows;
+        this.pool = pool;
     }
 
     /** A sealed or draft pool as a catalogue. It holds only these cards, from any section. */
     public static CardCatalog of(final Iterable<PaperCard> cards) {
         final List<Row> rows = new ArrayList<>();
         cards.forEach(card -> rows.add(row(card)));
-        return new CardCatalog(rows);
+        return new CardCatalog(rows, true);
     }
 
     static CardCatalog get() {
@@ -86,7 +97,7 @@ public final class CardCatalog {
                     }
                 }
             }
-            return new CardCatalog(rows);
+            return new CardCatalog(rows, false);
         });
     }
 
@@ -107,18 +118,18 @@ public final class CardCatalog {
             }
             rows.add(row(card));
         }
-        return new CardCatalog(rows);
+        return new CardCatalog(rows, false);
     }
 
     private static Row row(final PaperCard card) {
         final CardRules rules = card.getRules();
-        return new Row(card, normalize(card.getName()), letters(rules.getColor()), JsonCodec.manaCost(rules.getManaCost()),
+        return new Row(card, normalize(card.getName()), letters(rules.getColor()), PropertyJson.manaCost(rules.getManaCost()),
                 rules.getManaCost().getCMC(), heading(card));
     }
 
     public static List<CatalogueRow> rows(final Iterable<PaperCard> cards, final Function<PaperCard, Extra> extras) {
         final List<CatalogueRow> out = new ArrayList<>();
-        cards.forEach(card -> out.add(toBrowser(row(card), null, 0, extras.apply(card))));
+        cards.forEach(card -> out.add(toBrowser(row(card), card, null, 0, extras.apply(card))));
         return out;
     }
 
@@ -131,38 +142,70 @@ public final class CardCatalog {
         final String text = syntax == null ? normalize(typed) : "";
         final Predicate<PaperCard> chips = q.filters() == null || q.filters().isBlank() ? null
                 : SFilterUtil.buildTextFilter(q.filters(), false, true, false, false, false);
-        final List<Row> startsWith = new ArrayList<>();
-        final List<Row> matches = new ArrayList<>();
-        final List<String> problems = new ArrayList<>();
+        final Predicate<PaperCard> printing = SFilterUtil.optimizedAnd(SFilterUtil.optimizedAnd(q.printed(), syntax), chips);
+        // A pool holds one printing of each card, so only that printing is tested
+        final boolean anyPrinting = !pool && (q.printed() != null || namesPrintings(typed) || namesPrintings(q.filters()));
+        final List<Hit> startsWith = new ArrayList<>();
+        final List<Hit> matches = new ArrayList<>();
         int hidden = 0;
         for (final Row row : rows) {
-            if ((syntax != null && !syntax.test(row.card())) || (chips != null && !chips.test(row.card())) || (!text.isEmpty() && !row.normalised().contains(text)) || !passes(row, q)
-                    || (commanderOnly != null && !commanderOnly.test(row.card()))) {
+            if ((!text.isEmpty() && !row.normalised().contains(text)) || !passes(row, q) || (commanderOnly != null && !commanderOnly.test(row.card()))) {
+                continue;
+            }
+            final PaperCard shown = anyPrinting ? newest(row.card(), printing) : printing == null || printing.test(row.card()) ? row.card() : null;
+            if (shown == null) {
                 continue;
             }
             if (!q.showAll() && problemOf.apply(row.card()) != null) {
                 hidden++;
                 continue;
             }
-            (!text.isEmpty() && row.normalised().startsWith(text) ? startsWith : matches).add(row);
+            (!text.isEmpty() && row.normalised().startsWith(text) ? startsWith : matches).add(new Hit(row, shown));
         }
-        final List<Row> ordered;
+        final List<Hit> ordered;
         if (text.isEmpty()) {
-            matches.sort(order(q.sort()));
+            matches.sort(Comparator.comparing(Hit::row, order(q.sort())));
             ordered = matches;
         } else {
             // The same rule as the browser's own search boxes: names that start with the text come first, shortest first
-            startsWith.sort(Comparator.comparingInt(r -> r.card().getName().length()));
+            startsWith.sort(Comparator.comparingInt(h -> h.row().card().getName().length()));
             startsWith.addAll(matches);
             ordered = startsWith;
         }
         final int from = Math.min(Math.max(0, q.offset()), ordered.size());
         final List<CatalogueRow> page = new ArrayList<>();
-        for (final Row row : ordered.subList(from, Math.min(from + PAGE, ordered.size()))) {
-            page.add(toBrowser(row, problemOf.apply(row.card()), inDeck.applyAsInt(row.card().getName()),
+        for (final Hit hit : ordered.subList(from, Math.min(from + PAGE, ordered.size()))) {
+            final Row row = hit.row();
+            page.add(toBrowser(row, hit.shown(), problemOf.apply(row.card()), inDeck.applyAsInt(row.card().getName()),
                     extras == null ? null : extras.apply(row.card())));
         }
-        return new CataloguePage(request, page, ordered.size(), from, ordered.isEmpty() ? hidden : 0, !text.isEmpty(), null);
+        return new CataloguePage(request, page, ordered.size(), from, ordered.isEmpty() ? hidden : 0, !text.isEmpty(), anyPrinting, null);
+    }
+
+    /** Whether a search names a property of a printing, such as its set or rarity, so that different printings of a card can differ. */
+    private static boolean namesPrintings(final String text) {
+        if (text == null) {
+            return false;
+        }
+        for (final String term : text.split("[\\s()|]+")) {
+            if (!term.isEmpty() && AdvancedSearchParser.parseAdvancedPaperCardToken(term) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The newest printing of a card that passes the test, or null when none does. */
+    private static PaperCard newest(final PaperCard card, final Predicate<PaperCard> test) {
+        final CardDb db = card.getRules().isVariant() ? StaticData.instance().getVariantCards() : StaticData.instance().getCommonCards();
+        final CardEdition.Collection editions = StaticData.instance().getEditions();
+        PaperCard newest = null;
+        for (final PaperCard printing : db.getAllCards(card.getName(), test)) {
+            if (newest == null || editions.get(printing.getEdition()).getDate().after(editions.get(newest.getEdition()).getDate())) {
+                newest = printing;
+            }
+        }
+        return newest;
     }
 
     /** Whether a query uses Forge's search syntax. That means a term the advanced parser reads, an "or", a bracket, or a term excluded with a minus. */
@@ -231,9 +274,9 @@ public final class CardCatalog {
         };
     }
 
-    private static CatalogueRow toBrowser(final Row row, final String problem, final int inDeck, final Extra extra) {
+    private static CatalogueRow toBrowser(final Row row, final PaperCard shown, final String problem, final int inDeck, final Extra extra) {
         final CardRules rules = row.card().getRules();
-        return new CatalogueRow(row.card().getName(), Foil.key(row.card()), row.cost(), row.mv(),
+        return new CatalogueRow(row.card().getName(), Foil.key(shown), row.cost(), row.mv(),
                 row.colours(), rules.getType().toString(), pt(rules), row.heading(), inDeck, problem,
                 extra == null ? null : extra.isNew(), extra == null ? null : extra.value(), extra == null ? null : extra.count(),
                 extra == null ? null : extra.owned(), extra == null ? null : extra.note(), extra == null ? null : extra.key(), ownLimit(row.card()));
@@ -249,6 +292,11 @@ public final class CardCatalog {
             return limit;
         }
         return DeckFormat.canHaveAnyNumberOf(card) ? Integer.MAX_VALUE : null;
+    }
+
+    /** A card's rules text with real line breaks, where card scripts write them as \n. */
+    public static String oracle(final CardRules rules) {
+        return rules.getOracleText().replace("\\n", "\n").replace("\r\n", "\n");
     }
 
     public static String pt(final CardRules rules) {
@@ -275,7 +323,7 @@ public final class CardCatalog {
         return NOT_NAME_CHARACTER.matcher(StringUtils.stripAccents(s.toLowerCase())).replaceAll("");
     }
 
-    // A card with several types goes under the first match in the order below, so an artifact land is a land
+    /** A card with several types goes under the first match in the order below, so an artifact land is a land. */
     static String heading(final PaperCard card) {
         final CardType type = card.getRules().getType();
         if (type.isLand()) {
@@ -295,6 +343,12 @@ public final class CardCatalog {
         }
         if (type.isBattle()) {
             return "Battles";
+        }
+        if (type.isPlane()) {
+            return "Planes";
+        }
+        if (type.isPhenomenon()) {
+            return "Phenomena";
         }
         return type.isEnchantment() ? "Enchantments" : "Artifacts";
     }
@@ -335,7 +389,7 @@ public final class CardCatalog {
             final List<EditorPrinting> split = printings.stream()
                     .map(p -> new EditorPrinting(p.getKey().getImageKey(false), p.getValue())).toList();
             out.add(new EditorCard(name, printings.stream().mapToInt(Map.Entry::getValue).sum(), Foil.key(shown),
-                    JsonCodec.manaCost(rules.getManaCost()), rules.getManaCost().getCMC(), letters(rules.getColor()),
+                    PropertyJson.manaCost(rules.getManaCost()), rules.getManaCost().getCMC(), letters(rules.getColor()),
                     printings.size(), split, legality.flags().get(name), printings.stream().allMatch(p -> p.getKey().isFoil())));
         });
         out.sort(Comparator.comparingInt(EditorCard::mv).thenComparing(EditorCard::name));

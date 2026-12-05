@@ -4,7 +4,8 @@ import forge.deck.Deck;
 import forge.game.Game;
 import forge.game.GameState;
 import forge.gui.GuiBase;
-import forge.web.match.LocalGame;
+import forge.web.match.NetplaySeat;
+import forge.web.match.MatchProbe;
 import forge.web.match.WebGuiGame;
 import forge.web.protocol.BrowserChannel;
 import org.testng.Assert;
@@ -19,17 +20,17 @@ final class TestMatch {
     }
 
     interface Body<B> {
-        void run(LocalGame local, WebGuiGame gui, B browser) throws Exception;
+        void run(NetplaySeat local, WebGuiGame gui, B browser) throws Exception;
     }
 
     static <B extends BrowserChannel> void play(final Deck web, final Deck computer, final Function<WebGuiGame, B> browserFor,
             final Body<B> body) throws Exception {
-        final LocalGame local = new LocalGame();
-        final WebGuiGame gui = new WebGuiGame();
+        final NetplaySeat local = new NetplaySeat();
+        final WebGuiGame gui = new WebGuiGame(PlayerSettings.saved());
         final B browser = browserFor.apply(gui);
         try {
             gui.attach(browser);
-            GuiBase.getInterface().invokeInEdtAndWait(() -> local.startMatch("Web Player", web, "AI", computer, gui));
+            GuiBase.getInterface().invokeInEdtAndWait(() -> MatchProbe.startMatch(local, web, computer, gui));
             body.run(local, gui, browser);
         } finally {
             GuiBase.getInterface().invokeInEdtAndWait(local::shutdown);

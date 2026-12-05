@@ -5,9 +5,10 @@ import forge.deck.DeckSection;
 import forge.game.phase.PhaseType;
 import forge.gamemodes.match.DrawOfferMessage;
 import forge.gamemodes.match.NextGameDecision;
-import forge.web.protocol.Wire.Command;
-import forge.web.protocol.Wire.Nullable;
-import forge.web.protocol.Wire.Ts;
+import forge.gamemodes.net.EventFormat;
+import forge.web.protocol.MessageJson.Command;
+import forge.web.protocol.MessageJson.Nullable;
+import forge.web.protocol.MessageJson.Ts;
 
 import java.util.List;
 
@@ -17,7 +18,7 @@ public final class FromBrowser {
     }
 
     /** Messages that are only a name. */
-    public enum Plain { decks, join, lobby, leaveLobby, addresses, cardPoolDetails, cardSets, netDecks, leave, limitedLeave, poolClose, draftDiscard, gauntletNext, gauntletRestart, eventStart, eventNew,
+    public enum Plain { decks, join, lobby, leaveLobby, addresses, cardSets, excludedSets, netDecks, limitedLeave, poolClose, draftDiscard, gauntletNext, gauntletRestart, eventStart, eventNew,
         ok, cancel, endTurn, stopYield, autoPass, undo, concede, macroRecord, macroRepeat,
         editorClose, editorUndo }
 
@@ -25,11 +26,9 @@ public final class FromBrowser {
     public record Bare(Plain t) {
     }
 
-    public enum EventKind { sealed, draft }
-
     /** Opens a table others can join. When limited is not null, the table is set up from the start for a draft or sealed event. */
     @Command("invite")
-    public record Invite(@Nullable EventKind limited) {
+    public record Invite(@Nullable EventFormat limited) {
     }
 
     /** Takes the host's seat. A browser on another machine gives the host password when one is set. */
@@ -171,20 +170,20 @@ public final class FromBrowser {
     public record BrowseFormat(String format) {
     }
 
-    /** Opens a deck from the finder by key, or a new deck for a format. seat is the seat whose finder it came from. copy edits a copy. */
+    /** Opens a deck from the finder or the planar deck menu by key, or a new deck for a format. seat is the seat whose finder it came from. copy edits a copy. */
     @Command("editorOpen")
     public record EditorOpen(@Nullable String key, @Nullable String newFormat, @Nullable Integer seat, boolean copy) {
     }
 
-    public enum EditOp { add, remove, move, commander, printings, lands, landSet, suggestLands, foil }
+    public enum EditOp { add, remove, removeCards, move, commander, printings, lands, landSet, suggestLands, foil, randomPlanes }
 
-    /** A name and a count. The name is a card printing's image key in a printings change, or a basic land's name in a lands change. */
+    /** A name and a count. The name is a card printing's image key in a printings change, a basic land's name in a lands change, or a card's name in a removeCards change. */
     public record CountedName(String name, int count) {
     }
 
     @Command("editorEdit")
     public record EditorEdit(EditOp op, @Nullable String name, @Nullable DeckSection from, @Nullable DeckSection to, int count,
-            @Nullable List<CountedName> printings, @Nullable List<CountedName> lands) {
+            @Nullable List<CountedName> printings, @Nullable List<CountedName> lands, @Nullable List<CountedName> cards) {
     }
 
     @Command("editorRename")
@@ -296,13 +295,18 @@ public final class FromBrowser {
     public record UseMana(byte color) {
     }
 
-    /** How the host's generators build decks. singletons means one copy of each card. noArtifacts means no artifacts. */
+    /** How the host's generators build decks. singletons means one copy of each card. */
     @Command("setDeckGen")
     public record SetDeckGen(boolean singletons, boolean noArtifacts) {
     }
 
     @Command("setSetting")
     public record SetSetting(String key, String value) {
+    }
+
+    /** The marks in the Excluded Sets picker: the sets ticked whole, the sets marked as partly excluded, and the ticked categories. */
+    @Command("setExcludedSets")
+    public record SetExcludedSets(List<String> ticked, List<String> partly, List<String> tags) {
     }
 
     /** Forge's developer cheats, by their names in IDevModeCheats. state only asks for the current values of the two switches. */
@@ -315,6 +319,11 @@ public final class FromBrowser {
     /** A cheat for the host's own seat. text is the game state to set up, for setupGameState. */
     @Command("dev")
     public record Dev(DevAction action, @Nullable String text) {
+    }
+
+    /** Leaves the match. choice is the action of the campaign result's button that was pressed, when the button has an action of its own. */
+    @Command("leave")
+    public record Leave(@Nullable String choice) {
     }
 
     @Command("nextGame")
@@ -333,9 +342,9 @@ public final class FromBrowser {
     public record AutoDecisionCommand(AutoDecisionAction action, @Nullable String key, boolean on) {
     }
 
-    /** Opens the Limited pages for a kind of event. With resume, it opens the pool saved last directly. */
+    /** Opens the Limited pages for a kind of event. */
     @Command("limitedOpen")
-    public record LimitedOpen(EventKind kind, boolean resume) {
+    public record LimitedOpen(EventFormat kind) {
     }
 
     /** Opens a sealed pool. product is a LimitedPoolType name. The fields that product does not need are null. */
@@ -344,13 +353,13 @@ public final class FromBrowser {
             @Nullable String template, @Nullable String cubeId, int packs, String name, boolean replace) {
     }
 
-    /** Starts an offline booster draft. product is a LimitedPoolType name. The fields that product needs are set. combo is "A/B/C". */
+    /** Starts an offline booster draft. product is a LimitedPoolType name. The fields that product needs are set. combo is "A/B/C". pickRule is a DoublePick name, or null for the set's own. */
     @Command("draftStart")
     public record DraftStart(String product, @Nullable String block, @Nullable String combo, @Nullable String cube, @Nullable String theme,
-            @Nullable String cubeId) {
+            @Nullable String cubeId, @Nullable String pickRule) {
     }
 
-    /** Picks the card at index from the pack shown in state step. So a click on a state that has already changed is ignored. */
+    /** Picks the card at index from the pack. step is the draft state the click was made on, and a pick with an old step is ignored. */
     @Command("draftPick")
     public record DraftPick(int step, int index, boolean sideboard) {
     }
@@ -389,7 +398,7 @@ public final class FromBrowser {
 
     /** The table's Limited switch, which only the host sets. It is the kind of event, or null for Constructed. */
     @Command("setLimited")
-    public record SetLimited(@Nullable EventKind kind) {
+    public record SetLimited(@Nullable EventFormat kind) {
     }
 
     /** Sets up the table's event, or sets it up again. timer and grace are in seconds. pickRule is a DoublePick name. */
@@ -419,6 +428,6 @@ public final class FromBrowser {
     public record EventDecksOnly(boolean on) {
     }
 
-    /** Every command record. The TypeScript is generated from these. */
-    static final List<Class<? extends Record>> COMMANDS = Wire.marked(Command.class);
+    /** Every command record. MessageJson decodes commands by these, and the TypeScript is generated from them. */
+    static final List<Class<? extends Record>> COMMANDS = MessageJson.marked(Command.class);
 }

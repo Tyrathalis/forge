@@ -16,6 +16,7 @@ import forge.assets.FSkinImage;
 import forge.deck.FDeckChooser;
 import forge.game.GameType;
 import forge.gamemodes.replay.ReplayLauncher;
+import forge.gamemodes.tutorial.HowToPlay;
 import forge.gui.FThreads;
 import forge.gui.GuiBase;
 import forge.screens.FScreen;
@@ -114,6 +115,7 @@ public class HomeScreen extends FScreen {
             Forge.lastButtonIndex = activeButtonIndex;
             SettingsScreen.show(true);
         });
+        addButton(Forge.getLocalizer().getMessage("lblHowToPlay"), e -> HowToPlay.chooseAndStart());
         addButton("Replays", e -> ReplayLauncher.chooseAndPlay());
         if (WebUiLauncher.isAvailable()) {
             //playable fork: a -Pweb jar carries the web GUI; it runs as its own process and opens in the browser

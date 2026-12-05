@@ -48,12 +48,13 @@ public final class DeckImport {
             int notImported, Legality.Result legality) {
     }
 
-    public static Read read(final String text, final Check check) {
+    public static Read read(final String text, final LegalityScope check) {
         return read(text, check, null);
     }
 
     /** With a collection, a card that is not owned is a problem. A collection that keeps every section except the main deck unchanged imports only the main deck. */
-    public static Read read(final String text, final Check check, final DeckEditor.Collection collection) {
+    public static Read read(final String text, final LegalityScope check, final DeckEditor.Collection collection) {
+        final DeckEditor.Rules rules = collection == null ? null : collection.rules();
         final Set<String> owned = new HashSet<>();
         if (collection != null) {
             collection.cards().get().forEach(e -> owned.add(e.getKey().getName()));
@@ -71,7 +72,7 @@ public final class DeckImport {
         int notImported = 0;
         // Reading starts in the main deck. A legendary card before any heading stays there, and chooseCommander picks the commander later
         DeckSection section = DeckSection.Main;
-        // A deck file is read the way Forge reads its own decks, because the list recognizer does not understand its card lines
+        // The recognizer cannot read a deck file's card lines, so each is parsed alone as DeckSerializer parses it
         final boolean file = Arrays.stream(raw).anyMatch(l -> l.trim().equalsIgnoreCase("[metadata]"));
         DeckSection fileSection = null;
         boolean fileHead = false;
@@ -153,7 +154,8 @@ public final class DeckImport {
             }
             final PaperCard first = listed.toFlatList().get(0);
             // The listed printing only identifies the card name. The editor uses the owned printings when the deck is made
-            final boolean taken = collection == null || first.getRules().getType().isBasicLand() || owned.contains(first.getName());
+            final boolean taken = collection == null || owned.contains(first.getName())
+                    || (rules == null ? first.getRules().getType().isBasicLand() : rules.basics().contains(first.getName()));
             if (!taken) {
                 kinds[i] = ImportLineKind.problem;
                 notImported++;
@@ -166,8 +168,8 @@ public final class DeckImport {
             deck.getOrCreate(to).addAll(listed);
             lineOf.putIfAbsent(first.getName(), i);
         }
-        final String chosen = chooseCommander(deck, check, problems);
-        final Legality.Result legality = Legality.check(deck, check);
+        final String chosen = rules != null ? null : chooseCommander(deck, check, problems);
+        final Legality.Result legality = rules != null ? Legality.Result.NOT_CHECKED : Legality.check(deck, check);
         final List<ImportProblem> cardProblems = new ArrayList<>();
         legality.flags().forEach((card, flag) -> {
             final Integer at = lineOf.get(card);
@@ -188,15 +190,14 @@ public final class DeckImport {
         return new Read(marks, problems, deck, name == null ? null : name.trim(), chosen, notImported, legality);
     }
 
-    static ImportResult result(final int request, final Read read, final String name, final Check check, final Fetched fetched) {
+    static ImportResult result(final int request, final Read read, final String name, final LegalityScope check, final Fetched fetched) {
         final Deck deck = read.deck();
         final Legality.Result legality = read.legality();
         final List<PaperCard> commanders = Legality.commanders(deck, check);
-        final CardPool commanderSection = deck.get(DeckSection.Commander);
         final CardPool sideboard = deck.get(DeckSection.Sideboard);
-        final String colours = commanders.isEmpty() ? DeckCatalog.colors(deck) : Legality.identityLetters(commanders);
+        final String colours = commanders.isEmpty() ? DeckFacts.colors(deck) : Legality.identityLetters(commanders);
         final ImportSummary summary = new ImportSummary(
-                deck.getMain().countAll() + (commanderSection == null ? 0 : commanderSection.countAll()),
+                DeckFacts.played(deck),
                 sideboard == null ? 0 : sideboard.countAll(), read.notImported(),
                 commanders.isEmpty() ? null : commanders.get(0).getName(), read.commanderChosen() != null,
                 colours, legality.verdict(), CardCatalog.groups(deck.getMain(), legality),
@@ -219,24 +220,30 @@ public final class DeckImport {
         return new ImportProblem(line, title, Localizer.getInstance().getMessage("lblWebImportNotACard"), fixes);
     }
 
-    /** With no Commander section, a single card that could lead the deck becomes its commander, and its name is returned. Several candidates are offered as a choice. */
-    private static String chooseCommander(final Deck deck, final Check check, final List<ImportProblem> problems) {
+    /**
+     * With no Commander section, a single card that could lead the deck becomes its commander, and its name is returned. Several candidates are offered as a choice.
+     * As in DeckImportController, the commander is looked for in the sideboard, or in the main deck when there is no sideboard. Unlike there, a candidate must be a
+     * legal commander in this format, because the test DeckImportController uses also accepts every instant and sorcery as a possible signature spell.
+     */
+    private static String chooseCommander(final Deck deck, final LegalityScope check, final List<ImportProblem> problems) {
         final DeckFormat df = check.deckFormat();
         final CardPool commanders = deck.get(DeckSection.Commander);
         if (!df.hasCommander() || (commanders != null && !commanders.isEmpty())) {
             return null;
         }
+        final CardPool side = deck.get(DeckSection.Sideboard);
+        final CardPool from = side != null && !side.isEmpty() ? side : deck.getMain();
         final List<PaperCard> candidates = new ArrayList<>();
-        for (final Map.Entry<PaperCard, Integer> e : deck.getMain()) {
+        for (final Map.Entry<PaperCard, Integer> e : from) {
             final CardRules rules = e.getKey().getRules();
-            if (rules.getType().isLegendary() && df.isLegalCommander(rules) && !rules.getType().hasSubtype("Background")
+            if (df.isLegalCommander(rules) && !rules.getType().hasSubtype("Background")
                     && candidates.stream().noneMatch(c -> c.getName().equals(e.getKey().getName()))) {
                 candidates.add(e.getKey());
             }
         }
         if (candidates.size() == 1) {
             final PaperCard only = candidates.get(0);
-            deck.getMain().remove(only, 1);
+            from.remove(only, 1);
             deck.getOrCreate(DeckSection.Commander).add(only, 1);
             return only.getName();
         }
@@ -244,7 +251,7 @@ public final class DeckImport {
         for (final PaperCard c : candidates.subList(0, Math.min(MOST_COMMANDER_CHOICES, candidates.size()))) {
             fixes.add(new ImportFix(ImportFixKind.commander, c.getName(), c.getName()));
         }
-        fixes.add(new ImportFix(ImportFixKind.other, Localizer.getInstance().getMessage("lblWebImportOther"), null));
+        fixes.add(new ImportFix(ImportFixKind.other, Localizer.getInstance().getMessage("lblOther") + "\u2026", null));
         problems.add(new ImportProblem(-1, Localizer.getInstance().getMessage("lblWebImportNoCommander"), candidates.isEmpty()
                 ? Localizer.getInstance().getMessage("lblWebImportNoLeader")
                 : Localizer.getInstance().getMessage("lblWebImportNoCommanderSection"), fixes));

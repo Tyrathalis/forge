@@ -9,9 +9,10 @@ import { Limited } from './limited/limited';
 import { Drafting } from './limited/drafting';
 import { Importer } from './deck/importer';
 import { DeckFinder } from './deck/deckfinder';
-import { Requests, StackMenu } from './match/dialogs';
+import { Requests, StackMenu } from './match/questions';
 import { HostChoice } from './hostchoice';
 import { Options } from './options';
+import { ExcludedSetsDialog } from './excludedsets';
 import { AutoDecisionsDialog, AutoPassStops, ConcedeQuestion, DrawOfferQuestion, GameMenu } from './match/gamemenu';
 import { DevSetupDialog } from './match/devmenu';
 import { Volume } from './volume';
@@ -56,7 +57,7 @@ export function renderScreens(model: Model, actions: Actions): void {
   editing = page === 'editor';
   render(under === 'name' ? <NamePrompt model={model} actions={actions} initial={rememberedName() ?? ''} />
     : under === 'menu' ? <Menu key={edits} model={model} actions={actions} /> : null, byId('menu'));
-  // The page a match starts from keeps what it last showed until the board covers it (match/entry.ts)
+  // The page a match starts from keeps what it last showed until the board covers it (match/matchentry.ts)
   if (!byId('lobby').classList.contains('to-match')) render(under === 'lobby' ? <Lobby key={edits} model={model} actions={actions} /> : null, byId('lobby'));
   render(page === 'editor' ? <Editor model={model} actions={actions} /> : null, byId('editor'));
   render(under === 'limited' ? <Limited key={edits} model={model} actions={actions} /> : null, byId('limited'));
@@ -72,20 +73,21 @@ export function renderScreens(model: Model, actions: Actions): void {
     {page === 'match' && <StackMenu model={model} actions={actions} />}
     {/* A phone has no speaker among the tools. Its volume is opened from the game menu, so it opens by that menu's button */}
     {page === 'match' && ui.volumeOpen && <Volume anchor={isPortrait() ? '#match .tools .more' : '#match .tools .volume'} close={() => changeUi(u => { u.volumeOpen = false; })} />}
-    {page !== 'match' && ui.volumeOpen && <Volume anchor=":is(.page-head, .cq-purse) .volume, .ph-more" close={() => changeUi(u => { u.volumeOpen = false; })} />}
+    {page !== 'match' && ui.volumeOpen && <Volume anchor=":is(.page-head, .camp-purse) .volume, .ph-more" close={() => changeUi(u => { u.volumeOpen = false; })} />}
     {page !== 'name' && ui.optionsOpen && <Options close={() => changeUi(u => { u.optionsOpen = false; })} />}
     {page === 'match' && (ui.gameMenu === 'menu' || ui.gameMenu === 'dev') && (
       <GameMenu model={model} actions={actions} close={() => changeUi(u => { u.gameMenu = null; })}
         open={dialog => changeUi(u => { u.gameMenu = dialog; })} dev={ui.gameMenu === 'dev'} />
     )}
-    {page === 'match' && ui.concedeAsk && <ConcedeQuestion actions={actions} />}
+    {page === 'match' && ui.concedeAsk && <ConcedeQuestion model={model} actions={actions} />}
     {page === 'match' && ui.gameMenu === 'decisions' && (
       <AutoDecisionsDialog model={model} actions={actions} close={() => changeUi(u => { u.gameMenu = null; })} />
     )}
     {ui.gameMenu === 'stops' && <AutoPassStops close={() => changeUi(u => { u.gameMenu = null; })} />}
+    {ui.gameMenu === 'excludedSets' && <ExcludedSetsDialog model={model} actions={actions} close={() => changeUi(u => { u.gameMenu = null; })} />}
     {page === 'match' && ui.gameMenu === 'devSetup' && <DevSetupDialog actions={actions} close={() => changeUi(u => { u.gameMenu = null; })} />}
     {page === 'match' && <DrawOfferQuestion model={model} actions={actions} />}
-    {page === 'match' && isPortrait() && ui.menuSheet && <MenuSheet model={model} actions={actions} />}
+    {page === 'match' && isPortrait() && ui.menuSheet && <MenuSheet model={model} />}
     {page !== 'match' && ui.importer && (
       <Importer model={model} actions={actions} from={ui.importer.from} seat={ui.importer.seat} initialText={ui.importer.text}
         initialUrl={ui.importer.url} sync={ui.importer.sync}

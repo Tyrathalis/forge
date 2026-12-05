@@ -11,10 +11,10 @@ import { logTints } from './log';
 import { setting } from '../settings';
 import { byId, make, q } from '../dom';
 import type { CardView, PlayerView, StackItemView, ZoneType } from '../protocol';
-import { t } from '../text';
+import { t, tCap } from '../text';
 import { zoneTitle } from './zones';
-import { frameColour, manaValue } from './rules';
-import { starterShowing } from './starter';
+import { frameColour, manaValue } from './gamerules';
+import { starterShowing } from './firstplayer';
 
 // Sorts by colour as Arena does. Each single colour comes in WUBRG order, then multicoloured, colourless, and lands last
 function colourRank(colours: number, type: string): number {
@@ -107,9 +107,7 @@ function drawDrawer(root: HTMLElement, model: Model, held: CardView[], count: nu
   const head = drawerHead(root);
   const portrait = isPortrait();
   const asked = model.prompt;
-  // A prompt answered with cards from the hand, such as a discard, needs them large enough to read and tap
-  // Before the first turn, the player keeps or mulligans the new hand and puts cards back from it. So the hand is shown while they answer,
-  // once who goes first has been shown
+  // A prompt answered from the hand, such as a discard or the mulligan before the first turn, needs the hand shown, after who goes first
   const dealt = !game(model)?.Turn && held.length > 0 && !!asked && (asked.ok.enabled || asked.cancel.enabled) && !starterShowing();
   const fromHand = portrait && !!asked && (dealt || (!asked.priority && !asked.paying && asked.selectableMin > 0
     && asked.selectable.some(r => held.some(c => c.$key === r.ref))));
@@ -145,7 +143,7 @@ function drawDrawer(root: HTMLElement, model: Model, held: CardView[], count: nu
     root.scrollTop = 0;
     return false;
   }
-  q(head, 'b').textContent = `${t('lblWebZoneHand')} ${count}`;
+  q(head, 'b').textContent = `${tCap('lblHandZone')} ${count}`;
   // The top of the stack is named here, because the drawer covers the stack
   const top = (derefAll(model, game(model)?.Stack) as StackItemView[])[0];
   const source = top ? deref(model, top.SourceCard) as CardView | undefined : undefined;
@@ -191,6 +189,12 @@ export function renderHand(model: Model, player: PlayerView | undefined, select:
   if (drawDrawer(root, model, held, cards.length)) {
     return;
   }
+  fanOut(root);
+}
+
+/** Lays a hand's cards out as a fan that fits the element's width, as your own hand is drawn. */
+export function fanOut(root: HTMLElement): void {
+  const cards = [...root.children];
   const cardWidth = (root.firstElementChild as HTMLElement | null)?.offsetWidth ?? 0;
   // The hand's padding keeps space clear for the prompt beside it, so that space is not used for cards
   const style = getComputedStyle(root);
@@ -203,7 +207,7 @@ export function renderHand(model: Model, player: PlayerView | undefined, select:
   const perCard = mid > 0 ? Math.min(3, 12 / mid) : 0;
   // Each card drops by the amount its tilt would move it if the whole hand rotated around one point below the screen
   const radius = perCard > 0 ? (cardWidth + step) / Math.sin(perCard * Math.PI / 180) : 0;
-  [...root.children].forEach((child, i) => {
+  cards.forEach((child, i) => {
     const tilt = (i - mid) * perCard;
     const el = child as HTMLElement;
     el.style.setProperty('--tilt', `${tilt}deg`);

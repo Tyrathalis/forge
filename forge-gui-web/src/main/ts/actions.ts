@@ -2,13 +2,13 @@
 
 import type {
   AutoDecisionAction, CatalogueQuery, DeckOp, DeckQuery, DevAction, DeviceDeckText, EditorEdit, EventSetup, ImportCommit, PhaseType, SealedCreate, DraftStart, Send, SetSeat,
-  EventKind, PoolPlayMode, YieldAction,
+  EventFormat, PoolPlayMode, YieldAction,
 } from './protocol';
 
 /** The seat fields its owner can change. */
 type SeatChange = Omit<SetSeat, 't' | 'index'>;
 
-/** The actions of the shared pages. A build with campaigns adds the campaign actions to Actions (campaign/register.tsx). */
+/** The actions of the shared pages. A build with campaigns adds the campaign actions to Actions (campaign/register.tsx and each mode's register.tsx). */
 export interface PageActions {
   /** A click on a card. menu means a right-click, which asks for all the card's options. x and y position that menu. */
   selectCard(key: number, menu: boolean, x: number, y: number): void;
@@ -33,8 +33,8 @@ export interface PageActions {
   dev(action: DevAction, text?: string): void;
   nextGame(): void;
   quitMatch(): void;
-  /** Leaves a finished match for the start page. */
-  leave(): void;
+  /** Leaves the match. choice is the campaign result's button that was pressed, when it has an action of its own. */
+  leave(choice?: string): void;
   answer(requestId: number, value: unknown): void;
   toggleStop(phase: PhaseType, mine: boolean): void;
   /** Sets all the stops of one row at once. Phases not listed are turned off. With no phases, the row gets Forge's default stops. */
@@ -60,7 +60,7 @@ export interface PageActions {
   /** Tries again to take a seat after a join found no free seat. */
   join(): void;
 
-  limitedOpen(kind: EventKind, resume: boolean): void;
+  limitedOpen(kind: EventFormat): void;
   draftStart(d: Omit<DraftStart, 't'>): void;
   /** Picks the card at index from the pack shown in draft state step. */
   draftPick(step: number, index: number, sideboard: boolean): void;
@@ -83,9 +83,9 @@ export interface PageActions {
   restartGame(): void;
 
   /** Opens a table others can join by link, then makes it a draft or sealed table. */
-  openLimitedTable(kind: EventKind): void;
+  openLimitedTable(kind: EventFormat): void;
   /** Sets the table's Limited mode to a kind of event, or null for Constructed. */
-  setLimited(kind: EventKind | null): void;
+  setLimited(kind: EventFormat | null): void;
   eventSetup(s: Omit<EventSetup, 't'>): void;
   eventStart(): void;
   eventHostAgain(eventId: string): void;
@@ -98,10 +98,11 @@ export interface PageActions {
   leaveLobby(): void;
   setFormat(format: string): void;
   setCardPool(cardPool: string | null): void;
-  /** Requests each format's card sources and the old snapshots for the card pool picker. They arrive later in the model. */
-  askCardPoolDetails(): void;
   /** Requests every edition for the catalogue's set filter. The list arrives later in the model. */
   askCardSets(): void;
+  /** Requests the host's Excluded Sets list. It arrives later in the model. */
+  askExcludedSets(): void;
+  setExcludedSets(ticked: string[], partly: string[], tags: string[]): void;
   /** Sets the host's deck generator options: one copy of each card, and no artifacts. */
   setDeckGen(singletons: boolean, noArtifacts: boolean): void;
   setVariant(variant: string, on: boolean): void;
@@ -182,7 +183,7 @@ export function createActions(send: Send): PageActions {
     dev: (action, text) => send({ t: 'dev', action, text }),
     nextGame: () => send({ t: 'nextGame', decision: 'CONTINUE' }),
     quitMatch: () => send({ t: 'nextGame', decision: 'QUIT' }),
-    leave: () => send({ t: 'leave' }),
+    leave: choice => send({ t: 'leave', choice }),
     answer: (id, value) => send({ t: 'reply', id, value }),
     toggleStop: (phase, mine) => send({ t: 'toggleStop', phase, mine }),
     setStops: (mine, phases) => send({ t: 'setStops', mine, phases }),
@@ -211,7 +212,7 @@ export function createActions(send: Send): PageActions {
     eventDecksOnly: on => send({ t: 'eventDecksOnly', on }),
     sitOut: (index, sittingOut) => send({ t: 'sitOut', index, sittingOut }),
     ready: on => send({ t: 'ready', ready: on }),
-    limitedOpen: (kind, resume) => send({ t: 'limitedOpen', kind, resume }),
+    limitedOpen: kind => send({ t: 'limitedOpen', kind }),
     draftStart: d => send({ t: 'draftStart', ...d }),
     draftPick: (step, index, sideboard) => send({ t: 'draftPick', step, index, sideboard }),
     draftMove: (index, sideboard) => send({ t: 'draftMove', index, sideboard }),
@@ -235,8 +236,9 @@ export function createActions(send: Send): PageActions {
     setSeatExtra: (index, section, choice) => send({ t: 'setSeatExtra', index, section, choice }),
     askExtraChoices: (index, section) => send({ t: 'extraChoices', index, section }),
     setCardPool: cardPool => send(cardPool ? { t: 'setCardPool', cardPool } : { t: 'setCardPool' }),
-    askCardPoolDetails: () => send({ t: 'cardPoolDetails' }),
     askCardSets: () => send({ t: 'cardSets' }),
+    askExcludedSets: () => send({ t: 'excludedSets' }),
+    setExcludedSets: (ticked, partly, tags) => send({ t: 'setExcludedSets', ticked, partly, tags }),
     setDeckGen: (singletons, noArtifacts) => send({ t: 'setDeckGen', singletons, noArtifacts }),
     setPlayerCount: count => send({ t: 'setPlayerCount', count }),
     setMatchLength: games => send({ t: 'setMatchLength', games }),

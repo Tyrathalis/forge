@@ -5,13 +5,12 @@ import forge.gamemodes.limited.BoosterDraft;
 import forge.web.WebSession.InCampaign;
 import forge.web.WebSession.Playing;
 import forge.web.WebSession.Stage;
-import forge.web.deck.DeckSession;
+import forge.web.deck.DeckWorkspace;
 import forge.web.limited.DraftOwner;
-import forge.web.match.LocalGame;
+import forge.web.match.NetplaySeat;
 import forge.web.match.WebGuiGame;
 import forge.web.protocol.BrowserChannel;
 
-import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -34,7 +33,7 @@ public interface Campaigns {
 
         BrowserChannel browser();
 
-        DeckSession decks();
+        DeckWorkspace decks();
 
         WebGuiBase ui();
 
@@ -42,11 +41,12 @@ public interface Campaigns {
 
         int avatarIndex();
 
-        LocalGame local();
+        NetplaySeat local();
 
         /**
          * Starts a match that a campaign builds. Leaving the match returns to back. start builds the match on the GUI it is played
-         * through, and throws if it cannot. gameOver receives each game's end with the host's view of it. failed undoes the preparation.
+         * through, and throws if it cannot. gameOver receives each game's end with the host's view of it.
+         * failed undoes the preparation, and runs once if the match does not start.
          */
         void startMatch(InCampaign back, Consumer<WebGuiGame> start, Runnable failed, Consumer<GameView> gameOver);
 
@@ -70,17 +70,20 @@ public interface Campaigns {
     default void reconnected(final BrowserChannel channel, final Stage now) {
     }
 
-    /** The save that each mode would resume, keyed by mode. The start page offers these. */
-    default Map<String, String> resume() {
-        return Map.of();
+    /** The browser went away while at stage now. */
+    default void disconnected(final Stage now) {
     }
 
     /** The session took the host's seat. Only the host's seat can open a campaign. */
     default void becameHost() {
     }
 
-    /** The player left the match that was started from back. */
-    default void left(final Playing from, final InCampaign back) {
+    /** The player is leaving the match that was started from back, and its table is still open. */
+    default void leavingMatch(final InCampaign back) {
+    }
+
+    /** The player left the match that was started from back. choice is the result's button that was pressed, or null. */
+    default void left(final Playing from, final InCampaign back, final String choice) {
     }
 
     /** The campaign stage is shown again, so its page is sent. */

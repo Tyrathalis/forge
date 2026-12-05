@@ -22,9 +22,8 @@ html:not([data-playmat=""]) #match::after {
               color-mix(in srgb, var(--table) 42%, transparent) 0%,
               color-mix(in srgb, var(--table-deep) 68%, transparent) 100%);
 }
-#match { --side-w: 250px; --prompt-w: var(--side-w); --side-gap: calc(var(--side-w) + 20px); display: grid; position: relative; height: 100vh; overflow: hidden; grid-template-columns: 1fr var(--side-w); grid-template-rows: 1fr auto 1fr auto; grid-template-areas: "opp side" "phase side" "me side" "hand side"; gap: 8px; padding: 8px 8px 0; }
 /* Use clip, not hidden. A hidden overflow can still scroll on Space or a focus change. That moves the table up and cuts off the top seat. */
-#match { overflow: clip; }
+#match { --side-w: 250px; --prompt-w: var(--side-w); --side-gap: calc(var(--side-w) + 20px); display: grid; position: relative; height: 100vh; overflow: clip; grid-template-columns: minmax(0, 1fr) var(--side-w); grid-template-rows: 1fr auto 1fr auto; grid-template-areas: "opp side" "phase side" "me side" "hand side"; gap: 8px; padding: 8px 8px 0; }
 #opponent { grid-area: opp; }
 #me { grid-area: me; }
 #phase-strip { grid-area: phase; }
@@ -114,15 +113,29 @@ html[data-motion="reduced"] #opponent.tabbed > .seat > * { animation: none; }
 /* While the seat was hidden it had no size to fit its cards to. So the cards take their size at once and do not grow as they slide in. */
 #opponent.tabbed > .seat:is(.from-right, .from-left), #opponent.tabbed > .seat:is(.from-right, .from-left) .group { transition: none; }
 /* Quadrants: the table is split into four quarters. You are in the bottom left with your hand below you. The other players go round the table. */
-#match.quads { grid-template-columns: 1fr 1fr var(--side-w); grid-template-areas: "q1 q2 side" "phase phase side" "me q3 side" "hand q3 side"; }
-#match.quads[data-opponents="2"] { grid-template-areas: "q1 q2 side" "phase phase side" "me me side" "hand hand side"; }
-#match.quads.side-folded { grid-template-columns: 1fr 1fr; grid-template-areas: "q1 q2" "phase phase" "me q3" "hand q3"; }
+/* The quarters are the same size whatever their cards need. Your hand is inside your quarter, along its bottom, so the phase pill sits in the middle */
+#match.quads { grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--side-w); grid-template-areas: "q1 q2 side" "phase phase side" "me q3 side"; }
+#match.quads[data-opponents="2"] { grid-template-areas: "q1 q2 side" "phase phase side" "me me side"; }
+#match.quads.side-folded { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "q1 q2" "phase phase" "me q3"; }
+#match.quads #hand { grid-area: me; }
+#match.many.quads #me { margin-bottom: 0; }
 #match.quads #opponent { display: contents; }
 #match.quads #opponent > .seat:nth-child(1) { grid-area: q1; }
 #match.quads #opponent > .seat:nth-child(2) { grid-area: q2; }
 #match.quads #opponent > .seat:nth-child(3) { grid-area: q3; }
 /* The third seat is on your side of the table, so its lands are nearest the bottom edge, as yours are */
 #match.quads #opponent > .seat:nth-child(3) .battlefield { flex-direction: column-reverse; align-self: end; }
+/* Your teammate's quarter is drawn like yours: cards nearest the bottom edge, portrait and piles at the bottom left, and the hand face up and fanned beside them */
+.seat > .mate-hand { display: none; }
+#match.quads .seat.mate { position: relative; grid-template-rows: minmax(0, 1fr) calc(var(--hand-h) * .8 + var(--hand-room)); gap: 0; align-items: stretch; border: 1px solid transparent; border-radius: 10px; }
+#match.quads .seat.mate .player { position: absolute; left: 20px; bottom: 18px; z-index: 6; }
+#match.quads .seat.mate .player-extra { position: absolute; left: 0; bottom: calc(100% + 10px); }
+#match.quads .seat.mate .battlefield { padding-bottom: var(--glow); padding-top: max(calc(var(--glow) + 6px), calc(var(--card-w) * var(--fit, 1) * .38 - 2px)); }
+#match.quads .seat.mate > .mate-hand:not([hidden]) { display: flex; justify-content: center; align-items: flex-start; padding-top: var(--hand-room); }
+#match.quads .seat.mate > .mate-hand .card { flex: none; width: calc(var(--hand-w) * .85); height: calc(var(--hand-h) * .85); box-shadow: 0 3px 12px #0009;
+  transform: translateX(var(--shift, 0px)) translateY(var(--drop, 0px)) rotate(var(--tilt, 0deg)); transform-origin: 50% 100%; transition: transform .2s cubic-bezier(.2, .8, .2, 1); }
+#match.quads .seat.mate > .mate-hand .card + .card { margin-left: var(--step, 0px); }
+#match.quads .seat.mate > .mate-hand .card:hover { transform: translateY(-24%) scale(1.6); z-index: 10; box-shadow: 0 10px 30px #000c; }
 /* A compact seat shows the player's details in a row across the top, in their colour. Their cards are below, in a border with no fill, like your seat. */
 .seat.compact { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); align-items: stretch; gap: 8px; padding: 8px 10px; border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--tint) 22%, var(--line)); --tile-w: 54px; }
@@ -131,7 +144,7 @@ html[data-motion="reduced"] #opponent.tabbed > .seat > * { animation: none; }
 #match.many #me { border: 1px solid transparent; border-radius: 10px; }
 /* The border continues under the hand and off the bottom edge, so the whole bottom of the screen reads as yours. The padding keeps the cards in place. */
 #match.many #me { --under: calc(var(--hand-h) * .8 + var(--hand-room) + 8px + 16px); margin-bottom: calc(var(--under) * -1); padding-bottom: var(--under); }
-#match.many #me.turn, .seat.compact.turn { border-color: color-mix(in srgb, var(--accent-2) 70%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-2) 20%, transparent), 0 0 22px color-mix(in srgb, var(--accent-2) 14%, transparent); }
+#match.many #me.turn, .seat.compact.turn, #match.quads .seat.mate.turn { border-color: color-mix(in srgb, var(--accent-2) 70%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-2) 20%, transparent), 0 0 22px color-mix(in srgb, var(--accent-2) 14%, transparent); }
 /* The tiles line up with the top of the portrait, as they do for the player across the table */
 .seat.compact .player { align-items: flex-start; flex-wrap: wrap; }
 .seat.compact .avatar { width: 46px; height: 46px; flex: none; }
@@ -157,6 +170,7 @@ html[data-motion="reduced"] #opponent.tabbed > .seat > * { animation: none; }
 #out-banner .skull { width: 26px; height: 26px; color: var(--muted); flex: none; }
 #out-banner b { font-size: 14px; }
 #out-banner p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+#out-banner .leave { color: var(--concede); border-color: color-mix(in srgb, var(--concede) 45%, var(--line)); }
 @keyframes out-in { from { opacity: 0; transform: translate(calc(-50% - var(--side-w) / 2), -10px); } }
 /* A seat's card size (battlefield.ts) animates to its new value while a card flies. So the board does not jump when the card lands. */
 @property --fit { syntax: '<number>'; inherits: true; initial-value: 1; }
@@ -171,6 +185,48 @@ html[data-motion="reduced"] .row > .group { transition: none; }
 .battlefield { display: flex; flex-direction: column; gap: 8px; overflow: visible; scrollbar-width: thin; min-height: 0; max-height: 100%; padding: var(--glow); }
 .battlefield.crowded { overflow-y: auto; }
 .battlefield.crowded.settling { overflow: hidden; }
+/* boardzoom.ts measures the cards from the battlefield's corner. Zoomed, the battlefield fills its seat and clips its rows, which it scales and moves together */
+.battlefield { position: relative; }
+#match .seat.zoomed > .battlefield { align-self: stretch; overflow: clip; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.seat.zoomed > .battlefield > .row { transition: transform .28s cubic-bezier(.2,.7,.2,1); }
+.seat.panning .battlefield > .row { transition: none; }
+.seat.panning .battlefield { cursor: grabbing; }
+.seat.compact { position: relative; }
+/* The zoom control shows only on a board that overlaps its cards, or one already zoomed */
+.board-zoom { display: none; position: absolute; z-index: 8; top: 8px; right: 10px; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
+  background: var(--panel); backdrop-filter: blur(8px); border: 1px solid var(--panel-edge); box-shadow: inset 0 1px 0 #ffffff1f, 0 4px 14px #0008; color: var(--text); font-size: 12px; font-weight: 600; }
+.seat:is(.squeezed, .zoomed) > .board-zoom, #match:has(> #me:is(.squeezed, .zoomed)) > .board-zoom.mine { display: flex; }
+.board-zoom.mine { position: relative; top: auto; right: auto; grid-area: me; justify-self: end; align-self: start; margin: 8px 10px 0 0; }
+.board-zoom button { display: grid; place-items: center; box-sizing: border-box; height: 26px; min-width: 26px; padding: 0 8px; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.board-zoom button:hover:not(:disabled) { background: var(--surface-3); }
+.board-zoom button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+.board-zoom button:disabled { opacity: .35; cursor: default; }
+.board-zoom .level { min-width: 48px; font-variant-numeric: tabular-nums; }
+/* Another player's seat is narrow, so their control leaves out the overview. It sits at the seat's bottom corner, clear of the player's details and the folded side panel */
+.seat.compact .board-zoom { top: auto; bottom: 6px; right: 6px; }
+.seat.compact .board-zoom .map { display: none; }
+.seat.compact .board-zoom .level { min-width: 40px; padding: 0 4px; }
+.board-zoom button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.board-zoom .map { display: block; width: 64px; height: 26px; margin: 0 2px 0 4px; border-radius: 6px; background: #00000059; cursor: grab; touch-action: none; }
+.board-zoom .map .card-dot { fill: color-mix(in srgb, var(--text) 50%, transparent); }
+.board-zoom .map .in-view { fill: color-mix(in srgb, var(--accent-2) 14%, transparent); stroke: var(--accent-2); stroke-width: 1; }
+/* A zoomed board shows that more cards lie past an edge with a fade there, and where the view is with thin bars while it moves */
+.board-fade, .board-track { display: none; position: absolute; z-index: 5; pointer-events: none; }
+.seat.zoomed :is(.board-fade, .board-track) { display: block; }
+/* A row still too wide when its cards overlap as far as they may is cut at the board's edge, with the fade showing that it goes on */
+.battlefield.spilling { overflow-x: clip; }
+.battlefield.spilling > .board-fade.r { display: block; opacity: 1; }
+.board-fade { opacity: 0; transition: opacity .25s ease; }
+.board-fade.on { opacity: 1; }
+.board-fade.l { left: 0; top: 0; bottom: 0; width: 36px; background: linear-gradient(90deg, color-mix(in srgb, var(--table-deep) 80%, transparent), transparent); }
+.board-fade.r { right: 0; top: 0; bottom: 0; width: 36px; background: linear-gradient(270deg, color-mix(in srgb, var(--table-deep) 80%, transparent), transparent); }
+.board-fade.t { left: 0; right: 0; top: 0; height: 32px; background: linear-gradient(180deg, color-mix(in srgb, var(--table-deep) 80%, transparent), transparent); }
+.board-fade.b { left: 0; right: 0; bottom: 0; height: 32px; background: linear-gradient(0deg, color-mix(in srgb, var(--table-deep) 80%, transparent), transparent); }
+.board-track { border-radius: 3px; background: color-mix(in srgb, var(--text) 55%, transparent); opacity: 0; transition: opacity .4s ease; }
+.board-track.live { opacity: 1; transition: opacity .1s ease; }
+.board-track.x { bottom: 4px; height: 3px; }
+.board-track.y { right: 4px; width: 3px; }
+.seat.zoomed .board-track[hidden] { display: none; }
 /* Lands are nearest their owner's edge. Your board is placed directly above the hand, so the two read as one side of the table. */
 #me .battlefield { flex-direction: column-reverse; align-self: end; }
 /* Space for an attacker's forward step and its chevron is always reserved, not only in combat. So the cards do not resize when an attack starts or ends. */
@@ -196,9 +252,9 @@ html[data-motion="reduced"] .row > .group { transition: none; }
 .row.paired > .group { flex: 0 0 auto; justify-content: center; }
 /* Planeswalkers and battles go at the far end of the row. Their group has no width until something is in it. */
 .row > .group.far { flex: 0 0 auto; margin-left: auto; }
-/* A battle is printed sideways and every other client draws it that way. So the card's box is turned along with the art. */
-.card.battle { width: calc(var(--card-h) * var(--fit, 1)); height: calc(var(--card-w) * var(--fit, 1)); }
-.card.battle > img {
+/* A battle or a plane is printed sideways. So the card's box is turned along with the art. */
+.card.sideways { width: calc(var(--card-h) * var(--fit, 1)); height: calc(var(--card-w) * var(--fit, 1)); }
+.card.sideways > img {
   position: absolute; left: 50%; top: 50%; translate: -50% -50%; rotate: 90deg;
   width: calc(var(--card-w) * var(--fit, 1)); height: calc(var(--card-h) * var(--fit, 1));
 }
@@ -209,7 +265,12 @@ html[data-motion="reduced"] .row > .group { transition: none; }
 .row.together { justify-content: safe center; gap: 52px; }
 .row.together > .group { flex: 0 0 auto; justify-content: center; }
 /* Every slot always reserves the extra width of a tapped card. Adding it on a tap would shift the whole row. */
-.group > .slot { margin-inline: calc(((var(--card-h) * .9 - var(--card-w)) / 2 + var(--slot-gap)) * var(--fit, 1)); }
+.group > .slot { --slot-m: calc(((var(--card-h) * .9 - var(--card-w)) / 2 + var(--slot-gap)) * var(--fit, 1)); margin-inline: var(--slot-m); }
+/* A group too wide at the smallest size overlaps its slots by --overlap (battlefield.ts). The right margin is cut, so a wrapped line still starts at the group's edge. */
+.group > .slot:not(:last-child) { margin-right: calc(var(--slot-m) - var(--overlap, 0px)); }
+/* Each overlapped slot is drawn whole above the one before it, attackers and attachments included. The card under the pointer comes to the front. */
+.seat.squeezed .group > .slot { z-index: 1; }
+.seat.squeezed .group > .slot:hover { z-index: 3; }
 /* Attachments are drawn behind their host. Each one shows a strip to the left of the card in front of it. */
 .slot > .card:last-child { z-index: 1; }
 /* Attached cards and a pile's lower cards fan out to the left only, so a row stays one card high. battlefield.ts counts this space. */
@@ -370,7 +431,26 @@ html[data-motion="reduced"] .row > .group { transition: none; }
   0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--void) 30%, transparent), 0 0 calc(var(--tile-w) * .06) color-mix(in srgb, var(--void) 10%, transparent); }
   50% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--void) 55%, transparent), 0 0 calc(var(--tile-w) * .09) color-mix(in srgb, var(--void) 20%, transparent); }
 }
+/* The planar deck is face down, so its tile always shows a small dark world. It has the graveyard's dust and the exile ring's light. */
+.zone-tile[data-zone="PlanarDeck"] { background: color-mix(in srgb, var(--bg-deep) 78%, transparent); border: 2px solid var(--line-bright); }
+.zone-tile[data-zone="PlanarDeck"] .ambient::before { content: ''; position: absolute; left: 50%; top: 50%; width: 38%; aspect-ratio: 1; translate: -50% -50%; border-radius: 50%;
+  background: radial-gradient(circle at 27% 22%, color-mix(in srgb, var(--void) 34%, #020308), color-mix(in srgb, var(--void) 10%, #020308) 46%, #020308 74%);
+  box-shadow: 0 0 calc(var(--tile-w) * .06) color-mix(in srgb, var(--void) 16%, transparent), inset 1px 1px 0 color-mix(in srgb, var(--void) 48%, transparent); }
+/* The ring is drawn twice: the whole ring behind the world, and its near half in front */
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(1), .zone-tile[data-zone="PlanarDeck"] .ambient::after { content: ''; position: absolute; left: 50%; top: 50%; width: 74%; height: 16%; box-sizing: border-box; translate: -50% -50%; rotate: -18deg; border: 1px solid var(--void); border-radius: 50%; }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(1) { z-index: -1; opacity: .3; }
+.zone-tile[data-zone="PlanarDeck"] .ambient::after { clip-path: inset(50% -2px -2px -2px); animation: exile-breathe 4.8s ease-in-out infinite; }
+.zone-tile[data-zone="PlanarDeck"] .ambient { isolation: isolate; }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(n + 2) { width: var(--s); height: var(--s); background: var(--ash); box-shadow: 0 0 2px var(--ash); animation: planar-star 9s ease-in-out infinite var(--d); }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(2) { left: 84%; top: 34%; --s: 2px; }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(3) { left: 14%; top: 40%; }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(4) { left: 24%; top: 80%; --s: 2px; }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(5) { left: 74%; top: 68%; --s: 1.5px; }
+.zone-tile[data-zone="PlanarDeck"] .ambient i:nth-child(6) { left: 40%; top: 26%; }
+@keyframes planar-star { 0%, 100% { opacity: .1; } 50% { opacity: .5; } }
 html[data-motion="reduced"] .zone-tile .ambient { display: none; }
+html[data-motion="reduced"] .zone-tile[data-zone="PlanarDeck"] .ambient { display: block; }
+html[data-motion="reduced"] .zone-tile[data-zone="PlanarDeck"] .ambient i, html[data-motion="reduced"] .zone-tile[data-zone="PlanarDeck"] .ambient::after { animation: none; opacity: .75; }
 html[data-motion="reduced"] .zone-tile[data-zone="Exile"] { animation: none; }
 /* An opponent's hand is up to three card backs fanned from one point, in their sleeve. The count is shown beside them. */
 .player { position: relative; }
@@ -455,6 +535,7 @@ html[data-motion="reduced"] #sky :is(.flip, .when) { transition: none; }
 #phase-strip .glyph { display: block; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 #phase-strip .owner { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px 0 3px; border-radius: 15px; background: var(--surface-2); overflow: hidden; }
 #phase-strip .owner img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 1.5px var(--accent-2); }
+#phase-strip .owner img + img { margin-left: -18px; }
 #phase-strip .owner b { font-weight: 700; }
 #phase-strip .owner .turn { color: var(--muted); font-size: 11.5px; }
 #phase-strip .track { position: relative; display: flex; align-items: center; gap: 2px; }
@@ -517,30 +598,29 @@ html[data-motion="reduced"] #phase-strip .waiting.you.pulse { animation: none; }
 #phase-strip .pill.open .caret { transform: rotate(180deg); }
 @keyframes caret-nudge { 40% { transform: translateY(var(--nudge)); } }
 html[data-motion="reduced"] #phase-strip .pill:hover .caret { animation: none; }
-#phase-strip .stops { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 35; background: rgba(22,27,34,.97); border: 1px solid var(--line-bright); border-radius: 10px; padding: 10px 12px 8px; box-shadow: 0 10px 30px #000c; font-size: 11.5px; }
+#phase-strip .stops { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 35; background: var(--surface); border: 1px solid var(--line-bright); border-radius: 10px; padding: 6px 8px 8px; box-shadow: 0 14px 36px #000c; font-size: 11.5px; }
 #phase-strip .stops.above { top: auto; bottom: calc(100% + 8px); }
 /* A notch on the edge facing the pill, so the window looks like it opens from the pill */
 #phase-strip .stops::before { content: ''; position: absolute; left: 50%; top: -6px; width: 10px; height: 10px; background: inherit; border: 1px solid var(--line-bright); border-right: 0; border-bottom: 0; transform: translateX(-50%) rotate(45deg); }
 #phase-strip .stops.above::before { top: auto; bottom: -6px; border: 1px solid var(--line-bright); border-left: 0; border-top: 0; }
-#phase-strip .stops .hint { margin: 10px 0 4px; color: var(--muted); font-size: 10.5px; text-align: center; }
-#phase-strip .stops td.row-tools { padding: 0 4px 0 12px; white-space: nowrap; }
-#phase-strip .stops .row-tool { height: 20px; padding: 0 7px; border: 1px solid var(--line-bright); border-radius: 5px; background: none; color: var(--muted); font-size: 10.5px; }
+#phase-strip .stops .hint { margin: 8px 6px 0; padding-top: 6px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; text-align: center; }
+#phase-strip .stops td.row-tools { padding: 0 6px 0 12px; white-space: nowrap; }
+#phase-strip .stops .row-tool { padding: 3px 10px; font-size: 12px; }
 #phase-strip .stops .row-tool + .row-tool { margin-left: 4px; }
-#phase-strip .stops .row-tool:hover { color: var(--text); border-color: var(--text); }
-#phase-strip .stops .title { margin-bottom: 4px; font-weight: 650; }
+#phase-strip .stops .title { margin: 4px 8px 8px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 #phase-strip .stops table { border-collapse: separate; border-spacing: 0; }
-#phase-strip .stops td, #phase-strip .stops th { padding: 0; height: 22px; text-align: center; font-weight: 400; }
+#phase-strip .stops td, #phase-strip .stops th { padding: 0; height: 26px; text-align: center; font-weight: 400; }
 #phase-strip .stops th { width: 54px; vertical-align: top; padding: 0 3px 5px; }
 #phase-strip .stops th .name { display: block; margin-top: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.25; }
-#phase-strip .stops th.now .name { color: var(--col); font-weight: 650; }
-#phase-strip .stops td.who { text-align: left; padding: 0 10px 0 8px; white-space: nowrap; }
-#phase-strip .stops th.group { height: auto; padding: 0 3px 5px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
-#phase-strip .stops th.group span { display: block; white-space: nowrap; padding-bottom: 3px; border-bottom: 1px solid var(--line-bright); }
-#phase-strip .stops td.gap { width: 12px; }
+#phase-strip .stops th.now .name { color: var(--col); font-weight: 600; }
+#phase-strip .stops td.who { text-align: left; padding: 0 12px 0 10px; white-space: nowrap; font-size: 12.5px; }
+#phase-strip .stops th.group { height: auto; padding: 0 3px 6px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+#phase-strip .stops th.group span { display: block; white-space: nowrap; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+#phase-strip .stops td.gap { width: 10px; }
 /* The row of the active player is lit gold and the current step's column is amber. So the cell where they cross is the brightest. */
-#phase-strip .stops { --row-lit: color-mix(in srgb, var(--accent-2) 12%, transparent); --col: #ffa94d; --col-lit: color-mix(in srgb, var(--col) 13%, transparent); }
+#phase-strip .stops { --row-lit: var(--surface-2); --col: var(--accent-2); --col-lit: var(--accent-soft); }
 #phase-strip .stops tr.active td { background: var(--row-lit); }
-#phase-strip .stops tr.active td:first-child { border-radius: 6px 0 0 6px; box-shadow: inset 2px 0 0 var(--accent-2); color: var(--accent-2); font-weight: 650; }
+#phase-strip .stops tr.active td:first-child { border-radius: 6px 0 0 6px; color: var(--accent-2); font-weight: 600; }
 #phase-strip .stops tr.active td:last-child { border-radius: 0 6px 6px 0; }
 #phase-strip .stops .head { width: 22px; height: 20px; margin: 0 auto; border-radius: 5px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 #phase-strip .stops th.now, #phase-strip .stops td.now { background: var(--col-lit); }
@@ -548,16 +628,16 @@ html[data-motion="reduced"] #phase-strip .pill:hover .caret { animation: none; }
 #phase-strip .stops th.now { border-radius: 6px 6px 0 0; box-shadow: inset 0 2px 0 var(--col); }
 #phase-strip .stops th.now .head { color: var(--col); }
 #phase-strip .stops tr:last-child td.now { border-radius: 0 0 6px 6px; }
-#phase-strip .stops .cell { width: 100%; height: 22px; padding: 0; border: none; background: none; display: flex; align-items: center; justify-content: center; }
-#phase-strip .stops .square { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px #4a5563; }
-#phase-strip .stops .square.on { background: var(--select); box-shadow: none; }
-#phase-strip .stops .square.current { outline: 2px solid var(--accent-2); outline-offset: 2px; }
-#phase-strip .stops .cell:hover .square { outline: 2px solid var(--text); outline-offset: 2px; }
+#phase-strip .stops .cell { width: 100%; height: 26px; padding: 0; border: none; background: none; display: flex; align-items: center; justify-content: center; }
+#phase-strip .stops .square { width: 16px; height: 16px; box-sizing: border-box; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--line-bright); display: grid; place-items: center; }
+#phase-strip .stops .square.on { background: var(--accent-2); border-color: var(--accent-2); color: var(--on-brass); }
+#phase-strip .stops .square.current { outline: 2px solid var(--text); outline-offset: 2px; }
+#phase-strip .stops .cell:hover .square { border-color: var(--accent-2); }
 #phase-strip .stops .skip { color: var(--select); display: flex; }
 /* A raised panel lighter than the table, with a light top edge and a dark outline. So the stack does not look like loose cards on the board. */
 #stack .pile { transition: height .15s ease; }
-#stack { position: fixed; top: 56px; right: calc(var(--side-gap) + 8px); z-index: 25; width: calc(var(--stack-w) + 20px); display: grid; gap: 8px; padding: 8px 10px 10px; background: linear-gradient(180deg, color-mix(in srgb, var(--surface-3) 96%, #fff), var(--surface-3)); border: 1px solid color-mix(in srgb, var(--line-bright) 92%, #fff); border-radius: 12px;
-  box-shadow: inset 0 1px 0 #ffffff24, 0 0 0 1px var(--bg-deep), 0 22px 48px #000000e0, 0 4px 12px #000a; }
+#stack { position: fixed; top: 56px; right: calc(var(--side-gap) + 8px); z-index: 25; width: calc(var(--stack-w) + 20px); display: grid; gap: 8px; padding: 8px 10px 10px; background: var(--panel); backdrop-filter: blur(6px); border: 1px solid var(--panel-edge); border-radius: 12px;
+  box-shadow: inset 0 1px 0 #ffffff24, 0 0 0 1px var(--bg-deep), 0 12px 34px #000a; }
 /* With several opponents the top seats have a row of details. The panel starts below that row instead of over their piles. */
 #match.many #stack, #match.many #storm { top: 80px; }
 #stack .head { display: flex; align-items: center; gap: 6px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent-2); }
@@ -590,7 +670,7 @@ html[data-motion="reduced"] #phase-strip .pill:hover .caret { animation: none; }
 .stack-item.awaiting .await { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 14px 6px 7px; border-radius: 0 0 8px 8px; text-align: center; background: linear-gradient(transparent, #070910e6 40%); font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #dfe8fa; }
 @keyframes awaiting { 50% { box-shadow: 0 0 26px #9fc0ff55, inset 0 0 30px #9fc0ff33; border-color: #d6e3ffdd; } }
 html[data-motion="reduced"] .stack-item.awaiting { animation: none; }
-#log { overflow-anchor: none; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; overflow-y: auto; flex: 1; min-height: 0; font-size: 12px; color: var(--muted); scrollbar-width: thin; }
+#log { overflow-anchor: none; background: var(--panel); backdrop-filter: blur(6px); border: 1px solid var(--panel-edge); box-shadow: inset 0 1px 0 #ffffff24, 0 0 0 1px var(--bg-deep); border-radius: 8px; padding: 6px 8px; overflow-y: auto; flex: 1; min-height: 0; font-size: 12px; color: var(--muted); scrollbar-width: thin; }
 .log-entry { padding: 2px 0; border-bottom: 1px solid var(--surface-2); display: flex; gap: 6px; align-items: flex-start; }
 .log-entry .thumb { width: 32px; border-radius: 3px; flex: none; cursor: pointer; }
 .log-entry.log-turn { align-items: center; gap: 8px; margin-top: 10px; padding: 3px 0; border-bottom: 0; color: var(--accent-2);
@@ -653,7 +733,7 @@ html:not([data-form="portrait"]) #zones.asking:not(.minimised) { padding-block: 
 .zone-gap { flex: 1; }
 .zone-find { width: 180px; font-size: 12.5px; padding: 6px 10px; }
 .zone-sort { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
-.zone-sort select { font: inherit; font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line-bright); border-radius: 7px; padding: 4px 8px; }
+.zone-sort .select-button { font-size: 12px; padding: 4px 8px 4px 10px; }
 .zone-fold { font-size: 12.5px; padding: 6px 13px; }
 /* The panel has the same shape for every zone: five cards across, scrolled. It does not grow with its contents. */
 /* The cards are bigger than on the board, because reading them is why the panel is open */
@@ -661,7 +741,7 @@ html:not([data-form="portrait"]) #zones.asking:not(.minimised) { padding-block: 
 /* A reveal opens in the same window as a zone, over the same dimmed board */
 .reveal-back { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: var(--scrim-deep); }
 .reveal-panel { max-height: 88vh; }
-/* A plain reveal has no bars. It is as wide as its cards, which grow into the space the board leaves them (dialogs.tsx useCardFit). */
+/* A plain reveal has no bars. It is as wide as its cards, which grow into the space the board leaves them (questions.tsx useCardFit). */
 .reveal-panel.bare { gap: 14px; width: fit-content; max-width: min(860px, 88vw); padding: 16px 8px; }
 .reveal-panel.bare header { display: block; padding: 0 10px; border: 0; text-align: center; }
 /* The heading wraps to the width of the cards instead of widening the window */
@@ -669,6 +749,7 @@ html:not([data-form="portrait"]) #zones.asking:not(.minimised) { padding-block: 
 /* At most five cards across, so a window with more cards is as wide as its rows and no wider */
 .reveal-panel.bare .cards { --fit: 1.45; display: flex; flex-wrap: wrap; justify-content: center; min-width: 240px; padding: 2px var(--glow);
   max-width: calc(5 * var(--card-w) * var(--fit) + 4 * 14px + 2 * var(--glow)); }
+.reveal-panel.bare .cards:has(.sideways) { max-width: calc(5 * var(--card-h) * var(--fit) + 4 * 14px + 2 * var(--glow)); }
 .reveal-panel.bare .cards .section { width: 100%; }
 .reveal-panel.bare footer { justify-content: center; gap: 10px; padding: 0 10px; border: 0; }
 .reveal-panel.bare footer > * { flex: 1; justify-content: center; max-width: 180px; height: 32px; padding-block: 0; }
@@ -749,22 +830,23 @@ html[data-motion="reduced"] #zoom.flipping > * { animation: none; }
 #zoom :is(.cond, .aw) .tick { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 #zoom .cond img.sym { width: 15px; height: 15px; }
 /* The same condition as a chip on its ability word in the rules text */
-#zoom .text .aw { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; font-style: normal; line-height: 1.5; padding: 0 7px; border-radius: 5px;
+#zoom .text .aw { display: inline-flex; align-items: center; gap: 5px; font-size: calc(11.5 * var(--zu, 1px)); font-weight: 700; font-style: normal; line-height: 1.5; padding: 0 calc(7 * var(--zu, 1px)); border-radius: 5px;
   border: 1px solid var(--line-bright); color: var(--muted); vertical-align: 1px; font-variant-numeric: tabular-nums; }
 #zoom .text .aw.met { background: var(--brass); border-color: color-mix(in srgb, var(--accent-2) 45%, #000); color: var(--on-brass); }
-/* The rules text has the card's own shape and size, so switching between it and the image with T moves nothing */
-#zoom.text-card .detail { position: relative; width: var(--zoom-w); aspect-ratio: 63 / 88; box-sizing: border-box; display: flex; flex-direction: column; gap: 5px;
-  padding: 6px; overflow: hidden; border: 7px solid #0b0d11; border-radius: 14px; font-size: 13px; line-height: 1.38;
+/* The rules text has the card's own shape and size, so switching between it and the image with T moves nothing.
+   --zu scales its text and spacing with the preview width, from the Small preview (280px) up; it never goes below 1px. */
+#zoom.text-card .detail { --zu: max(1px, calc(var(--zoom-w) / 280)); position: relative; width: var(--zoom-w); aspect-ratio: 63 / 88; box-sizing: border-box; display: flex; flex-direction: column; gap: 5px;
+  padding: 6px; overflow: hidden; border: 7px solid #0b0d11; border-radius: 14px; font-size: calc(13 * var(--zu)); line-height: 1.38;
   background: linear-gradient(165deg, color-mix(in srgb, var(--frame) 40%, #1b2029), color-mix(in srgb, var(--frame) 16%, #0d1016));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame) 55%, transparent), 0 10px 40px #000a; }
-#zoom.text-card .detail > header, #zoom.text-card .detail > .type { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 9px; border-radius: 6px;
+#zoom.text-card .detail > header, #zoom.text-card .detail > .type { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(5 * var(--zu)) calc(9 * var(--zu)); border-radius: 6px;
   background: color-mix(in srgb, var(--frame) 28%, #0d1016); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame) 45%, transparent); }
 #zoom.text-card .detail > header { justify-content: space-between; }
-#zoom.text-card .detail .name { font-size: 15.5px; line-height: 1.2; }
+#zoom.text-card .detail .name { font-size: calc(15.5 * var(--zu)); line-height: 1.2; }
 #zoom.text-card .detail .cost { white-space: nowrap; }
-#zoom.text-card .detail > .type { color: #dfe4ea; font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+#zoom.text-card .detail > .type { color: #dfe4ea; font-size: calc(12.5 * var(--zu)); font-weight: 600; line-height: 1.25; }
 #zoom.text-card .detail .type-line { flex: 1; }
-#zoom .detail .kind-chip, #zoom .detail .set { flex: none; font-size: 10px; font-weight: 700; line-height: 1; padding: 3px 5px; border-radius: 4px; }
+#zoom .detail .kind-chip, #zoom .detail .set { flex: none; font-size: calc(10 * var(--zu, 1px)); font-weight: 700; line-height: 1; padding: calc(3 * var(--zu, 1px)) calc(5 * var(--zu, 1px)); border-radius: 4px; }
 #zoom .detail .kind-chip { color: var(--accent-2); border: 1px solid var(--accent-2); }
 #zoom .detail .set { letter-spacing: .06em; color: #0d1016; background: #d8dbe0; }
 #zoom .detail .set[data-rarity="Uncommon"] { background: linear-gradient(135deg, #e4ecf2, #8fa3b3); }
@@ -772,47 +854,47 @@ html[data-motion="reduced"] #zoom.flipping > * { animation: none; }
 #zoom .detail .set[data-rarity="MythicRare"] { background: linear-gradient(135deg, #ffb070, #d0461e); }
 #zoom .detail .set[data-rarity="Special"] { background: linear-gradient(135deg, #d9c2ff, #8a5cd6); }
 #zoom .detail .kind-chip:empty, #zoom .detail .set:empty, #zoom:not(.text-card) .detail .foot { display: none; }
-#zoom.text-card .detail .from { flex: none; padding: 3px 10px; border-radius: 5px; background: var(--zone-glow); color: #15121c; font-size: 11.5px; font-weight: 700; }
+#zoom.text-card .detail .from { flex: none; padding: calc(3 * var(--zu)) calc(10 * var(--zu)); border-radius: 5px; background: var(--zone-glow); color: #15121c; font-size: calc(11.5 * var(--zu)); font-weight: 700; }
 #zoom.text-card .detail .text { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; white-space: normal;
   border-radius: 6px; background: #12161e; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame) 22%, transparent); }
-#zoom.text-card .text > * { padding: 7px 10px; }
+#zoom.text-card .text > * { padding: calc(7 * var(--zu)) calc(10 * var(--zu)); }
 #zoom.text-card .text > * + * { border-top: 1px solid #262e3b; }
 #zoom.text-card .text .rem { font-style: italic; color: var(--muted); }
-#zoom.text-card .text > .mode-option { position: relative; padding-left: 22px; }
+#zoom.text-card .text > .mode-option { position: relative; padding-left: calc(22 * var(--zu)); }
 #zoom.text-card .text > * + .mode-option { border-top: 0; padding-top: 0; }
-#zoom.text-card .text > .mode-option::before { content: '•'; position: absolute; left: 11px; }
-#zoom.text-card .text .kws { display: flex; flex-wrap: wrap; gap: 4px 5px; align-items: center; }
-#zoom.text-card .text .kw { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px;
+#zoom.text-card .text > .mode-option::before { content: '•'; position: absolute; left: calc(11 * var(--zu)); }
+#zoom.text-card .text .kws { display: flex; flex-wrap: wrap; gap: calc(4 * var(--zu)) calc(5 * var(--zu)); align-items: center; }
+#zoom.text-card .text .kw { font-size: calc(12 * var(--zu)); font-weight: 700; padding: calc(1 * var(--zu)) calc(8 * var(--zu)); border-radius: 999px;
   background: color-mix(in srgb, var(--frame) 18%, #1b212b); border: 1px solid color-mix(in srgb, var(--frame) 45%, transparent); }
 /* Changes the game made to the card's printed rules. Gained text is gold. Lost text is struck through and dimmed. */
-#zoom.text-card .text .change { font-style: normal; font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-left: 5px; color: var(--muted); }
+#zoom.text-card .text .change { font-style: normal; font-size: calc(9.5 * var(--zu)); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-left: 5px; color: var(--muted); }
 #zoom.text-card .text .kw:has(.change) { box-shadow: 0 0 0 1px var(--cost-changed); }
 #zoom.text-card .text .kw:has(.change) .change { color: var(--cost-changed); }
 #zoom.text-card .text .kw.lost { box-shadow: none; opacity: .6; }
 #zoom.text-card .text .kw.lost .change { color: var(--muted); }
 #zoom.text-card .text .lost > span:not(.change), #zoom .detail .text .struck { text-decoration: line-through; opacity: .6; }
 #zoom.text-card .text div.lost { color: var(--muted); }
-#zoom.text-card .text .kwrem { flex-basis: 100%; font-size: 11.5px; line-height: 1.35; color: var(--muted); font-style: italic; }
-#zoom.text-card .text .ab { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 9px; align-items: baseline; }
-#zoom.text-card .text .ac { font-size: 12px; font-weight: 700; padding: 1px 6px; border-radius: 5px; background: #1e2530; border: 1px solid var(--line-bright); white-space: nowrap; }
+#zoom.text-card .text .kwrem { flex-basis: 100%; font-size: calc(11.5 * var(--zu)); line-height: 1.35; color: var(--muted); font-style: italic; }
+#zoom.text-card .text .ab { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 calc(9 * var(--zu)); align-items: baseline; }
+#zoom.text-card .text .ac { font-size: calc(12 * var(--zu)); font-weight: 700; padding: calc(1 * var(--zu)) calc(6 * var(--zu)); border-radius: 5px; background: #1e2530; border: 1px solid var(--line-bright); white-space: nowrap; }
 #zoom.text-card .text .ab.long { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 #zoom.text-card .text .ab.long .ac { white-space: normal; justify-self: start; }
 /* Loyalty up is blue and loyalty down is orange-red, the same pair the P/T uses */
 #zoom.text-card .text .ac.plus { color: #7cc8ff; border-color: #7cc8ff73; }
 #zoom.text-card .text .ac.minus { color: var(--damage); border-color: #ff7a5973; }
-#zoom.text-card .text .notes { margin-top: auto; display: grid; gap: 2px; font-size: 11.5px; color: #c5cdd8; background: #0d1016; }
-#zoom.text-card .detail .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 30px; padding-right: 64px; }
-#zoom .detail .foot .chip { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #0d1016cc; border: 1px solid var(--line-bright); white-space: nowrap; }
+#zoom.text-card .text .notes { margin-top: auto; display: grid; gap: 2px; font-size: calc(11.5 * var(--zu)); color: #c5cdd8; background: #0d1016; }
+#zoom.text-card .detail .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: calc(30 * var(--zu)); padding-right: calc(64 * var(--zu)); }
+#zoom .detail .foot .chip { font-size: calc(11 * var(--zu, 1px)); font-weight: 700; padding: calc(1 * var(--zu, 1px)) calc(7 * var(--zu, 1px)); border-radius: 999px; background: #0d1016cc; border: 1px solid var(--line-bright); white-space: nowrap; }
 #zoom .detail .foot .counter { color: #7cc8ff; border-color: #7cc8ff66; }
 #zoom .detail .foot .damage { color: var(--damage); border-color: #ff7a5966; }
-#zoom.text-card .detail .pt { position: absolute; right: 5px; bottom: 4px; font-size: 17px; font-weight: 800; line-height: 1; padding: 5px 10px; border-radius: 7px;
+#zoom.text-card .detail .pt { position: absolute; right: 5px; bottom: 4px; font-size: calc(17 * var(--zu)); font-weight: 800; line-height: 1; padding: calc(5 * var(--zu)) calc(10 * var(--zu)); border-radius: 7px;
   font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--frame) 30%, #0d1016);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame) 65%, transparent), 0 2px 6px #000a; }
 #zoom.text-card .detail .pt i { font-style: normal; }
 #zoom.text-card .detail .pt [data-shift="up"] { color: #7cc8ff; }
 #zoom.text-card .detail .pt [data-shift="down"] { color: var(--damage); }
 /* A planeswalker's loyalty is drawn in a shield, as it is printed */
-#zoom.text-card .detail .pt.shield { width: 40px; padding: 7px 0 10px; border-radius: 0; text-align: center; background: #1c1f26; color: #fff;
+#zoom.text-card .detail .pt.shield { width: calc(40 * var(--zu)); padding: calc(7 * var(--zu)) 0 calc(10 * var(--zu)); border-radius: 0; text-align: center; background: #1c1f26; color: #fff;
   clip-path: polygon(0 0, 100% 0, 100% 70%, 50% 100%, 0 70%); box-shadow: inset 0 0 0 2px #cfd3da; }
 
 /* A card image's corner radius is about 4.5% of its width. So the rounding scales with the preview and hides the white corners behind it. */
@@ -852,12 +934,13 @@ html[data-motion="reduced"] #zoom.flipping > * { animation: none; }
 .shatter-glow.ring { width: 200px; height: 200px; box-sizing: border-box; border-radius: 50%; border: 1px solid rgba(222,234,255,.3); box-shadow: 0 0 14px rgba(168,198,255,.2), inset 0 0 14px rgba(168,198,255,.14); filter: blur(1.5px); }
 .shatter-glow.streak { width: 700px; height: 3px; border-radius: 50%; filter: blur(1.5px); background: linear-gradient(90deg, rgba(200,220,255,0), rgba(214,228,255,.55) 45%, rgba(255,250,240,.9) 50%, rgba(214,228,255,.55) 55%, rgba(200,220,255,0)); }
 #game-over { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; pointer-events: none; }
-#game-over .panel { display: flex; flex-direction: column; align-items: center; gap: 14px; pointer-events: auto; --metal: linear-gradient(180deg, #fff4d2 0%, #f5d27a 40%, #e8b73c 62%, #a3781a 100%); --rule: rgba(242,195,68,.65); }
-#game-over .panel.lose, #game-over .panel.draw, #game-over .panel.watched { --metal: linear-gradient(180deg, #f2f5f9 0%, #c7d0db 45%, #8f9aa9 72%, #5e6979 100%); --rule: rgba(170,185,205,.55); }
+#game-over .panel { display: flex; flex-direction: column; align-items: center; gap: 14px; pointer-events: auto; }
+#game-over :is(.panel, .to-result) { --metal: linear-gradient(180deg, #fff4d2 0%, #f5d27a 40%, #e8b73c 62%, #a3781a 100%); --rule: rgba(242,195,68,.65); }
+#game-over :is(.panel, .to-result):is(.lose, .draw, .watched) { --metal: linear-gradient(180deg, #f2f5f9 0%, #c7d0db 45%, #8f9aa9 72%, #5e6979 100%); --rule: rgba(170,185,205,.55); }
 #game-over .panel > * { animation: ending-rise .9s cubic-bezier(.2,.8,.2,1) both; }
 #game-over .panel > .word { animation-delay: .12s; }
 #game-over .panel > .rule { animation-delay: .3s; }
-#game-over .panel > .sub { animation-delay: .45s; }
+#game-over .panel > :is(.sub, .sub + .stage) { animation-delay: .45s; }
 #game-over .panel > .tally { animation-delay: .58s; }
 #game-over .panel > .actions { animation-delay: .7s; }
 #game-over .face { width: 88px; height: 88px; border-radius: 50%; background: var(--surface-2) center / cover; border: 2px solid rgba(242,195,68,.85); box-shadow: 0 0 0 4px #0a0d13, 0 14px 34px #000; }
@@ -865,8 +948,9 @@ html[data-motion="reduced"] #zoom.flipping > * { animation: none; }
   background: var(--metal); -webkit-background-clip: text; background-clip: text; color: transparent; }
 #game-over .rule { width: 240px; height: 1px; background: linear-gradient(90deg, transparent, var(--rule), transparent); }
 #game-over .sub { margin: 0; font-size: 13px; letter-spacing: .26em; text-transform: uppercase; color: #aeb8c6; }
-/* Which game of the match this was, shown above the result */
+/* Which game of the match this was, shown above the result. A campaign's second line is drawn the same way under it */
 #game-over .stage { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .24em; text-transform: uppercase; color: #aeb8c6; }
+#game-over .sub + .stage { text-align: center; }
 #game-over .tally { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 #game-over .tally-player { display: flex; align-items: center; gap: 9px; padding: 5px 12px 5px 5px; border-radius: 999px;
   background: #0d1016d9; border: 1px solid var(--line-bright); }
@@ -877,10 +961,22 @@ html[data-motion="reduced"] #zoom.flipping > * { animation: none; }
 #game-over .tally-player.champion .tally-won { color: #f5d27a; }
 #game-over .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 8px; }
 #game-over .actions button { padding: 9px 22px; }
-#game-over .actions .ask { flex-basis: 100%; margin: 0; text-align: center; }
-#game-over.viewing { place-items: end center; padding-bottom: 28px; }
+/* While the player looks over the final board, a bar with the result and the button back to it takes the phase pill's place on the divider.
+   Its negative margins keep the row at the pill's height, so the board does not move. */
+#game-over.viewing { position: relative; inset: auto; grid-area: phase; }
+#match:has(#game-over.viewing) #phase-strip .pill { opacity: 0; pointer-events: none; }
 #game-over.viewing .panel, #game-over:not(.viewing) .to-result { display: none; }
-#game-over .to-result { pointer-events: auto; padding: 9px 22px; box-shadow: 0 10px 30px #000c; }
+#game-over .to-result { display: flex; align-items: center; gap: 18px; height: 46px; margin-block: -4px; padding: 0 6px 0 22px; box-sizing: border-box; border-radius: 23px; pointer-events: auto;
+  background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid var(--rule); box-shadow: 0 10px 30px #000c; white-space: nowrap;
+  animation: bar-in .45s .2s cubic-bezier(.2,.8,.2,1) both, bar-ring 1.1s .65s ease-out; }
+#game-over .bar-word { font-family: Georgia, "Times New Roman", serif; font-size: 20px; font-weight: 700; line-height: 1; letter-spacing: .2em; text-transform: uppercase;
+  background: var(--metal); -webkit-background-clip: text; background-clip: text; color: transparent; }
+#game-over .bar-rule { width: 1px; height: 22px; background: linear-gradient(180deg, transparent, var(--rule), transparent); }
+#game-over .bar-stage { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; letter-spacing: .24em; text-transform: uppercase; color: #aeb8c6; }
+#game-over .to-result:has(.bar-stage:empty) .bar-rule, #game-over .bar-stage:empty { display: none; }
+#game-over .to-result button { height: 34px; padding: 0 18px; border-radius: 17px; }
+@keyframes bar-in { from { opacity: 0; transform: translateY(-12px); } }
+@keyframes bar-ring { from { box-shadow: 0 0 0 0 var(--rule), 0 10px 30px #000c; } to { box-shadow: 0 0 0 14px transparent, 0 10px 30px #000c; } }
 @keyframes ending-rise { from { opacity: 0; transform: translateY(10px); } }
 /* Your own win: striped light rotates slowly behind the portrait while the result is shown. Particles rise past it once.
    The panel is its own stacking context, so the light is behind everything in the panel and in front of the board. */
@@ -898,6 +994,7 @@ html[data-motion="reduced"] #game-over .win-rays { animation: none; opacity: .55
 html[data-motion="reduced"] #game-over .win-mote { display: none; }
 html[data-motion="reduced"] #match.ending > :not(#game-over) { transition: none; }
 html[data-motion="reduced"] #game-over .panel > * { animation-duration: 1ms; }
+html[data-motion="reduced"] #game-over .to-result { animation: none; }
 /* Corners scale with the card, so the square corners of a large card's scan do not show */
 .card { --radius: max(6px, calc(var(--card-w) * var(--fit, 1) * .05)); width: calc(var(--card-w) * var(--fit, 1)); height: calc(var(--card-h) * var(--fit, 1)); border-radius: var(--radius); position: relative; background: var(--surface-2); cursor: pointer; transition: transform .15s ease, box-shadow .15s ease, filter .3s ease, opacity .3s ease; flex: none; }
 /* A tapped card's shadow rotates with it, so its offset is turned the other way to keep the shadow below the card. Glow states keep the shadow through --lift. */
@@ -931,13 +1028,13 @@ html[data-motion="reduced"] .battlefield .card.flying:not(.tapped) { animation: 
 .card.noimg img { display: none; }
 /* Without its image a card is drawn as a small printed card, with a frame in its colour */
 .card, #zoom .detail { --frame: #9aa1ab; }
-:is(.card, #zoom .detail)[data-frame="W"] { --frame: #e8dfc0; }
-:is(.card, #zoom .detail)[data-frame="U"] { --frame: #5f9fd6; }
-:is(.card, #zoom .detail)[data-frame="B"] { --frame: #8a7d98; }
-:is(.card, #zoom .detail)[data-frame="R"] { --frame: #d9714f; }
-:is(.card, #zoom .detail)[data-frame="G"] { --frame: #5fa86a; }
-:is(.card, #zoom .detail)[data-frame="M"] { --frame: #d9b04e; }
-:is(.card, #zoom .detail)[data-frame="L"] { --frame: #a58d6b; }
+:is(.card, #zoom .detail)[data-frame="W"] { --frame: var(--frame-W); }
+:is(.card, #zoom .detail)[data-frame="U"] { --frame: var(--frame-U); }
+:is(.card, #zoom .detail)[data-frame="B"] { --frame: var(--frame-B); }
+:is(.card, #zoom .detail)[data-frame="R"] { --frame: var(--frame-R); }
+:is(.card, #zoom .detail)[data-frame="G"] { --frame: var(--frame-G); }
+:is(.card, #zoom .detail)[data-frame="M"] { --frame: var(--frame-M); }
+:is(.card, #zoom .detail)[data-frame="L"] { --frame: var(--frame-L); }
 .card.noimg .frame { --u: calc(var(--card-w) * var(--fit, 1) / 100); grid-template-rows: auto auto 1fr auto; gap: 0; padding: calc(var(--u) * 5);
   border: calc(var(--u) * 4) solid #0b0d11; background: linear-gradient(165deg, color-mix(in srgb, var(--frame) 42%, #1b2029), color-mix(in srgb, var(--frame) 18%, #0d1016));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame) 60%, transparent); font-size: calc(var(--u) * 10); color: #f2f4f7; }
@@ -1040,7 +1137,7 @@ html[data-motion="reduced"] .battlefield .card.flying:not(.tapped) { animation: 
 .charge::after { inset: 0; background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -14 64 54'><filter id='b' filterUnits='userSpaceOnUse' x='-12' y='-14' width='64' height='54'><feGaussianBlur stdDeviation='5'/></filter><g transform='translate(6 13) scale(.7)' opacity='.55'><path d='M2 19L20 2L38 19L20 8Z' fill='%23ff2a14' opacity='.6' filter='url(%23b)'/><path d='M2 19L20 2L38 19L20 8Z' fill='%23e8321f' stroke='%23ff5a3c' stroke-width='.6'/><path d='M6 18.3L20 3.7L34 18.3L20 6.2Z' fill='%23fff4ee'/></g><path d='M2 19L20 2L38 19L20 8Z' fill='%23ff2a14' opacity='.6' filter='url(%23b)'/><path d='M2 19L20 2L38 19L20 8Z' fill='%23e8321f' stroke='%23ff5a3c' stroke-width='.6'/><path d='M6 18.3L20 3.7L34 18.3L20 6.2Z' fill='%23fff4ee'/></svg>") center / contain no-repeat; }
 @keyframes charge-breathe { 0%, 100% { opacity: .75; } 50% { opacity: 1; } }
 html[data-motion="reduced"] .charge::before { animation: none; }
-.slot.charging > .card.attacking { outline: none; }
+.slot.charging > .card.attacking:not(.playable) { outline: none; }
 /* While attackers or blockers are declared, your creatures can be dragged. So a touch on one drags it instead of scrolling. */
 #match:is(.declaring-blocks, .declaring-attacks) #me .battlefield .card { touch-action: none; }
 body.dragging-block, body.dragging-block * { cursor: grabbing !important; }
@@ -1153,10 +1250,10 @@ html[data-motion="reduced"] .battlefield .card.barred .barred-mark { animation: 
 /* The turn banner replaces the phase pill instead of crossing the board, so it never covers the cards */
 #phase-strip .pill { transition: opacity .16s ease, background-color .15s ease, border-color var(--pill-ms) var(--pill-ease), box-shadow var(--pill-ms) var(--pill-ease); }
 #phase-strip.announcing .pill, #phase-strip.announcing .stops { opacity: 0; pointer-events: none; }
-/* Who goes first and how the game ended are shown in the middle of the board, so the pill is hidden for them too */
-html:has(#first-reveal, #coin-toss) #phase-strip .pill, #match:is(.starting, .ending) #phase-strip .pill { opacity: 0; pointer-events: none; }
+/* Who goes first, the opening hand and how the game ended are shown in the middle of the board, so the pill is hidden for them too */
+html:has(#first-reveal, #coin-toss) #phase-strip .pill, #match:is(.starting, .pregame, .ending) #phase-strip .pill { opacity: 0; pointer-events: none; }
 /* The opening hand is dealt and the mulligan is asked only after who goes first has been shown (match/board.ts) */
-#match.starting :is(#prompt, #hand .card) { visibility: hidden; }
+#match.starting :is(#prompt, #hand .card, .mate-hand .card) { visibility: hidden; }
 .turn-banner {
   /* Centred by layout, not by a half-width shift. turnbanner.ts rounds the margins to whole pixels, so its text stays sharp */
   position: absolute;
@@ -1183,6 +1280,7 @@ html:has(#first-reveal, #coin-toss) #phase-strip .pill, #match:is(.starting, .en
   animation: turn-in .32s cubic-bezier(.2,.8,.3,1), turn-out .26s ease-in 1.34s forwards;
 }
 .turn-banner .mugshot { flex: none; width: 36px; height: 36px; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 2px var(--on-brass); }
+.turn-banner .mugshot + .mugshot { margin-left: -22px; }
 .turn-banner span.mugshot { display: grid; place-items: center; background: var(--surface-3); color: var(--text); font-size: 15px; font-weight: 700; }
 .turn-banner b { font-size: 15px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
 
@@ -1207,7 +1305,7 @@ html:has(#match[hidden]) #coin-toss { display: none; }
 #coin-toss .coin-shadow { position: absolute; left: 10%; right: 10%; bottom: -30px; height: 24px; border-radius: 50%; background: #000; filter: blur(11px); opacity: .5; }
 #coin-toss p { margin: 0; font-size: 20px; font-weight: 600; text-align: center; opacity: 0; transition: opacity .3s; }
 #coin-toss.landed p { opacity: 1; }
-/* The question of who goes first opens under the coin that decided it. The coin shrinks in place, and the question and its answers fade in below (starter.ts). */
+/* The question of who goes first opens under the coin that decided it. The coin shrinks in place, and the question and its answers fade in below (firstplayer.ts). */
 #coin-toss.asking { cursor: auto; gap: 14px; }
 #coin-toss.asking .coin-scene { scale: .38; margin: -62px 0; }
 #coin-toss .first-ask { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--opening); }
@@ -1218,11 +1316,11 @@ html:has(#match[hidden]) #coin-toss { display: none; }
 #coin-toss :is(.first-answers, .first-seats) { display: flex; opacity: 0; translate: 0 8px; transition: opacity .4s .32s, translate .4s .32s ease-out; }
 #coin-toss.asking :is(h3, .first-answers, .first-seats) { opacity: 1; translate: 0 0; }
 /* Play and Draw look like the prompt's buttons they replace: one bar of two equal halves */
-#coin-toss .first-answers { gap: 2px; }
-#coin-toss .first-answers button { display: flex; align-items: center; justify-content: center; gap: 7px; width: 150px; min-height: 44px; padding: 0 12px; border-radius: 8px 4px 4px 8px;
+#coin-toss .first-answers, #opening .first-answers { gap: 2px; }
+:is(#coin-toss, #opening) .first-answers button { display: flex; align-items: center; justify-content: center; gap: 7px; width: 150px; min-height: 44px; padding: 0 12px; border-radius: 8px 4px 4px 8px;
   font-size: 14px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
-#coin-toss .first-answers button:not(.primary) { background: var(--surface-2); border-color: var(--line); color: var(--muted); border-radius: 4px 8px 8px 4px; }
-#coin-toss .first-answers button:not(.primary):hover { color: var(--text); }
+:is(#coin-toss, #opening) .first-answers button:not(.primary) { background: var(--surface-2); border-color: var(--line); color: var(--muted); border-radius: 4px 8px 8px 4px; }
+:is(#coin-toss, #opening) .first-answers button:not(.primary):hover:not(:disabled) { color: var(--text); }
 /* Each face can be picked, so it has the same ring as a pickable portrait on the table. The face under the pointer gets the pick ring, and every face shows the turn it would then play. */
 #coin-toss .first-seats { gap: 22px; }
 #coin-toss .first-seat { position: relative; display: grid; justify-items: center; gap: 8px; padding: 0; background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; }
@@ -1233,6 +1331,22 @@ html:has(#match[hidden]) #coin-toss { display: none; }
 #coin-toss .first-seat .turn { position: absolute; top: -4px; right: -6px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; font-style: normal;
   background: var(--surface-2); color: var(--muted); box-shadow: 0 0 0 1px var(--line-bright); opacity: 0; transition: opacity .15s; }
 #coin-toss .first-seats.pointing .turn { opacity: 1; }
+
+/* The opening hand's panel (opening.ts), drawn as the coin toss's. The hand itself is laid over its middle row (hand.css).
+   The title and the answers rows are the same height, so that row is at the middle of the window, where the hand is */
+#opening { position: fixed; inset: 0 calc(var(--side-w) + 16px) 0 0; z-index: 68; display: grid; place-content: center; justify-items: center;
+  grid-template-rows: 76px calc(var(--open-w) * 88 / 63 + 12px) 76px; gap: 14px; background: radial-gradient(closest-side, #070910d9, #07091000); animation: backdrop-in .25s ease-out; }
+#opening.closing { animation: backdrop-out .25s ease-in forwards; }
+/* Following the coin toss's panel, the backdrop is already dark, so it does not fade in a second time */
+#match:has(#coin-toss) #opening { animation: none; }
+#opening h3 { align-self: end; margin: 0 0 14px; font-size: 26px; font-weight: 700; text-align: center; text-shadow: 0 1px 8px #000; }
+#opening h3 small { display: block; margin-top: 4px; font-size: 14px; font-weight: 600; color: var(--muted); text-shadow: none; }
+#opening :is(.first-answers, .others) { display: flex; align-self: start; }
+#opening button.pressed { animation: pressed .18s ease-out; }
+#opening .others { gap: 12px; }
+#opening .other { display: flex; align-items: baseline; gap: 8px; padding: 7px 14px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line-bright); }
+#opening .other span { color: var(--muted); font-size: 13px; }
+#opening .other span:empty { display: none; }
 #coin-toss .first-seat.lit .turn { background: var(--brass); color: var(--on-brass); box-shadow: none; }
 /* The who-goes-first message needs no click, so the mulligan prompt under it can be answered at once */
 #first-reveal { position: fixed; inset: 0 calc(var(--side-w) + 16px) 0 0; z-index: 70; pointer-events: none; display: grid; place-content: center; justify-items: center; gap: 22px;
@@ -1258,9 +1372,9 @@ html[data-motion="reduced"] #coin-toss, html[data-motion="reduced"] #coin-toss *
 /* The banner rests with no transform, so its text is drawn afresh instead of as a scaled picture */
 @keyframes turn-in { from { opacity: 0; transform: translateY(-14px); } 60% { opacity: 1; transform: translateY(2px); } }
 @keyframes turn-out { to { opacity: 0; } }
-/* A hit on your own life shakes the board. Deep red spreads in from the edges and then fades. */
-#match.hit { animation: hit-shake .32s ease-out; }
-#match.hit-hard { animation: hit-shake-hard .42s ease-out; }
+/* A hit on your own life shakes the board, and a hit on another player shakes only their portrait. Deep red spreads in from the edges and then fades. */
+#match.hit, .avatar.hit { animation: hit-shake .32s ease-out; }
+#match.hit-hard, .avatar.hit-hard { animation: hit-shake-hard .42s ease-out; }
 @keyframes hit-shake { 25%, 75% { transform: translate(1.5px, -1px); } 50% { transform: translate(-2px, 1px); } }
 @keyframes hit-shake-hard { 20%, 70% { transform: translate(3px, -1.5px); } 45% { transform: translate(-4px, 2px); } 90% { transform: translate(1px, -.5px); } }
 .hit-flash { --hit: .85; position: fixed; inset: 0; z-index: 80; overflow: hidden; pointer-events: none; animation: hit-linger 1.2s ease-out forwards;
@@ -1278,9 +1392,7 @@ html[data-motion="reduced"] .hit-flash::before { animation: none; }
 @keyframes hit-wash { from { opacity: 0; } 25% { opacity: 1; } to { opacity: 0; } }
 /* Another player's hit uses the same red edge, limited to the part of the screen near their portrait */
 .hit-flash.near { mask-image: radial-gradient(circle at var(--at), #000 0 20%, transparent 46%); }
-/* The hit also shows as a ring round the portrait. Only the portrait shakes, with the same shake. */
-.avatar.hit { animation: hit-shake .32s ease-out; }
-.avatar.hit-hard { animation: hit-shake-hard .42s ease-out; }
+/* The hit also shows as a ring round the portrait */
 .avatar-hit { position: absolute; inset: -22px; border-radius: 50%; pointer-events: none;
   background: radial-gradient(circle, transparent 56%, rgba(255,122,89,.55) 64%, transparent 78%); animation: hit-wash .55s ease-out forwards; }
 html[data-motion="reduced"] .avatar.hit, html[data-motion="reduced"] .avatar.hit-hard { animation: none; }
@@ -1291,31 +1403,93 @@ html[data-motion="reduced"] .avatar.hit, html[data-motion="reduced"] .avatar.hit
 #stack .stack-item.highlighted { outline: 3px solid var(--pick); }
 
 /* A one-pixel highlight along the top edge makes a dark panel look raised instead of sunken */
-#log, .zone-panel { box-shadow: inset 0 1px 0 #ffffff12; }
+.zone-panel { box-shadow: inset 0 1px 0 #ffffff12; }
 
-/* Planechase: the face-up planes are in a dock over the divider, with the die beside them. The plane's art tints the table. */
-#plane-dock { position: absolute; left: 16px; z-index: 6; display: flex; gap: 10px; align-items: stretch; padding: 8px;
-  background: #0e1219e6; border: 1px solid var(--line-bright); border-radius: 10px; box-shadow: 0 12px 30px #000b; }
-#plane-dock .planes { display: flex; gap: 6px; }
-#plane-dock .plane { width: 150px; aspect-ratio: 88 / 63; border-radius: 6px; overflow: hidden; position: relative; cursor: zoom-in; background: var(--surface-2); }
-/* Plane and scheme cards are printed sideways, so they are rotated to landscape */
-#plane-dock .plane img, .scheme img { position: absolute; left: 50%; top: 50%; width: 71.6%; height: 139.7%; object-fit: cover; transform: translate(-50%, -50%) rotate(90deg); }
-#plane-dock .plane-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 6px 3px; font-size: 11px; font-weight: 700; background: linear-gradient(180deg, transparent, #000000d0 45%); }
-#plane-dock .plane-side { display: grid; align-content: space-between; gap: 6px; width: 150px; }
-#plane-dock .plane-from { margin: 0; color: var(--muted); font-size: 11.5px; }
-#plane-dock .die-button { width: 100%; }
-#plane-dock .die-button:not(:disabled) { background: var(--brass); border-color: var(--accent-2); color: var(--on-brass); font-weight: 650; }
-#match.planar::before { content: ''; position: absolute; inset: 0; background: var(--plane-art) center / cover no-repeat; opacity: .12; pointer-events: none; z-index: 0; }
+/* Planechase: the face-up planes are cards at the left end of the phase strip, in line with the pill, with the planar die on the corner */
+#match { --plane-w: clamp(96px, 10.4vw, 150px); }
+/* With more than two players the seats fill the space beside the strip */
+#match:is(.many, .quads, .tabbed) { --plane-w: 104px; }
+#plane-dock { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); z-index: 6; }
+#plane-dock .planes { display: flex; }
+/* A violet edge in the die preview's colours. It is outside the card's own size. */
+#plane-dock .plane { box-sizing: content-box; width: var(--plane-w); aspect-ratio: 88 / 63; margin: -3px; border: 3px solid transparent; border-radius: 10px; overflow: hidden; position: relative; cursor: pointer; box-shadow: 0 4px 12px #000a;
+  background: linear-gradient(var(--surface-2) 0 0) padding-box, linear-gradient(165deg, #4d4a9e, #3d327f 60%, #35286f) border-box; }
+/* Two planes overlap, like a spread of cards. The one hovered comes to the front. */
+#plane-dock .plane + .plane { margin-left: calc(var(--plane-w) * -.7 - 3px); transform: translateY(14px); }
+#plane-dock .plane:has(+ .plane) { transform: translateY(-14px); }
+#plane-dock .plane:hover { z-index: 1; }
+/* A plane is printed sideways, so it is rotated to landscape */
+#plane-dock .plane img, .editor-shell.planar .tile img { max-width: none; position: absolute; left: 50%; top: 50%; width: 71.6%; height: 139.7%; object-fit: cover; transform: translate(-50%, -50%) rotate(90deg); }
+/* The card shows its own name. The label is for a card with no picture. */
+#plane-dock .plane-name { position: absolute; inset: 0; display: grid; opacity: 0; place-items: center; padding: 6px; text-align: center; font-size: 11px; font-weight: 700; }
+#plane-dock .plane.noimg .plane-name { opacity: 1; }
+#plane-dock .plane.noimg img { display: none; }
+#plane-dock .die-button { position: absolute; right: -8px; bottom: -8px; z-index: 2; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-radius: 10px; background: var(--bg); border: 1px solid var(--line-bright); color: var(--text); }
+#plane-dock:has(.plane + .plane) .die-button { bottom: -22px; }
+#plane-dock .die-button .cube { width: 29px; height: 29px; }
+/* The marks are a little thicker at this size, so they stay readable */
+#plane-dock .die-button .marks { stroke-width: 2.3; }
+#plane-dock .die-button[aria-disabled="true"] { cursor: default; }
+#plane-dock .die-button[aria-disabled="true"] .cube { opacity: .45; }
+#plane-dock .die-button:not([aria-disabled="true"]):hover { border-color: var(--accent-2); }
+#plane-dock .die-button.playable { outline: 2px solid var(--playable, #66ccff); outline-offset: 0; }
+/* The planar die is previewed as its rules text: the die in front of a rift, then a row for each result */
+#zoom:not(.die) .rift, #zoom.die .detail > :is(.type, .foot) { display: none; }
+#zoom.die .detail { --frame: #6a5aa8; aspect-ratio: auto; }
+#zoom .rift { position: relative; flex: none; height: 176px; border-radius: 6px; overflow: hidden; background: radial-gradient(60% 80% at 50% 50%, #0f2a3a 0%, #080b18 70%); }
+#zoom .rift > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+#zoom .rift .clouds { mix-blend-mode: screen; opacity: .55; }
+#zoom .rift .rays { background: repeating-conic-gradient(from 8deg at 50% 50%, #a9d8ff16 0 3deg, transparent 3deg 13deg); mask: radial-gradient(60% 90% at 50% 50%, #000, transparent); }
+#zoom .rift .halo { background: radial-gradient(46% 100% at 50% 50%, #5a7cff80 0%, #5f3fd045 50%, transparent 100%); }
+#zoom .rift > .tear { inset: -60px 0; height: auto; background: radial-gradient(21% 60% at 50% 50%, #f6fcff 0%, #a9e6ff 20%, #4f86e6b8 46%, transparent 100%); filter: blur(6px); transform: rotate(24deg); }
+#zoom .rift .stars { background: radial-gradient(1px 1px at 8% 20%, #fff, transparent), radial-gradient(1.4px 1.4px at 18% 72%, #dcd3ff, transparent), radial-gradient(1px 1px at 27% 38%, #fff9, transparent), radial-gradient(1px 1px at 34% 86%, #fff, transparent),
+  radial-gradient(1.6px 1.6px at 71% 16%, #fff, transparent), radial-gradient(1px 1px at 78% 64%, #fff, transparent), radial-gradient(1.2px 1.2px at 87% 34%, #cfc4ff, transparent), radial-gradient(1px 1px at 93% 80%, #fff, transparent); }
+#zoom .rift .edge { background: radial-gradient(70% 85% at 50% 50%, transparent 40%, #04030ae0 100%); }
+#zoom .rift > .cube { inset: 18px 0; height: calc(100% - 36px); filter: drop-shadow(0 0 16px #b79bff66) drop-shadow(0 12px 10px #000c); }
+.cube .faces path { stroke: #8d8268; stroke-linejoin: round; }
+.cube .f-top { fill: #fbf8f0; }
+.cube .f-left { fill: #e6dfcf; }
+.cube .f-right { fill: #c8bfa9; }
+.cube .marks { fill: none; stroke: #1a1712; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.die-row { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 11px; align-items: start; }
+.die-row.blank { align-items: center; }
+.die-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.die-head b { font-size: 14px; }
+#zoom.die .odds { font-weight: 600; font-variant-numeric: tabular-nums; }
+.die-chip { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #f1ece0; color: #1a1712; box-shadow: inset 0 -3px 0 #cfc5ae; }
+.die-chip .g { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.blank > .die-chip { background: #cfc9bb; color: #857d6b; }
+#zoom.die .why { color: var(--muted); font-style: italic; }
+#zoom.die .what .sym { width: 14px; height: 14px; vertical-align: -2px; }
+/* The waiting chip is cut short where it would reach the planes */
+#match.planar { --plane-end: calc(var(--plane-w) + 34px); }
+#match.planar:has(.plane + .plane) { --plane-end: calc(var(--plane-w) * 1.3 + 34px); }
+#match.planar #phase-strip .waiting { max-width: max(84px, calc((100vw - var(--side-gap) - 4px) / 2 - 250px - var(--plane-end))); }
+#match.planar #phase-strip .waiting .who { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#match.planar #phase-strip .waiting > :is(.glyph, b) { flex: none; }
+@media (max-width: 1400px) {
+  #match.planar #phase-strip .waiting { right: calc(100% + 16px); max-width: max(84px, calc((100vw - var(--side-gap) - 4px) / 2 - 216px - var(--plane-end))); }
+}
+/* There is room only for the chip's icon and time */
+@media (max-width: 1100px) {
+  #match, #match:is(.many, .quads, .tabbed) { --plane-w: 84px; }
+  #match.planar #phase-strip .waiting { padding: 0 8px; }
+  #match.planar #phase-strip .waiting .who { display: none; }
+}
+/* The day and night medal goes to the other end of the strip */
+#match.planar #sky { justify-self: end; margin: 0 25px 0 0; }
 .zone-tile.hidden-deck { cursor: default; }
 
 /* Archenemy: a brass tag next to the name and the ongoing schemes in a row under the seat. A scheme set in motion is shown large. */
 .role-tag { margin-left: 6px; font-size: 10px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; padding: 1px 6px; border-radius: 4px; background: var(--brass); color: var(--on-brass); vertical-align: middle; }
 .schemes-ongoing:empty { display: none; }
 .schemes-ongoing { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
-.scheme { width: 72px; aspect-ratio: 88 / 63; border-radius: 5px; overflow: hidden; position: relative; cursor: zoom-in; background: var(--surface-2); box-shadow: 0 3px 8px #0009, inset 0 0 0 1px #ffffff2a; }
+.scheme { width: 72px; aspect-ratio: 88 / 63; border-radius: 5px; overflow: hidden; position: relative; background: var(--surface-2); box-shadow: 0 3px 8px #0009, inset 0 0 0 1px #ffffff2a; }
+/* A scheme is printed upright. Its small tile shows only the art. */
+.scheme img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 28%; }
 .scheme .scheme-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 4px 2px; font-size: 8.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(180deg, transparent, #000000d0 45%); }
 .scheme-reveal { position: absolute; inset: 0; z-index: 30; display: grid; place-items: center; align-content: center; gap: 12px; background: var(--scrim); pointer-events: none; }
-.scheme-reveal .scheme.big { width: min(420px, 80vw); }
+.scheme-reveal .scheme.big { width: min(320px, 70vw); aspect-ratio: 63 / 88; }
 .scheme-reveal .scheme.big .scheme-name { font-size: 15px; padding: 14px 10px 6px; }
 .scheme-reveal p { margin: 0; color: var(--text); font-size: 15px; }
 /* Why a dragged block was refused, shown where the card was dropped */

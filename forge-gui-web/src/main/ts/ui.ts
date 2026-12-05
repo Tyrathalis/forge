@@ -26,6 +26,8 @@ export interface UiState {
   zonesMinimised: boolean;
   /** The id of the request collapsed to a bar so the board is visible. It is still open. */
   requestFolded: number | null;
+  /** Where the player last clicked a card, where a spell's optional costs then open. */
+  cardClickedAt: { x: number; y: number } | null;
   /** Filters the open zone to cards whose name contains this text, in lower case. */
   zoneSearch: string;
   zoneSort: ZoneSort;
@@ -41,7 +43,7 @@ export interface UiState {
   /** The concede confirmation is open, from the game menu or its shortcut. */
   concedeAsk: boolean;
   /** The game menu behind the prompt's ⋯ button, or a dialog opened from it. */
-  gameMenu: 'menu' | 'stops' | 'decisions' | 'dev' | 'devSetup' | null;
+  gameMenu: 'menu' | 'stops' | 'decisions' | 'excludedSets' | 'dev' | 'devSetup' | null;
   /** The host stores the macro but does not report its state. The page tracks whether one is being recorded or is ready. */
   macro: 'none' | 'recording' | 'recorded';
   /** The volume control beside the options button is open. */
@@ -51,6 +53,8 @@ export interface UiState {
   /** The play choice whose game kinds the start page shows. It is kept so that going back from a table returns there. */
   menuChoice: 'play' | 'friends' | null;
   picker: Picker | null;
+  /** The seat whose planar deck the editor was opened for. */
+  planarSeat: number | null;
   /** The deck finder opened from the start page with no seat, and the format it lists. A hello does not close it. */
   browse: { format: string } | null;
   /** The open importer, and where it was opened from: a seat's deck finder, the start page, or the editor. */
@@ -88,6 +92,7 @@ export const ui: UiState = {
   openZones: new Set(),
   zonesMinimised: false,
   requestFolded: null,
+  cardClickedAt: null,
   zoneSearch: '',
   zoneSort: 'order',
   zoneChoice: null,
@@ -103,6 +108,7 @@ export const ui: UiState = {
   renaming: false,
   menuChoice: null,
   picker: null,
+  planarSeat: null,
   browse: null,
   importer: null,
   spectate: false,
@@ -119,7 +125,7 @@ export const ui: UiState = {
   seatsOpen: false,
   seenOnField: new Map(),
   menuSheet: null,
-  // The campaigns add their own fields when they load (campaign/register.tsx)
+  // The campaign modes add their own fields when they load (each mode's register.tsx)
 } as UiState;
 
 let redraw: () => void = () => {};
@@ -180,7 +186,6 @@ export function transition(update: () => void | Promise<void>, still: () => void
   running.finished.finally(() => { for (const key of Object.keys(marks)) delete root.dataset[key]; });
 }
 
-/** Changes the UI state and schedules a redraw. */
 export function changeUi(change: (state: UiState) => void): void {
   change(ui);
   redraw();
@@ -197,6 +202,7 @@ export function resetMatchUi(): void {
   ui.openZones.clear();
   ui.zonesMinimised = false;
   ui.requestFolded = null;
+  ui.cardClickedAt = null;
   ui.zoneSearch = '';
   ui.zoneSort = 'order';
   ui.zoneChoice = null;

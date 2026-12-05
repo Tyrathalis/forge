@@ -1,20 +1,130 @@
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, FunctionComponent, RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { imageUrl, skinIconUrl } from '../images';
 import { artUrl } from '../sleeves';
 import type { Actions } from '../actions';
 import type { Model } from '../model';
-import type { CampaignBar as Bar, PrefRow } from '../protocol';
+import type { Balance, CampaignBar as Bar, Figure, PrefRow, Reward } from '../protocol';
 import { t, formatNumber, type TextKey } from '../text';
 import { backStep, HeadControls, PageHeader, PhoneHead, SetupHead, WAY_NAMES } from '../header';
 import { isPortrait } from '../form';
 import { ICONS, Icon } from '../icons';
 import { changeUi, eased, type UiState } from '../ui';
-import { Reveal, type Owed } from './reward';
 import { Backdrop } from '../dialog';
+import { reducedMotion } from '../dom';
+import { useDismiss } from '../hooks';
 
-export function Purse({ icon, n, label }: { icon: string; n: number; label: string }) {
-  return <span class="cq-coin" data-icon={icon} title={label}><img alt={label} src={skinIconUrl(icon)} /><b>{formatNumber(n)}</b></span>;
+/** The amounts a reveal has not shown yet, by the icon of the balance they were paid into. */
+export type Owed = Record<string, number>;
+
+export interface RevealProps { reward: Reward; onOwed: (owed: Owed) => void; done: () => void }
+
+/** The marks that give an element a term tooltip, when it has a text. */
+export const explained = (name: string, text?: string | null) => (text ? { 'data-term': name, 'data-tip': text, tabIndex: 0 } : {});
+
+/** drawGlyph draws the glyph in place of the skin's icon, for a mode with icons of its own. counted makes a change count up or down (useTally). */
+export function Purse({ icon, n, label, text, glyph, term, drawGlyph, counted }: {
+  icon: string; n: number; label: string; drawGlyph?: (name: string) => ComponentChildren; counted?: boolean;
+} & Partial<Pick<Balance, 'text' | 'glyph' | 'term'>>) {
+  const coin = useRef<HTMLSpanElement>(null);
+  const [shown, counting] = useTally(icon, n, !!counted, coin);
+  // A text such as life out of its maximum starts with the amount, which counts in its place
+  const amount = text != null ? (shown === n ? text : text.replace(formatNumber(n), formatNumber(shown))) : formatNumber(shown);
+  return (
+    <span ref={coin} class={counting ? 'camp-coin counting' : 'camp-coin'} data-icon={icon} title={term ? undefined : label} role={glyph ? 'img' : undefined}
+      aria-label={glyph ? `${label}: ${amount}` : undefined} {...explained(label, term)}>
+      {glyph ? drawGlyph?.(glyph) ?? <Icon d={ICONS[glyph as keyof typeof ICONS]} /> : <img alt={label} src={skinIconUrl(icon)} />}
+      <b>{amount}</b>
+    </span>
+  );
+}
+
+const COIN_FLIGHT_MS = 500;
+const COIN_GAP_MS = 50;
+/** libgdx's pow3Out, which the mobile client animates with. */
+const pow3Out = (p: number) => 1 - (1 - p) ** 3;
+// The amount each counted balance last went to, by icon. It outlives the bar, so a bar drawn again counts what changed while it was gone
+const tallies = new Map<string, number>();
+// Where the coins of a change fly from, by balance icon, while something on the page shows that change
+const coinSources = new Map<string, Element>();
+
+/** Forgets the counted amounts, so the next bar shows its balances as they are. A mode calls it when its save closes. */
+export function forgetTallies(): void {
+  tallies.clear();
+}
+
+/** Makes the coins of a change to the balance with that icon fly from el, or with null from the middle of the page again. */
+export function coinsFrom(icon: string, el: Element | null): void {
+  if (el) coinSources.set(icon, el);
+  else coinSources.delete(icon);
+}
+
+/**
+ * The amount a balance shows and whether it is counting. When counted, coins fly into the balance for a gain or out of it for a loss,
+ * as the mobile client's run bar does, and the amount steps a share of the change as each coin lands or leaves. The first amount shows as it is.
+ */
+function useTally(icon: string, n: number, counted: boolean, coin: RefObject<HTMLElement>): [number, boolean] {
+  const [shown, setShown] = useState(() => (counted ? tallies.get(icon) ?? n : n));
+  const [counting, setCounting] = useState(false);
+  const now = useRef(shown);
+  useEffect(() => {
+    if (!counted) return;
+    const from = tallies.get(icon);
+    tallies.set(icon, n);
+    const steps = from === undefined || from === n || reducedMotion() ? [] : flyCoins(icon, coin.current!, n - from);
+    if (!steps.length) {
+      now.current = n;
+      setShown(n);
+      setCounting(false);
+      return;
+    }
+    const start = now.current;
+    const timers = steps.map((at, k) => window.setTimeout(() => {
+      now.current = Math.round(start + (n - start) * (k + 1) / steps.length);
+      setShown(now.current);
+      setCounting(k + 1 < steps.length);
+    }, at));
+    setCounting(true);
+    return () => timers.forEach(clearTimeout);
+  }, [n, counted]);
+  return [counted ? shown : n, counted && counting];
+}
+
+/**
+ * Flies 3 to 8 copies of a balance's picture from its source into it for a gain, or out of it for a loss, each rising on an arc.
+ * Returns when each coin reaches the balance or leaves it, in ms from now, or nothing when the bar has nowhere for them to go.
+ */
+function flyCoins(icon: string, coin: HTMLElement, change: number): number[] {
+  const to = coin.firstElementChild!.getBoundingClientRect();
+  // A bar that hides its balances, as some Rogue pages do, has nowhere for the coins to go
+  if (!to.width) return [];
+  const source = coinSources.get(icon);
+  const from = source?.isConnected ? source.getBoundingClientRect() : null;
+  const midX = from ? from.left + from.width / 2 : innerWidth / 2;
+  const midY = from ? from.top + from.height / 2 : innerHeight * .4;
+  const barX = to.left + to.width / 2, barY = to.top + to.height / 2;
+  const coins = Math.max(3, Math.min(8, Math.abs(change)));
+  const steps: number[] = [];
+  for (let c = 0; c < coins; c++) {
+    steps.push(c * COIN_GAP_MS + (change > 0 ? COIN_FLIGHT_MS : 0));
+    const spread = (c - coins / 2) * 12;
+    const out = { x: midX + spread, y: midY, scale: 1.6 };
+    const bar = { x: barX, y: barY, scale: 1 };
+    const [a, b] = change > 0 ? [out, bar] : [bar, out];
+    const mote = coin.firstElementChild!.cloneNode(true) as HTMLElement;
+    mote.classList.add('camp-mote');
+    mote.setAttribute('aria-hidden', 'true');
+    mote.dataset.icon = icon;
+    mote.style.opacity = '0';
+    document.body.append(mote);
+    const frames = Array.from({ length: 13 }, (_, i) => {
+      const p = i / 12, e = pow3Out(p);
+      const x = a.x + (b.x - a.x) * e, y = a.y + (b.y - a.y) * e - 40 * Math.sin(Math.PI * p);
+      return { transform: `translate(${x}px, ${y}px) scale(${a.scale + (b.scale - a.scale) * e})`, opacity: 1 };
+    });
+    mote.animate(frames, { duration: COIN_FLIGHT_MS, delay: c * COIN_GAP_MS }).finished.then(() => mote.remove(), () => mote.remove());
+  }
+  return steps;
 }
 
 export const balance = (bar: Bar | null, icon: string): number => bar?.balances.find(b => b.icon === icon)?.amount ?? 0;
@@ -28,6 +138,26 @@ export function capBalance(icon: string, most: number | null): void {
   if (most === null) ceilings.delete(icon);
   else ceilings.set(icon, most);
   redrawBar();
+}
+
+/** Animates an amount from a card to the bar's balance with that icon. The bar counts the amount when it arrives. */
+export function flyShards(from: DOMRect, arrived: () => void, icon: string): void {
+  const coin = document.querySelector(`.camp-purse .camp-coin[data-icon="${icon}"]`);
+  const to = coin?.getBoundingClientRect();
+  if (!to || reducedMotion()) {
+    arrived();
+    return;
+  }
+  // The mote is the balance's own picture, which is a skin image or a drawn glyph
+  const mote = coin!.firstElementChild!.cloneNode(true) as HTMLElement;
+  mote.classList.add('camp-mote');
+  mote.setAttribute('aria-hidden', 'true');
+  mote.dataset.icon = icon;
+  document.body.append(mote);
+  const x0 = from.left + from.width / 2, y0 = from.top + from.height * .4;
+  mote.animate([{ transform: `translate(${x0}px, ${y0}px) scale(1.4)`, opacity: 1 },
+    { transform: `translate(${to.left + 14}px, ${to.top + to.height / 2}px) scale(.8)`, opacity: .9 }],
+    { duration: 600, easing: 'cubic-bezier(.5,0,.3,1)' }).finished.then(() => { mote.remove(); arrived(); }, () => mote.remove());
 }
 
 // The new items each tab has shown, by save and tab. A save's first bar counts as shown, so only what arrives while it is open is marked
@@ -49,14 +179,22 @@ ${tab}`;
 /**
  * The bar shared by every page of a campaign. It shows the save's name and line, the mode's tabs, the balances and the back button.
  * extra is a dev tool: a control beside the balances, or on a phone a row of the header's menu.
+ * disabledTabs holds the tabs that cannot be opened, with why. lineTerm is the text of the line's tooltip.
+ * more draws the mode's own menu in place of Preferences: the panel its button opens, or on a phone rows of the header's menu.
+ * glyph draws a balance's glyph, and moreIcon the icon of the menu's button, for a mode with icons of its own. counted makes the balances count their changes.
  */
-export function CampaignBar<Tab extends string>({ bar, tabs, tab, setTab, held, extra, prefs, leave, under }: {
+export function CampaignBar<Tab extends string>({ bar, tabs, tab, setTab, lead, disabledTabs, held, extra, prefs, more, leave, under, lineTerm, glyph, moreIcon, counted }: {
   bar: Bar; tabs: [Tab, TextKey][]; tab: Tab; setTab: (tab: Tab) => void;
+  lead?: (tab: Tab) => ComponentChildren; disabledTabs?: Partial<Record<Tab, string>>;
   /** The amounts a reward reveal has not shown yet, by balance icon. The server's balances already include them, so the bar subtracts them. */
   held: Record<string, number>;
-  extra?: ComponentChildren; prefs?: () => void; leave: () => void; under: boolean;
+  extra?: ComponentChildren; prefs?: () => void; more?: (close: () => void) => ComponentChildren; leave: () => void; under: boolean; lineTerm?: string;
+  glyph?: (name: string) => ComponentChildren; moreIcon?: ComponentChildren; counted?: boolean;
 }) {
   const strip = useRef<HTMLElement>(null);
+  const purse = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState(false);
+  useDismiss(menu, purse, () => setMenu(false));
   const [, redraw] = useState(0);
   useEffect(() => {
     redrawBar = () => redraw(n => n + 1);
@@ -65,33 +203,41 @@ export function CampaignBar<Tab extends string>({ bar, tabs, tab, setTab, held, 
   // A tab opened from a page, such as Change on the map, may be scrolled out of a narrow strip
   useEffect(() => { strip.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [tab]);
   const nav = (
-    <nav class="cq-tabs" ref={strip}>
+    <nav class="camp-tabs" ref={strip}>
       {tabs.map(([id, name]) => (
-        <button key={id} class="cq-tab" data-tab={id} aria-current={id === tab ? 'page' : undefined} onClick={() => setTab(id)}>
-          {t(name)}{unseen(bar, id, id === tab) && <span class="new-card">{t('lblNew')}</span>}{id === tab && <span class="cq-tab-line" />}
+        <button key={id} class="camp-tab" data-tab={id} aria-current={id === tab ? 'page' : undefined} disabled={!!disabledTabs?.[id]} title={disabledTabs?.[id]}
+          onClick={() => setTab(id)}>
+          {lead?.(id)}{t(name)}{unseen(bar, id, id === tab) && <span class="new-card">{t('lblNew')}</span>}{id === tab && <span class="camp-tab-line" />}
         </button>
       ))}
     </nav>
   );
-  const balances = bar.balances.map(b => <Purse key={b.icon} icon={b.icon} n={Math.min(b.amount - (held[b.icon] ?? 0), ceilings.get(b.icon) ?? Infinity)} label={b.label} />);
+  const balances = bar.balances.map(b => <Purse key={b.icon} {...b} n={Math.min(b.amount - (held[b.icon] ?? 0), ceilings.get(b.icon) ?? Infinity)} drawGlyph={glyph} counted={counted} />);
+  const line = <span {...explained(bar.line, lineTerm)}>{bar.line}</span>;
   if (isPortrait()) {
     return (
       <PhoneHead back={{ label: t('lblBack'), go: leave }} title={bar.name} inert={under} tabs={nav}
-        line={<><span class="cq-purse">{balances}</span><span>{bar.line}</span></>}
-        more={close => prefs && <button role="menuitem" onClick={() => { close(); prefs(); }}><Icon d={ICONS.sliders} />{t('Preferences')}</button>}
+        line={<><span class="camp-purse">{balances}</span>{line}</>}
+        more={more ?? (close => prefs && <button role="menuitem" onClick={() => { close(); prefs(); }}><Icon d={ICONS.sliders} />{t('Preferences')}</button>)}
         dev={extra} />
     );
   }
   return (
-    <div class="cq-bar" inert={under}>
-      <div class="cq-id"><b>{bar.name}</b><span>{bar.line}</span></div>
+    <div class="camp-bar" inert={under}>
+      <div class="camp-id"><b>{bar.name}</b>{line}</div>
       {nav}
-      <div class="cq-purse">
+      <div class="camp-purse" ref={purse}>
         {balances}
-        {prefs && <button onClick={prefs}>{t('Preferences')}</button>}
+        {prefs && !more && <button onClick={prefs}>{t('Preferences')}</button>}
         {extra}
+        {more && (
+          <button class="icon-button" title={t('lblMore')} aria-label={t('lblMore')} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+            {moreIcon ?? <Icon d={ICONS.ellipsis} />}
+          </button>
+        )}
         <HeadControls />
         <button onClick={leave}>{t('lblBack')}</button>
+        {menu && more?.(() => setMenu(false))}
       </div>
     </div>
   );
@@ -100,24 +246,33 @@ export function CampaignBar<Tab extends string>({ bar, tabs, tab, setTab, held, 
 /**
  * The panel beside a page's list. It shows the chosen item's title, picture and text, and the player's own items in the foot. A pressed picture in the foot is shown large.
  * fold makes the title a button that opens and closes the rest of the panel, for a panel drawn as a small card over the page.
+ * noArt leaves out the picture's place, for an item that never has one.
  */
-export function SidePanel({ kicker, where, title, art, label, zoom, setZoom, children, foot, fold }: {
-  kicker: string; where?: ComponentChildren; title?: string; art?: string | null; label?: string;
+export function SidePanel({ kicker, where, title, face, subtitle, art, noArt, zoom, setZoom, children, foot, fold, top }: {
+  kicker?: ComponentChildren; where?: ComponentChildren; title?: string; art?: string | null; noArt?: boolean;
+  /** A picture beside the title, such as a Rogue planebound's portrait, and a line under the title beside it. */
+  face?: ComponentChildren; subtitle?: ComponentChildren;
   zoom: string | null; setZoom: (image: string | null) => void; children: ComponentChildren; foot: ComponentChildren;
   fold?: { open: boolean; toggle: () => void };
+  /** A panel stacked above this one, such as Rogue's commander. The two then sit in separate frames. */
+  top?: ComponentChildren;
 }) {
-  return (
-    <aside class={fold?.open ? 'cq-side open' : 'cq-side'}>
-      <div class="cq-panel">
-        <div class="cq-where"><span class="cq-kicker">{kicker}</span>{where}</div>
-        {fold ? <h3><button class="cq-fold" aria-expanded={fold.open} onClick={fold.toggle}>{title}</button></h3> : <h3>{title}</h3>}
-        <div class="cq-art" data-image={art ?? undefined} style={{ backgroundImage: art ? `url("${artUrl(art)}")` : undefined }}>
-          <b>{label}</b>
-        </div>
-        {children}
+  const body = <>
+    <div class="camp-panel">
+      <div class={art ? 'camp-side-head' : 'camp-side-head bare'}>
+        {(kicker || where) && <div class="camp-where"><span class="camp-kicker">{kicker}</span>{where}</div>}
+        {fold ? <h3><button class="camp-fold" aria-expanded={fold.open} onClick={fold.toggle}>{title}</button></h3>
+          : face ? <div class="camp-titled">{face}<div><h3>{title}</h3>{subtitle}</div></div> : <h3>{title}</h3>}
+        {!noArt && <div class="camp-art" data-image={art ?? undefined} style={{ backgroundImage: art ? `url("${artUrl(art)}")` : undefined }} />}
       </div>
-      <div class="cq-foot">{foot}</div>
-      {zoom && <div class="backdrop" onClick={() => setZoom(null)}><img class="cq-zoom" alt="" src={imageUrl(zoom)} /></div>}
+      {children}
+    </div>
+    <div class="camp-foot">{foot}</div>
+  </>;
+  return (
+    <aside class={fold?.open ? 'camp-side open' : 'camp-side'}>
+      {top ? <>{top}<div class="camp-side-body">{body}</div></> : body}
+      {zoom && <div class="backdrop" onClick={() => setZoom(null)}><img class="camp-zoom" alt="" src={imageUrl(zoom)} /></div>}
     </aside>
   );
 }
@@ -126,13 +281,27 @@ export function DeckRow({ image, name, line, problem, zoom, change }: {
   image?: string | null; name: string; line: string; problem: boolean; zoom: (image: string) => void; change?: () => void;
 }) {
   return (
-    <div class="cq-mine">
-      {image && <button class="cq-face2" aria-label={name} data-image={image} style={{ backgroundImage: `url("${artUrl(image)}")` }} onClick={() => zoom(image)} />}
+    <div class="camp-mine">
+      {image && <button class="camp-face2" aria-label={name} data-image={image} style={{ backgroundImage: `url("${artUrl(image)}")` }} onClick={() => zoom(image)} />}
       <div class="t">
         <b>{name}</b>
-        {problem ? <span class="cq-warn">{t('lblInvalidDeck')}</span> : <span>{line}</span>}
+        {problem ? <span class="camp-warn">{t('lblInvalidDeck')}</span> : <span>{line}</span>}
       </div>
       {change && <button onClick={change}>{t('lblWebMenuChange')}</button>}
+    </div>
+  );
+}
+
+export function Figures({ figures }: { figures: Figure[] }) {
+  return (
+    <div class="camp-figures">
+      {figures.map(f => (
+        <div key={f.label} class="camp-figure">
+          <span class="camp-kicker">{f.label}</span>
+          <p><b>{f.text ?? formatNumber(f.amount)}</b>{f.of != null && <span> / {formatNumber(f.of)}{f.text == null && <> ({f.of ? Math.round(100 * f.amount / f.of) : 0}%)</>}</span>}</p>
+          {f.of != null && <div class="camp-pbar"><i style={{ width: `${f.of ? 100 * f.amount / f.of : 0}%` }} /></div>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -143,8 +312,8 @@ export function Stats({ model, actions, first }: { model: Model; actions: Action
   useEffect(() => { actions.campaignStats(first); }, []);
   if (!s) return <p class="muted pools-wait">{t('lblLoadingEllipsis')}</p>;
   return (
-    <div class="cq-stats">
-      <div class="cq-stats-head">
+    <div class="camp-stats">
+      <div class="camp-stats-head">
         <div><span class="muted">{model.campaignBar?.name}</span><h2>{s.title}</h2></div>
         {s.scopes.length > 0 && (
           <span class="seg" role="group">
@@ -153,16 +322,8 @@ export function Stats({ model, actions, first }: { model: Model; actions: Action
           </span>
         )}
       </div>
-      <div class="cq-figures">
-        {s.figures.map(f => (
-          <div key={f.label} class="cq-figure">
-            <span class="cq-kicker">{f.label}</span>
-            <p><b>{formatNumber(f.amount)}</b>{f.of != null && <span> / {formatNumber(f.of)} ({f.of ? Math.round(100 * f.amount / f.of) : 0}%)</span>}</p>
-            {f.of != null && <div class="cq-pbar"><i style={{ width: `${f.of ? 100 * f.amount / f.of : 0}%` }} /></div>}
-          </div>
-        ))}
-      </div>
-      <div class="cq-tables">
+      <Figures figures={s.figures} />
+      <div class="camp-tables">
         {s.tables.map(table => (
           <table key={table.headers[0]}>
             <thead><tr>{table.headers.map(h => <th key={h}>{h}</th>)}</tr></thead>
@@ -209,9 +370,9 @@ export function Prefs({ model, actions, close }: { model: Model; actions: Action
   const bad = (r: PrefRow) => !!p.problem && last === r.key;
   return (
     <Backdrop dismiss={close}>
-      <div class="dialog cq-prefs">
+      <div class="dialog camp-prefs">
         <header><h3>{p.title}</h3><button aria-label={t('lblClose')} onClick={close}>×</button></header>
-        <div class="cq-prefs-body">
+        <div class="camp-prefs-body">
           {groups.map(g => {
             const rows = p.rows.filter(r => r.group === g);
             // Rows with a column are cells of a row that holds several values. They are drawn as a table with one column per name
@@ -221,7 +382,7 @@ export function Prefs({ model, actions, close }: { model: Model; actions: Action
               <section key={g} class={columns.length ? 'wide' : undefined}>
                 <h4>{g}</h4>
                 {columns.length > 0 && (
-                  <table class="cq-pref-table">
+                  <table class="camp-pref-table">
                     <thead><tr><th />{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
                     <tbody>
                       {lines.map(label => (
@@ -237,7 +398,7 @@ export function Prefs({ model, actions, close }: { model: Model; actions: Action
                   </table>
                 )}
                 {rows.filter(r => !r.column).map(r => (
-                  <label key={r.key} class={bad(r) ? 'cq-pref bad' : 'cq-pref'}>
+                  <label key={r.key} class={bad(r) ? 'camp-pref bad' : 'camp-pref'}>
                     <span>{r.label}</span>
                     {field(r)}
                   </label>
@@ -247,7 +408,7 @@ export function Prefs({ model, actions, close }: { model: Model; actions: Action
           })}
         </div>
         <footer>
-          <span class={p.problem ? 'cq-warn' : 'muted'}>{p.problem ?? p.note}</span>
+          <span class={p.problem ? 'camp-warn' : 'muted'}>{p.problem ?? p.note}</span>
           {p.canReset && <button onClick={() => { setTyped({}); setLast(null); actions.campaignPrefsReset(); }}>{t('lblReset')}</button>}
           <button class="primary" onClick={close}>{t('lblOK')}</button>
         </footer>
@@ -270,7 +431,7 @@ export function CampaignShell({ model, actions, icons, shelf, open }: {
   const [creating, setCreating] = useState(false);
   useEffect(() => { if (inside) setCreating(false); }, [inside]);
   return (
-    <div key={inside ? 'open' : 'shelf'} class={inside ? 'cq-shell' : 'limited-page'}>
+    <div key={inside ? 'open' : 'shelf'} class={inside ? 'camp-shell' : 'limited-page'}>
       {/* An open save has its back button on its bar. On a phone the shelf's trail draws the header */}
       {!inside && !isPortrait() && (
         <PageHeader class="limited-head">
@@ -308,15 +469,16 @@ export function CampaignShelf({ model, actions, creating, setCreating, words, fo
 /** A tab change slides the page in the direction of the new tab in the tab order (dialogs.css). */
 export function slideTab<Tab extends string>(tabs: [Tab, TextKey][], from: Tab, to: Tab, set: (u: UiState) => void): void {
   const order = tabs.map(([id]) => id);
-  if (to !== from) eased(set, () => ({ way: order.indexOf(to) > order.indexOf(from) ? 'on' : 'back' }), () => !document.querySelector('.cq-main .pools-wait'));
+  if (to !== from) eased(set, () => ({ way: order.indexOf(to) > order.indexOf(from) ? 'on' : 'back' }), () => !document.querySelector('.camp-main .pools-wait'));
 }
 
 /**
- * An open save: the bar, the open tab's page, the preferences and a reward reveal. page draws the tab's page under a key that
+ * An open save: the bar, the open tab's page, the preferences, and Reveal while there is a reward to show. page draws the tab's page under a key that
  * changes when the preferences close. The preferences set the prices the pages show, so the page must request its data again.
  */
-export function CampaignPages<Tab extends string>({ model, actions, tabs, tab, setTab, extra, page }: {
+export function CampaignPages<Tab extends string>({ model, actions, tabs, tab, setTab, extra, page, Reveal }: {
   model: Model; actions: Actions; tabs: [Tab, TextKey][]; tab: Tab; setTab: (tab: Tab) => void; extra?: ComponentChildren;
+  Reveal?: FunctionComponent<RevealProps>;
   page: (key: number) => ComponentChildren;
 }) {
   // The amounts the reward reveal has not shown yet. The bar subtracts them from the server's balances
@@ -331,8 +493,8 @@ export function CampaignPages<Tab extends string>({ model, actions, tabs, tab, s
       // Back returns to the first tab, the save's home page, before it leaves the save
       leave={() => (tab === tabs[0][0] ? actions.campaignLeave() : setTab(tabs[0][0]))} under={!!reward} extra={extra} />
     {model.error && <p class="limited-error">{model.error}</p>}
-    <div class="cq-main" inert={!!reward}>{page(priced)}</div>
+    <div class="camp-main" inert={!!reward}>{page(priced)}</div>
     {prefs && <Prefs model={model} actions={actions} close={() => { setPrefs(false); setPriced(priced + 1); }} />}
-    {reward && <Reveal key={reward.steps.length + ':' + bar.name} reward={reward} onOwed={setOwed} done={() => actions.rewardClaim()} />}
+    {reward && Reveal && <Reveal key={reward.steps.length + ':' + bar.name} reward={reward} onOwed={setOwed} done={() => actions.rewardClaim()} />}
   </>;
 }

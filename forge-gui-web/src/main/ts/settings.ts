@@ -11,11 +11,18 @@ const GUEST_KEY = 'forge.guestSettings';
 
 /** The playmats a player can show under the board. The last is the bare table, with no picture. */
 export const PLAYMATS: { id: string; name: TextKey; image: string | null; thumb: string | null }[] = [
-  { id: 'nebula', name: 'lblWebPlaymatNebula', image: '/playmats/stormy-nebula.jpg', thumb: '/playmats/stormy-nebula-thumb.jpg' },
-  { id: 'emerald', name: 'lblWebPlaymatEmerald', image: '/playmats/emerald-mistscape.jpg', thumb: '/playmats/emerald-mistscape-thumb.jpg' },
-  { id: 'bayou', name: 'lblWebPlaymatBayou', image: '/playmats/twilight-bayou.jpg', thumb: '/playmats/twilight-bayou-thumb.jpg' },
-  { id: 'steppe', name: 'lblWebPlaymatSteppe', image: '/playmats/dawn-steppe.jpg', thumb: '/playmats/dawn-steppe-thumb.jpg' },
-  { id: 'molten', name: 'lblWebPlaymatMolten', image: '/playmats/molten-forge.jpg', thumb: '/playmats/molten-forge-thumb.jpg' },
+  { id: 'waves', name: 'lblWebPlaymatWaves', image: '/playmats/waves.jpg', thumb: '/playmats/waves-thumb.jpg' },
+  { id: 'sunset', name: 'lblWebPlaymatSunset', image: '/playmats/sunset.jpg', thumb: '/playmats/sunset-thumb.jpg' },
+  { id: 'azorius', name: 'lblWebPlaymatAzorius', image: '/playmats/azorius.jpg', thumb: '/playmats/azorius-thumb.jpg' },
+  { id: 'boros', name: 'lblWebPlaymatBoros', image: '/playmats/boros.jpg', thumb: '/playmats/boros-thumb.jpg' },
+  { id: 'dimir', name: 'lblWebPlaymatDimir', image: '/playmats/dimir.jpg', thumb: '/playmats/dimir-thumb.jpg' },
+  { id: 'golgari', name: 'lblWebPlaymatGolgari', image: '/playmats/golgari.jpg', thumb: '/playmats/golgari-thumb.jpg' },
+  { id: 'gruul', name: 'lblWebPlaymatGruul', image: '/playmats/gruul.jpg', thumb: '/playmats/gruul-thumb.jpg' },
+  { id: 'izzet', name: 'lblWebPlaymatIzzet', image: '/playmats/izzet.jpg', thumb: '/playmats/izzet-thumb.jpg' },
+  { id: 'orzhov', name: 'lblWebPlaymatOrzhov', image: '/playmats/orzhov.jpg', thumb: '/playmats/orzhov-thumb.jpg' },
+  { id: 'rakdos', name: 'lblWebPlaymatRakdos', image: '/playmats/rakdos.jpg', thumb: '/playmats/rakdos-thumb.jpg' },
+  { id: 'selesnya', name: 'lblWebPlaymatSelesnya', image: '/playmats/selesnya.jpg', thumb: '/playmats/selesnya-thumb.jpg' },
+  { id: 'simic', name: 'lblWebPlaymatSimic', image: '/playmats/simic.jpg', thumb: '/playmats/simic-thumb.jpg' },
   { id: 'table', name: 'lblNone', image: null, thumb: null },
 ];
 type SettingValue = string | number | boolean;
@@ -25,7 +32,7 @@ interface SettingBase {
   key: string;
   label: string;
   hint?: string;
-  /** The game also reads it. Its preference is in WebSettings and its value is in ServerSettings. */
+  /** The game also reads it. Its preference is in Options and its value is in ServerSettings. */
   server?: boolean;
   /** Also set from the volume control beside the options button. */
   volume?: boolean;
@@ -54,7 +61,7 @@ export type SettingDef = SettingBase & (
   | { type: 'tiles'; options: Tile[]; def: string }
   | { type: 'playmat'; def: string }
   /** Not a setting. It is a button that opens a game menu dialog. */
-  | { type: 'dialog'; dialog: 'stops' | 'decisions'; def: string }
+  | { type: 'dialog'; dialog: 'stops' | 'decisions' | 'excludedSets'; def: string }
   | { type: 'slider'; min: number; max: number; def: number; step?: number; unit?: 'seconds' }
   | { type: 'css'; def: string }
   | { type: 'key'; action: keyof KeyBindings; def: string }
@@ -88,7 +95,7 @@ export const SETTINGS: SettingDef[] = [
   { section: t('lblAutomaticSuggestions'), key: 'suppressAfterYield', label: t('lblSuppressAfterYield'), type: 'toggle', server: true, menu: 'stops', inside: true, def: true },
   { section: t('lblAutomaticSuggestions'), key: 'suppressOwnTurn', label: t('lblSuppressOnOwnTurn'), type: 'toggle', server: true, menu: 'stops', inside: true, def: true },
   {
-    section: t('lblDisplay'), key: 'playmat', label: t('lblWebPlaymat'), type: 'playmat', menu: 'playmat', def: 'nebula',
+    section: t('lblDisplay'), key: 'playmat', label: t('lblWebPlaymat'), type: 'playmat', menu: 'playmat', def: 'waves',
   },
   {
     section: t('lblDisplay'), key: 'playmatBrightness', label: t('lblWebPlaymatBrightness'), type: 'choice', menu: 'playmat', inside: true,
@@ -117,6 +124,10 @@ export const SETTINGS: SettingDef[] = [
   {
     section: t('lblCards'), key: 'handSort', label: t('lblWebOptionsHandSort'), type: 'choice',
     options: [['mana', t('lblCMC')], ['color', t('lblColor')], ['draw', t('lblWebOptionsDrawn')]], def: 'mana',
+  },
+  {
+    section: t('lblCards'), key: 'draftRanking', label: t('lblShowDraftRankingOverlay'), hint: t('nlShowDraftRankingOverlay'),
+    type: 'toggle', server: true, def: true,
   },
   {
     // Forge ships only the default set. As on desktop, the choice is shown only after someone adds another set
@@ -170,6 +181,13 @@ export const SETTINGS: SettingDef[] = [
   {
     section: t('lblWebOptionsSectionTable'), key: 'filteredHands', label: t('cbFilteredHands'), hint: t('lblWebOptionsFilteredHandsHint'),
     type: 'toggle', server: true, hostOnly: true, def: false,
+  },
+  {
+    // The count comes with the server settings, so the row shows it before the list itself is requested
+    section: t('lblCards'), key: 'excludedSets', type: 'dialog', dialog: 'excludedSets', hostOnly: true, hint: t('nlExcludedSets'), def: '',
+    get label(): string {
+      return t('lblExcludedSetsCount', server.excludedSets ?? 0);
+    },
   },
   {
     section: t('lblWebOptionsSectionTable'), key: 'ante', label: t('cbAnte'), type: 'toggle', server: true, hostOnly: true, def: false,
@@ -232,6 +250,12 @@ export function stored(def: SettingDef, value: SettingValue | undefined): Settin
     case 'slider': return typeof value === 'number' && Number.isFinite(value) ? Math.min(def.max, Math.max(def.min, value)) : undefined;
     default: return typeof value === 'string' ? value : undefined;
   }
+}
+
+/** The picker saves the list itself, so the count beside its button is updated here until the server next sends its settings. */
+export function setExcludedSetCount(count: number): void {
+  server.excludedSets = count;
+  redraw();
 }
 
 // The server sends its preference values on connecting and with the rest of the turn controls

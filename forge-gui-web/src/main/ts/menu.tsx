@@ -3,9 +3,10 @@
 import type { ComponentChildren } from 'preact';
 import { ForgeLinks } from './links';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { LookPicker } from './lookpicker';
+import { AvatarPicker } from './avatarpicker';
 import { changeUi, eased, ui } from './ui';
-import { avatarUrl } from './looks';
+import { avatarUrl } from './avatarsleeves';
+import { artUrl } from './images';
 import { BackButton, HeadControls, PageHeader, PhoneHead, SetupHead, WAY_NAMES, Wordmark } from './header';
 import { isPortrait } from './form';
 import type { Actions } from './actions';
@@ -32,7 +33,6 @@ export function Menu({ model, actions }: { model: Model; actions: Actions }) {
   if (!model.host) {
     return <Waiting model={model} actions={actions} />;
   }
-  const decks = model.decks?.length ?? 0;
   return (
     <div class="menu-shell">
       {choosing && isPortrait()
@@ -51,13 +51,9 @@ export function Menu({ model, actions }: { model: Model; actions: Actions }) {
         <div class="start-step" hidden={!!choosing}>
           <SetupHead trail={[{ label: t('lblStart') }]} title={t('lblWebMenuHowToPlay')} />
           <div class="modes">
-            <Mode id="play" name={t('lblWebMenuVersusAi')} blurb={t('lblWebMenuVersusAiBlurb')}
-              status={[decks ? t('lblWebMenuDecksReady', decks) : t('lblWebMenuNoDecksYet'),
-                model.sealedPools ? t(model.sealedPools === 1 ? 'lblWebMenuSealedPool' : 'lblWebMenuSealedPools', model.sealedPools) : ''].filter(Boolean).join(' · ')}
-              onClick={() => setChoosing('play')} />
-            <Mode id="multiplayer" name={t('lblWebMenuWithFriends')} blurb={t('lblWebMenuWithFriendsBlurb')}
-              status={t('lblWebMenuGivesLink')} onClick={() => setChoosing('friends')} />
-            <Mode id="editor" name={t('lblDecks')} blurb={t('lblWebMenuDecksBlurb')} status={t('lblWebMenuDecksCount', decks)}
+            <Mode id="play" name={t('lblWebMenuVersusAi')} blurb={t('lblWebMenuVersusAiBlurb')} onClick={() => setChoosing('play')} />
+            <Mode id="multiplayer" name={t('lblWebMenuWithFriends')} blurb={t('lblWebMenuWithFriendsBlurb')} onClick={() => setChoosing('friends')} />
+            <Mode id="editor" name={t('lblWebMenuManageDecks')} blurb={t('lblWebMenuDecksBlurb')}
               onClick={() => {
                 changeUi(u => { u.browse = { format: 'Constructed' }; });
                 actions.browseFormat('Constructed');
@@ -76,15 +72,14 @@ function Chooser({ who, model, actions, back }: { who: 'play' | 'friends'; model
   return (
     <div class="chooser">
       <SetupHead trail={[{ label: t('lblStart'), go: back }, { label: WAY_NAMES[who] }]} title={t('lblWebMenuWhatMode')} />
+      {computer && <h3 class="chooser-more">{t('lblWebConstructedLimited')}</h3>}
       <div class="chooser-kinds">
         <Kind id="constructed" name={t('lblConstructed')} onClick={() => actions.openLobby(!computer)}
           blurb={t('lblWebMenuConstructedBlurb')} />
-        <Kind id="draft" name={t('lblDraft')} onClick={() => (computer ? actions.limitedOpen('draft', false) : actions.openLimitedTable('draft'))}
-          blurb={t('lblWebMenuDraftBlurb')}
-          resume={computer && model.draftPools > 0 ? () => actions.limitedOpen('draft', true) : undefined} />
-        <Kind id="sealed" name={t('lblSealed')} onClick={() => (computer ? actions.limitedOpen('sealed', false) : actions.openLimitedTable('sealed'))}
-          blurb={t('lblWebMenuSealedBlurb')}
-          resume={computer && model.sealedPools > 0 ? () => actions.limitedOpen('sealed', true) : undefined} />
+        <Kind id="draft" name={t('lblDraft')} onClick={() => (computer ? actions.limitedOpen('BOOSTER_DRAFT') : actions.openLimitedTable('BOOSTER_DRAFT'))}
+          blurb={t('lblWebMenuDraftBlurb')} />
+        <Kind id="sealed" name={t('lblSealed')} onClick={() => (computer ? actions.limitedOpen('SEALED') : actions.openLimitedTable('SEALED'))}
+          blurb={t('lblWebMenuSealedBlurb')} />
       </div>
       {computer && <CampaignMenu model={model} actions={actions} />}
     </div>
@@ -103,50 +98,44 @@ const KIND_ICONS: Record<string, ComponentChildren> = {
 const MENU_ART: Record<string, string> = {
   play: 'c:Mirror Match|C15|1',
   multiplayer: 'c:Secret Rendezvous|SOC|1',
-  editor: 'c:Archivist of Oghma|CLB|1',
-  constructed: 'c:Dueling Grounds|INV|1',
+  editor: 'c:Arcane Encyclopedia|M19|1',
+  constructed: 'c:Jace, the Mind Sculptor|WWK|1',
   draft: 'c:Cogwork Librarian|CNS|1',
   sealed: 'c:Booster Tutor|UND|1',
-  conquest: 'c:Portal of Sanctuary|M20|1',
-  quest: "c:Explorer's Scope|CMM|1",
 };
 
 /** A tile's art once it has loaded, as a CSS url. The tile keeps its drawn look until then, and for good when the server has no art. */
-function useArt(id: string): string | null {
-  const key = MENU_ART[id];
+function useArt(key: string | undefined): string | null {
   const [loaded, setLoaded] = useState<string | null>(null);
+  // auto marks the download as the page's own idea, so the server skips it when online image fetching is off
+  const src = key ? `${artUrl(key)}&auto=1` : '';
   useEffect(() => {
-    if (!key) return;
-    // auto marks the download as the page's own idea, so the server skips it when online image fetching is off
-    const src = `/sleeveart?key=${encodeURIComponent(key)}&auto=1`;
+    if (!src) return;
     const img = new Image();
     img.onload = () => setLoaded(`url("${src}")`);
     img.src = src;
     return () => { img.onload = null; };
-  }, [key]);
+  }, [src]);
   return loaded;
 }
 
-/** A kind of game, drawn as two buttons in one frame because a button cannot contain another. It is greyed when onClick is missing. icon replaces the kind's own icon. */
-export function Kind({ id, icon, name, blurb, resume, resumeLabel, onClick }: {
-  id: string; icon?: ComponentChildren; name: string; blurb: string; resume?: () => void; resumeLabel?: string; onClick?: () => void;
+/** A kind of game, drawn as a plaque like the start page's. It is greyed when onClick is missing. icon and artKey replace the kind's own icon and art. */
+export function Kind({ id, icon, artKey, name, blurb, onClick }: {
+  id: string; icon?: ComponentChildren; artKey?: string; name: string; blurb: string; onClick?: () => void;
 }) {
-  const art = useArt(id);
+  const art = useArt(artKey ?? MENU_ART[id]);
+  const drawn = <svg viewBox="0 0 48 48">{icon ?? KIND_ICONS[id]}</svg>;
   return (
-    <div class={art ? 'mode kind-card has-art' : 'mode kind-card'} style={art ? { '--art': art } : undefined}>
+    <div class={`kind-card plaque${art ? ' has-art' : ''}`} style={art ? { '--art': art } : undefined}>
+      <span class="plaque-rim" aria-hidden="true" />
+      <span class="plaque-mark" aria-hidden="true">{drawn}</span>
       <button class="kind-main" data-kind={id} disabled={!onClick} onClick={onClick}>
-        <span class="mode-art" aria-hidden="true"><svg viewBox="0 0 48 48">{icon ?? KIND_ICONS[id]}</svg></span>
+        <span class="mode-art" aria-hidden="true">{drawn}</span>
         <span class="mode-text">
           <span class="mode-name">{name}</span>
           <span class="mode-blurb">{blurb}</span>
         </span>
       </button>
-      {resume && (
-        <button class="kind-resume" onClick={resume}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /><path d="M10 9l5 3-5 3z" /></svg>
-          {resumeLabel ?? t('lblWebMenuResumeLastEvent')}
-        </button>
-      )}
     </div>
   );
 }
@@ -159,10 +148,10 @@ const MODE_ICONS: Record<string, ComponentChildren> = {
 };
 
 /** An entry on the start page, drawn as a plaque. Its card art covers the drawn pattern once the art has loaded. */
-function Mode({ id, name, blurb, status, onClick }: {
-  id: string; name: string; blurb: string; status: string; onClick?: () => void;
+function Mode({ id, name, blurb, onClick }: {
+  id: string; name: string; blurb: string; onClick?: () => void;
 }) {
-  const art = useArt(id);
+  const art = useArt(MENU_ART[id]);
   return (
     <button class={art ? 'mode plaque has-art' : 'mode plaque'} data-mode={id} disabled={!onClick} onClick={onClick} style={art ? { '--art': art } : undefined}>
       <span class="plaque-rim" aria-hidden="true" />
@@ -171,7 +160,6 @@ function Mode({ id, name, blurb, status, onClick }: {
       <span class="mode-text">
         <span class="mode-name">{name}</span>
         <span class="mode-blurb">{blurb}</span>
-        <span class="mode-status">{status}</span>
       </span>
     </button>
   );
@@ -187,8 +175,7 @@ export function NamePrompt({ model, actions, initial = '', cancel }: {
   const [takeHost, setTakeHost] = useState(true);
   const [password, setPassword] = useState('');
   const input = useRef<HTMLInputElement>(null);
-  // A name this browser used before is already sent, so the prompt would only flash on screen.
-  // Before the server's first hello the browser cannot tell if the host seat is free. A name sent then would join as a guest
+  // A remembered name is already sent, and before the first hello a name sent would join as a guest, so the prompt waits
   const asking = !model.nameSent && !!model.looks;
   useEffect(() => {
     input.current?.focus();
@@ -232,7 +219,7 @@ export function NamePrompt({ model, actions, initial = '', cancel }: {
           <label class="host-box">
             <input type="checkbox" checked={takeHost} onChange={e => setTakeHost(e.currentTarget.checked)} />
             <span class="host-text">
-              <b>{t('lblWebMenuHostGame')}</b>
+              <b>{t('lblHostGame')}</b>
               <span>{t('lblWebMenuHostGameBlurb')}</span>
             </span>
           </label>
@@ -245,7 +232,7 @@ export function NamePrompt({ model, actions, initial = '', cancel }: {
       </form>
       <p class={model.error ? 'menu-note bad' : 'menu-note'}>{model.error ?? ''}</p>
       {picking && (
-        <LookPicker title={t('lblWebMenuChooseYourAvatar')} count={model.looks?.avatarCount ?? 0} urlOf={avatarUrl} current={avatar}
+        <AvatarPicker title={t('lblWebMenuChooseYourAvatar')} count={model.looks?.avatarCount ?? 0} urlOf={avatarUrl} current={avatar}
           close={chosen => {
             setPicking(false);
             if (chosen !== null) {
@@ -259,7 +246,7 @@ export function NamePrompt({ model, actions, initial = '', cancel }: {
 
 /** The host password, asked for when the server has one and this browser is on another machine. */
 function HostPassword({ value, set }: { value: string; set: (value: string) => void }) {
-  return <input type="password" class="host-password" placeholder={t('lblWebMenuHostPassword')} aria-label={t('lblWebMenuHostPassword')}
+  return <input type="password" class="host-password" placeholder={t('lblWebConsoleHostPassword')} aria-label={t('lblWebConsoleHostPassword')}
     autocomplete="current-password" value={value} onInput={e => set(e.currentTarget.value)} />;
 }
 
