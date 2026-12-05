@@ -3,6 +3,7 @@ package forge.web.protocol;
 import com.google.gson.JsonObject;
 import forge.web.TableCommands;
 import forge.web.WebSession;
+import forge.web.WebTestSupport;
 import forge.web.campaign.CampaignSession;
 import forge.web.campaign.conquest.ConquestGame;
 import forge.web.campaign.quest.QuestGame;
@@ -11,6 +12,7 @@ import forge.web.deck.DeckWorkspace;
 import forge.web.limited.OfflineLimited;
 import forge.web.match.WebGuiGame;
 import org.testng.Assert;
+import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
 import java.util.ArrayList;
@@ -18,6 +20,13 @@ import java.util.List;
 
 /** The session passes each command to the one of these that owns it, so each command must have exactly one owner. */
 public class CommandRoutingTest {
+    // Decoding a command loads PhaseType, whose names come from the Localizer. Without this the class passes only
+    // when another test class has started the model first, and its failure poisons PhaseType for the rest of the run
+    @BeforeClass
+    public void setUp() {
+        WebTestSupport.initModel();
+    }
+
     private static final List<Commands<?>> OWNERS = List.of(WebSession.COMMANDS, TableCommands.COMMANDS, DeckWorkspace.COMMANDS, OfflineLimited.COMMANDS,
             WebGuiGame.COMMANDS, CampaignSession.COMMANDS, ConquestGame.COMMANDS, QuestGame.COMMANDS,
             RogueGame.COMMANDS);

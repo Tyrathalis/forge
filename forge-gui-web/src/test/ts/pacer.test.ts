@@ -4,7 +4,7 @@ vi.mock('../../main/ts/match/turnbanner', () => ({ announceComing: () => false }
 vi.mock('../../main/ts/settings', () => ({ setting: () => 1000 }));
 
 import { createPacer } from '../../main/ts/match/pacer';
-import { boardBehind } from '../../main/ts/match/pace';
+import { boardBehind } from '../../main/ts/match/pauserules';
 import type { Model } from '../../main/ts/model';
 import type { Prompt, ServerMessage } from '../../main/ts/protocol';
 
