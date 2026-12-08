@@ -3531,6 +3531,16 @@ public final class AnvilRun {
                     .append(",\"crash_hold\":").append(crash[1])
                     .append(",\"skip_act\":").append(skipAct)
                     .append(",\"hold_anom\":").append(holdAnom);
+            // Per-roll outcomes, in roll order: -3 skip, -2 crash, -1 draw,
+            // else the winner's index. Pair r is (o_act[r], o_hold[r]).
+            String[] oName = {"o_act", "o_hold"};
+            for (int b = 0; b < 2; b++) {
+                sb.append(",\"").append(oName[b]).append("\":[");
+                for (int r = 0; r < k; r++) {
+                    sb.append(r > 0 ? "," : "").append(outcome[b][r]);
+                }
+                sb.append(']');
+            }
             if (!skips.isEmpty()) {
                 sb.append(",\"skips\":{");
                 boolean first = true;
