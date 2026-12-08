@@ -146,7 +146,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         final ForcedFirst first;
         final String playerName;
         volatile ForcedResult result = ForcedResult.PENDING;
-        // Pair mode (anvil.forcepair): the act ask leaves out lands and the
+        // Pair mode (anvil.forcepair): the act ask leaves out land drops, mana abilities and the
         // option labelled `exclude`, and, when `only` is set, keeps the one
         // option with that label. `pick` is the label of the option asked for
         // last, the realized one when the result is CAST.
@@ -549,7 +549,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         if (forcedAct && fd.pair) {
             List<SpellAbility> kept = Lists.newArrayList();
             for (SpellAbility sa : options) {
-                if (sa.isLandAbility()) {
+                if (sa.isLandAbility() || sa.isManaAbility()) {
                     continue;
                 }
                 String lab = Census.str(sa);
