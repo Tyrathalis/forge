@@ -3471,6 +3471,7 @@ public final class AnvilRun {
                             pairLabel[b] = PlayerControllerAnvil.forcedPick(copy);
                         }
                         PlayerControllerAnvil.clearForced(copy);
+                        forge.ai.anvil.AnvilOptions.forget(copy);
                         if (crashed) {
                             outcome[b][r] = -2;
                         } else if (pairMode

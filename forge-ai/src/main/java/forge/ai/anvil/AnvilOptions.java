@@ -229,6 +229,13 @@ public final class AnvilOptions {
     private static final java.util.Map<Game, java.util.Map<Player, SeatEntry>> CACHE =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
+    /** Drop a finished game's entry. The cached masks hold SpellAbility
+     *  objects that reach the game, so the weak key is never collected on its
+     *  own; a driver that plays many copies in one JVM calls this per copy. */
+    public static void forget(Game game) {
+        CACHE.remove(game);
+    }
+
     /** Drop the seat's cached mask (controller calls this on every non-pass
      *  answer — cached SpellAbility objects are dirtied by canPlaySa). */
     public static void invalidate(Game game, Player player) {
