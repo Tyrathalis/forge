@@ -3472,6 +3472,9 @@ public final class AnvilRun {
                         }
                         PlayerControllerAnvil.clearForced(copy);
                         forge.ai.anvil.AnvilOptions.forget(copy);
+                        // retained Games rooted at AiCache.dataMap (heap dump, 12-08), as on the
+                        // other copy loops
+                        forge.ai.AiCache.clear();
                         if (crashed) {
                             outcome[b][r] = -2;
                         } else if (pairMode
