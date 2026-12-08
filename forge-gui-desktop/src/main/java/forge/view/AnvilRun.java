@@ -3369,10 +3369,27 @@ public final class AnvilRun {
             String seatName = prio.getName();
             long block0 = System.nanoTime();
             long copyMsTotal = 0;
+            // Pair mode (-Danvil.forcepair=true): both branches act. The first
+            // roll whose act realizes fixes option A (the server's sample over
+            // the non-land options) and then option B (its sample without A);
+            // every later roll forces the same two. The o_act row is A's
+            // outcomes and the o_hold row is B's.
+            final boolean pairMode = Boolean.getBoolean("anvil.forcepair");
+            String[] pairLabel = new String[2];
+            boolean pairDead = false; // fewer than two non-land options: the point drops
             for (int r = 0; r < k; r++) {
                 long rollSeed = splitmix64(
                         seed ^ (myFp * 0x9E3779B97F4A7C15L) ^ (r * 0xBF58476D1CE4E5B9L));
                 for (int b = 0; b < 2; b++) {
+                    if (pairDead) {
+                        outcome[b][r] = -3;
+                        continue;
+                    }
+                    if (pairMode && b == 1 && pairLabel[0] == null) {
+                        outcome[b][r] = -3;
+                        skips.merge("PAIR_NO_A", 1, Integer::sum);
+                        continue;
+                    }
                     Game copy;
                     long c0 = System.nanoTime();
                     try {
@@ -3409,9 +3426,14 @@ public final class AnvilRun {
                     // across r while branch pairs stay correlated (pin 4).
                     Obs.startWireGame(copy, wid, rollSeed, fmt, game);
                     bridge.gameStart(wid, rollSeed, Obs.lastHeaderForBridge(copy));
-                    PlayerControllerAnvil.armForcedFirst(copy, seatName,
-                            b == 0 ? PlayerControllerAnvil.ForcedFirst.ACT
-                                   : PlayerControllerAnvil.ForcedFirst.HOLD);
+                    if (pairMode) {
+                        PlayerControllerAnvil.armForcedPair(copy, seatName, pairLabel[b],
+                                b == 1 ? pairLabel[0] : null);
+                    } else {
+                        PlayerControllerAnvil.armForcedFirst(copy, seatName,
+                                b == 0 ? PlayerControllerAnvil.ForcedFirst.ACT
+                                       : PlayerControllerAnvil.ForcedFirst.HOLD);
+                    }
                     MyRandom.setRandom(rollRng);
                     int wi = -1;
                     boolean crashed = false;
@@ -3444,9 +3466,23 @@ public final class AnvilRun {
                         MyRandom.setRandom(restoreRng(rngState));
                         PlayerControllerAnvil.ForcedResult fres =
                                 PlayerControllerAnvil.forcedResult(copy);
+                        if (pairMode && pairLabel[b] == null
+                                && fres == PlayerControllerAnvil.ForcedResult.CAST) {
+                            pairLabel[b] = PlayerControllerAnvil.forcedPick(copy);
+                        }
                         PlayerControllerAnvil.clearForced(copy);
                         if (crashed) {
                             outcome[b][r] = -2;
+                        } else if (pairMode
+                                && fres != PlayerControllerAnvil.ForcedResult.CAST) {
+                            outcome[b][r] = -3;
+                            skips.merge((b == 0 ? "A_" : "B_") + fres.name(), 1, Integer::sum);
+                            if (pairLabel[b] == null
+                                    && fres == PlayerControllerAnvil.ForcedResult.SKIP_NO_OPTIONS) {
+                                pairDead = true;
+                            }
+                        } else if (pairMode) {
+                            outcome[b][r] = wi;
                         } else if (b == 0
                                 && fres != PlayerControllerAnvil.ForcedResult.CAST) {
                             // Act branch didn't cast: skip, reason counted.
@@ -3540,6 +3576,13 @@ public final class AnvilRun {
                     sb.append(r > 0 ? "," : "").append(outcome[b][r]);
                 }
                 sb.append(']');
+            }
+            if (pairMode) {
+                sb.append(",\"pair\":[")
+                        .append(pairLabel[0] == null ? "null" : '"' + jstr(pairLabel[0]) + '"')
+                        .append(',')
+                        .append(pairLabel[1] == null ? "null" : '"' + jstr(pairLabel[1]) + '"')
+                        .append(']');
             }
             if (!skips.isEmpty()) {
                 sb.append(",\"skips\":{");

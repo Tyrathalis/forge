@@ -146,6 +146,14 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         final ForcedFirst first;
         final String playerName;
         volatile ForcedResult result = ForcedResult.PENDING;
+        // Pair mode (anvil.forcepair): the act ask leaves out lands and the
+        // option labelled `exclude`, and, when `only` is set, keeps the one
+        // option with that label. `pick` is the label of the option asked for
+        // last, the realized one when the result is CAST.
+        boolean pair;
+        String only;
+        String exclude;
+        volatile String pick;
 
         Forced(ForcedFirst f, String p) {
             first = f;
@@ -158,6 +166,23 @@ public class PlayerControllerAnvil extends CensusPlayerController {
 
     public static void armForcedFirst(Game g, String playerName, ForcedFirst f) {
         forced.put(g, new Forced(f, playerName));
+    }
+
+    /** Pair mode: a forced act over the non-land options, narrowed to the
+     *  option labelled `only` (null = the server samples one) and without the
+     *  option labelled `exclude` (null = none left out). */
+    public static void armForcedPair(Game g, String playerName, String only, String exclude) {
+        Forced f = new Forced(ForcedFirst.ACT, playerName);
+        f.pair = true;
+        f.only = only;
+        f.exclude = exclude;
+        forced.put(g, f);
+    }
+
+    /** The label of the option a pair-mode act asked for last; null if none. */
+    public static String forcedPick(Game g) {
+        Forced f = forced.get(g);
+        return f == null ? null : f.pick;
     }
 
     // ------------------------------------------------------------------
@@ -521,6 +546,27 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             return null;
         }
         boolean forcedAct = fd != null; // fd.first == ACT
+        if (forcedAct && fd.pair) {
+            List<SpellAbility> kept = Lists.newArrayList();
+            for (SpellAbility sa : options) {
+                if (sa.isLandAbility()) {
+                    continue;
+                }
+                String lab = Census.str(sa);
+                if (fd.exclude != null && fd.exclude.equals(lab)) {
+                    continue;
+                }
+                if (fd.only != null) {
+                    if (fd.only.equals(lab)) {
+                        kept.add(sa);
+                        break;
+                    }
+                    continue;
+                }
+                kept.add(sa);
+            }
+            options = kept;
+        }
         if (forcedAct && options.isEmpty()) {
             fd.result = ForcedResult.SKIP_NO_OPTIONS;
             return null;
@@ -624,6 +670,9 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             CastPlanAnswer plan = bridge.priorityCastPlan(TAG_PRIORITY, labels,
                     Obs.lastDecForBridge(getGame()), attempt, forcedAct || seqAct || schedForce);
             if (plan != null) {
+                if (forcedAct && fd.pair && plan.optionIndex > 0 && plan.optionIndex <= options.size()) {
+                    fd.pick = Census.str(options.get(plan.optionIndex - 1));
+                }
                 OneShot r = oneShotCast(options, plan, obsSeq, attempt);
                 if (r.sas != null || r.vetoedOption > 0) {
                     // Any cast ATTEMPT (realized or vetoed) ran canPlaySa on
