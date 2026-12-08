@@ -3376,7 +3376,7 @@ public final class AnvilRun {
             // outcomes and the o_hold row is B's.
             final boolean pairMode = Boolean.getBoolean("anvil.forcepair");
             String[] pairLabel = new String[2];
-            boolean pairDead = false; // fewer than two non-land options: the point drops
+            boolean pairDead = false; // fewer than two realizable options: the point drops
             for (int r = 0; r < k; r++) {
                 long rollSeed = splitmix64(
                         seed ^ (myFp * 0x9E3779B97F4A7C15L) ^ (r * 0xBF58476D1CE4E5B9L));
@@ -3477,9 +3477,8 @@ public final class AnvilRun {
                                 && fres != PlayerControllerAnvil.ForcedResult.CAST) {
                             outcome[b][r] = -3;
                             skips.merge((b == 0 ? "A_" : "B_") + fres.name(), 1, Integer::sum);
-                            if (pairLabel[b] == null
-                                    && fres == PlayerControllerAnvil.ForcedResult.SKIP_NO_OPTIONS) {
-                                pairDead = true;
+                            if (pairLabel[b] == null) {
+                                pairDead = true; // no realizable option to fix: the point drops
                             }
                         } else if (pairMode) {
                             outcome[b][r] = wi;
