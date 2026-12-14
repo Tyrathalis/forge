@@ -1,6 +1,7 @@
 package forge.ai.anvil;
 
 import forge.game.Game;
+import forge.game.ability.ApiType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 
@@ -15,7 +16,9 @@ import java.util.function.Consumer;
  * directive. Armed on a GameCopier copy for the acting seat: at the copy's
  * FIRST priority window of that seat (the searched window itself — GameCopier
  * resumes at the active player's priority) it forces exactly one option: pass,
- * or a single SA matched by its Census.str label under a forbid-decline ask,
+ * or the single SA its identity names (OptionId: host card, label, ability
+ * key, ordinal)
+ * under a forbid-decline ask,
  * so the network still fills the plan (targets, X, modes, payment). Every later
  * window of the seat is natural play until the seat's next QUIESCENT priority
  * window (empty stack) — the leaf (fork A) — where the window's peek record
@@ -38,9 +41,239 @@ public final class SearchDirective {
         }
     }
 
+    /**
+     * A searched option's identity: the host card's id (the {@code e} of the
+     * option's dec entry; GameCopier keeps card ids, so it names the same
+     * card on the mainline and on every copy), the option's label, its
+     * ability key (the {@code ak} of the dec entry: the ability's canonical
+     * text, which tells apart variants on one host that print alike) and its
+     * ordinal among the options of one scan that share all three. The label
+     * alone does not tell options apart (every land in hand prints "Play
+     * land"), a position in the scan is not stable on a copy (the scan reads
+     * each library's top card, which a determinized copy reshuffles), and
+     * neither is the order of one host's options (a card's play permissions
+     * sit in a hash map keyed on ids a copy mints afresh). An identity is
+     * forced only on the option it resolves to; where it resolves to none,
+     * the option is void.
+     *
+     * <p>A modal ability's label and key (a Charm: a modal spell, or a
+     * modal activated ability on a permanent) are read without the modes
+     * chained onto it ({@link #label}, {@link #key}): the heuristic's
+     * evaluation of a spell (CharmAi, inside canPlaySa) chains the modes it
+     * chose onto it in place and leaves them there on a spell it does not
+     * cast, an activation that is abandoned after its modes were chosen
+     * (CharmEffect.makeChoices) leaves them on the ability, and a copy,
+     * built from the card, has none.
+     */
+    public static final class OptionId {
+        /** {@link #resolve}: no option of the scan prints the label. */
+        public static final int NO_LABEL = -1;
+        /** {@link #resolve}: an option prints the label, but none on this
+         *  host with this key at this ordinal. */
+        public static final int UNRESOLVED = -2;
+        /** The void reason of an identity that resolves to no option where
+         *  the label is offered (a copy's {@code vr}, the mainline's
+         *  {@code act_vr}). */
+        public static final String VOID_REASON = "id_unresolved";
+        /** The void reason where no option prints the label at all. */
+        public static final String VOID_NO_LABEL = "no_option";
+
+        /** A void whose reason is a failed identity resolution. Such a void
+         *  depends on the copy's determinization (a host on top of a library
+         *  is there after one shuffle and gone after another). */
+        public static boolean isIdentityVoid(String reason) {
+            return VOID_REASON.equals(reason) || VOID_NO_LABEL.equals(reason);
+        }
+
+        /** The host card's id; -1 = a hostless ability. */
+        public final int host;
+        public final String label;
+        /** The ordinal among the scan's options with this host, label and
+         *  key (with this host and label, on an identity without a key:
+         *  {@link #keyed} false); -1 on a pick's identity ({@link #ofPick}),
+         *  which has no scan. */
+        public final int ord;
+        /** The ability key the identity resolves by ({@link #key}: a modal
+         *  ability's without the modes chained onto it); null = a hostless
+         *  ability, or an identity without a key. */
+        public final String ak;
+        /** The ability key as the option's dec entry writes it (Obs.ak: the
+         *  ability as it stands, chained modes and all), read on the same
+         *  object at the same time as {@link #ak}: what the search row
+         *  writes as the option's {@code ak} (its {@code nat_k}, {@code
+         *  act_k}), with {@link #ak} beside it ({@code ak_u}, {@code nat_k_u},
+         *  {@code act_k_u}) where the two differ. Equal to {@link #ak} on an
+         *  identity not read from an ability.
+         *
+         *  <p>When it is read differs by seat. A bridged seat's natural pick
+         *  takes the identity its ask read before realizing the pick, and the
+         *  forced ask's played ability (applied act) the identity taken
+         *  before its realization, on either seat: there nat_k and act_k are
+         *  the dec key of the ask. A heuristic seat's natural pick (nat_k,
+         *  and act_k where by is search_nat or deep_nat) is read after the
+         *  heuristic ran: its dec key then carries the modes the heuristic
+         *  chained onto a modal ability (the key of the ability as played,
+         *  not of the ask's dec entry, which the heuristic seat logs before
+         *  choosing), and nat_k_u / act_k_u hold the key without them. A
+         *  reader matching nat_k or act_k with an option's ak on both seat
+         *  kinds compares the _u key where one is written. */
+        public final String dk;
+        /** False on an identity read from a tape line that carries host and
+         *  ordinal alone: it resolves by host, label and ordinal. */
+        public final boolean keyed;
+        /** The option's index in the scan it was read from; -1 = none. */
+        public final int oi;
+        /** How many options of that scan share this host, label and key
+         *  (1 = the three name one option); 0 = not known. */
+        public final int n;
+
+        private OptionId(int host, String label, int ord, String ak, String dk, boolean keyed, int oi, int n) {
+            this.host = host;
+            this.label = label;
+            this.ord = ord;
+            this.ak = ak;
+            this.dk = dk;
+            this.keyed = keyed;
+            this.oi = oi;
+            this.n = n;
+        }
+
+        public OptionId(int host, String label, int ord, String ak, int oi, int n) {
+            this(host, label, ord, ak, ak, true, oi, n);
+        }
+
+        public OptionId(int host, String label, int ord, String ak, int oi) {
+            this(host, label, ord, ak, ak, true, oi, 0);
+        }
+
+        /** An identity without a key (a tape line of host and ordinal). */
+        public OptionId(int host, String label, int ord) {
+            this(host, label, ord, null, null, false, -1, 0);
+        }
+
+        public static int hostId(SpellAbility sa) {
+            final forge.game.card.Card h = sa.getHostCard();
+            return h == null ? -1 : h.getId();
+        }
+
+        /** A modal ability (a Charm, spell or activated) with modes chained
+         *  onto it. Its chain holds those modes alone: the choice that chains
+         *  them (CharmEffect.makeChoices, CharmAi) clears it first. */
+        static boolean chained(SpellAbility sa) {
+            return sa.getSubAbility() != null && sa.getApi() == ApiType.Charm;
+        }
+
+        /** The option's label (Census.str), a modal ability's without the
+         *  modes chained onto it: the ability's own text, which its printed
+         *  form (SpellAbility.toUnsuppressedString) is followed by a space
+         *  and the chain's. */
+        public static String label(SpellAbility sa) {
+            if (!chained(sa)) {
+                return Census.str(sa);
+            }
+            final String full = String.valueOf(sa);
+            final String tail = " " + sa.getSubAbility().toUnsuppressedString();
+            return Census.str(full.endsWith(tail) ? full.substring(0, full.length() - tail.length()) : full);
+        }
+
+        /** The option's ability key (AbilityKey.peek), a modal ability's
+         *  without the modes chained onto it. */
+        public static String key(SpellAbility sa) {
+            return chained(sa) ? AbilityKey.peekUnchained(sa) : AbilityKey.peek(sa);
+        }
+
+        /** The identities of one scan's options, index-aligned. */
+        public static OptionId[] of(List<SpellAbility> options) {
+            final int len = options.size();
+            final int[] host = new int[len];
+            final int[] ord = new int[len];
+            final String[] label = new String[len];
+            final String[] ak = new String[len];
+            final String[] dk = new String[len];
+            final String[] group = new String[len];
+            final Map<String, Integer> seen = new java.util.HashMap<>();
+            for (int i = 0; i < len; i++) {
+                final SpellAbility sa = options.get(i);
+                host[i] = hostId(sa);
+                label[i] = label(sa);
+                ak[i] = key(sa);
+                dk[i] = AbilityKey.peek(sa);
+                group[i] = host[i] + "\n" + ak[i] + "\n" + label[i];
+                ord[i] = seen.merge(group[i], 1, Integer::sum) - 1;
+            }
+            final OptionId[] ids = new OptionId[len];
+            for (int i = 0; i < len; i++) {
+                ids[i] = new OptionId(host[i], label[i], ord[i], ak[i], dk[i], true, i, seen.get(group[i]));
+            }
+            return ids;
+        }
+
+        /** The identity of a picked ability that is placed in no scan (it
+         *  may be a freshly built object): its host, label and key. */
+        public static OptionId ofPick(SpellAbility sa) {
+            return new OptionId(hostId(sa), label(sa), -1, key(sa), AbilityKey.peek(sa), true, -1, 0);
+        }
+
+        /** Host, label and key agree (the ordinal aside). */
+        public boolean sameAbility(OptionId o) {
+            return o != null && host == o.host && java.util.Objects.equals(label, o.label)
+                    && java.util.Objects.equals(ak, o.ak);
+        }
+
+        /** The positions at which two scans of one window differ: an option
+         *  with another host, label or key at the position, or with another
+         *  dec key (a modal spell whose chained modes changed between the
+         *  two scans: the natural ask's dec entry then carries another
+         *  {@code ak} than the row), or none (a shorter scan). 0 = the scans
+         *  list the same options in one order, with the same dec keys. */
+        public static int mismatches(OptionId[] a, OptionId[] b) {
+            int n = 0;
+            for (int i = 0; i < Math.max(a.length, b.length); i++) {
+                if (i >= a.length || i >= b.length || !a[i].sameAbility(b[i])
+                        || !java.util.Objects.equals(a[i].dk, b[i].dk)) {
+                    n++;
+                }
+            }
+            return n;
+        }
+
+        /** The index in `options` of the option this identity names, or
+         *  {@link #NO_LABEL} / {@link #UNRESOLVED}: the option at this
+         *  ordinal among the options with this host, label and key (without
+         *  a key: with this host and label). Where fewer such options are
+         *  offered than the ordinal needs, the identity is unresolved, and
+         *  so it is where only options with another key print the label: an
+         *  option whose key is another is never accepted, nor the first
+         *  option that merely prints the label, nor another twin in place
+         *  of one that is gone. */
+        public int resolve(List<SpellAbility> options) {
+            boolean labelSeen = false;
+            int m = 0;
+            for (int i = 0; i < options.size(); i++) {
+                final SpellAbility sa = options.get(i);
+                if (!java.util.Objects.equals(label, label(sa))) {
+                    continue;
+                }
+                labelSeen = true;
+                if (hostId(sa) != host || (keyed && !java.util.Objects.equals(ak, key(sa)))) {
+                    continue;
+                }
+                if (m == ord) {
+                    return i;
+                }
+                m++;
+            }
+            return labelSeen ? UNRESOLVED : NO_LABEL;
+        }
+    }
+
     final String playerName;
     /** null = the pass option. */
     public final String optionLabel;
+    /** The forced option's identity; null = the pass option, or a directive
+     *  armed by label alone (the replay copy, whose seat's own chooser picks
+     *  and is verified against the label). */
+    public final OptionId optionId;
     public volatile boolean applied = false;
     public volatile String leafPeek = null;
     /** "leaf" | "void" (the option was absent at apply); the driver adds
@@ -114,16 +347,24 @@ public final class SearchDirective {
         }
     }
 
-    private SearchDirective(String playerName, String optionLabel) {
+    private SearchDirective(String playerName, String optionLabel, OptionId optionId) {
         this.playerName = playerName;
         this.optionLabel = optionLabel;
+        this.optionId = optionId;
     }
 
     private static final Map<Game, SearchDirective> armed =
             Collections.synchronizedMap(new WeakHashMap<>());
 
+    /** Armed by label alone: the pass option (null), or a replay copy. */
     public static SearchDirective arm(Game copy, String playerName, String optionLabel) {
-        SearchDirective d = new SearchDirective(playerName, optionLabel);
+        return arm(copy, playerName, optionLabel, null);
+    }
+
+    /** @param optionId the forced option's identity (its label is
+     *                  `optionLabel`); null = pass, or the label alone */
+    public static SearchDirective arm(Game copy, String playerName, String optionLabel, OptionId optionId) {
+        SearchDirective d = new SearchDirective(playerName, optionLabel, optionLabel == null ? null : optionId);
         armed.put(copy, d);
         return d;
     }
@@ -168,6 +409,19 @@ public final class SearchDirective {
             if (replayNatural) {
                 return new Window(W_FORCE, null); // the chooser decides; the controller verifies
             }
+            if (optionId != null) {
+                // The option the mainline indexed, or none: a copy where the
+                // identity resolves to no option is void and names its reason
+                // (the label offered on another host, key or ordinal; or not
+                // offered at all). The first label match is never forced.
+                final int i = optionId.resolve(options);
+                if (i >= 0) {
+                    return new Window(W_FORCE, new java.util.ArrayList<>(Collections.singletonList(options.get(i))));
+                }
+                voidReason = i == OptionId.UNRESOLVED ? OptionId.VOID_REASON : OptionId.VOID_NO_LABEL;
+                outcome = "void";
+                return new Window(W_VOID, null);
+            }
             for (SpellAbility sa : options) {
                 if (optionLabel.equals(Census.str(sa))) {
                     return new Window(W_FORCE, new java.util.ArrayList<>(Collections.singletonList(sa)));
@@ -195,6 +449,20 @@ public final class SearchDirective {
          *  (NaN = unvalued: every roll void / crash / unserved); bar NaN =
          *  telemetry only (Build 0 behaviour). */
         public final String[] cands;
+        /** The candidates' identities, index-aligned with cands (index 0 =
+         *  pass, null); null = a record built from labels alone, whose
+         *  natural pick and forced option are matched by label. */
+        public final OptionId[] ids;
+        /** The identities of the window's whole option scan as the monitor
+         *  read it (unfiltered: mana abilities and options past the cap
+         *  included), which a candidate's {@code oi} indexes; null = none. */
+        public final OptionId[] scan;
+        /** The positions at which the natural ask's own option list differs
+         *  from `scan` (OptionId.mismatches; the row's {@code scan_mis}, 0
+         *  where {@code oi} indexes the natural ask's list too); null = the
+         *  two were not compared (the seat's ask kept no list: a heuristic
+         *  seat). Set by {@link #naturalScan}. */
+        public Integer scanMis = null;
         public final double[] values;
         public final double bar;
         public final double temp;
@@ -270,9 +538,18 @@ public final class SearchDirective {
         public Pending(String rowPrefix, Consumer<String> sink, String[] cands, double[] values,
                 double bar, double temp, long sampleSeed, SurfAnswers[] surf, DeepRound deep, int deepTop,
                 double deepLo, double deepFloor, double deepBar) {
+            this(rowPrefix, sink, cands, values, bar, temp, sampleSeed, surf, deep, deepTop, deepLo, deepFloor,
+                    deepBar, null, null);
+        }
+
+        public Pending(String rowPrefix, Consumer<String> sink, String[] cands, double[] values,
+                double bar, double temp, long sampleSeed, SurfAnswers[] surf, DeepRound deep, int deepTop,
+                double deepLo, double deepFloor, double deepBar, OptionId[] ids, OptionId[] scan) {
             this.rowPrefix = rowPrefix;
             this.sink = sink;
             this.cands = cands;
+            this.ids = ids;
+            this.scan = scan;
             this.values = values;
             this.bar = bar;
             this.temp = temp;
@@ -293,7 +570,9 @@ public final class SearchDirective {
          *  the bar) | nat_unsearched (the natural pick is not a candidate —
          *  a mana ability or beyond the cap) | nat_unvalued (the natural's
          *  copies were all void) | search (a different candidate sampled) |
-         *  search_nat (the natural itself sampled). */
+         *  search_nat (the natural itself sampled) | nat_ambiguous (the
+         *  natural pick fits several options and was placed among none:
+         *  natAmb). */
         public static final class Decision {
             public int natIdx = -1;
             public int actIdx = -1;
@@ -336,6 +615,13 @@ public final class SearchDirective {
             public String deepCopies = null;
             public double shallowMargin = Double.NaN;
             public int shallowArg = -1;
+            /** by nat_ambiguous: how many options the natural pick could
+             *  not be told apart from (its host, label and key fit more than
+             *  one, and it was placed in no scan). No candidate is taken for
+             *  it: natIdx is -1, no margin is computed, nothing is sampled
+             *  and no surface is armed. 0 = the pick named one candidate or
+             *  none. */
+            public int natAmb = 0;
 
             /** The surface answer to arm on the mainline, or null. */
             public SurfAnswers arm(Pending p) {
@@ -390,13 +676,78 @@ public final class SearchDirective {
          *  acted option's answer verdict is reported; a sampled non-natural
          *  answer is what the mainline arms. */
         public Decision decide(String natural) {
-            Decision d = new Decision();
-            for (int i = 0; i < cands.length; i++) {
-                boolean hit = cands[i] == null ? "pass".equals(natural) : cands[i].equals(natural);
-                if (hit) {
-                    d.natIdx = i;
-                    break;
+            return decide(natural, null);
+        }
+
+        /** The natural ask's own option list, as identities (OptionId.of),
+         *  or null where the seat's ask kept none: compared with the
+         *  monitor's scan (scanMis), and the frame in which a pick found on
+         *  it by reference is placed. Returns the identity to match the pick
+         *  with: the list's identity at `index` (the pick's position there)
+         *  where the two scans agree, so its ordinal means the same in both;
+         *  else `unplaced` (OptionId.ofPick). */
+        public OptionId naturalScan(OptionId[] asked, int index, OptionId unplaced) {
+            scanMis = asked == null || scan == null ? null : OptionId.mismatches(scan, asked);
+            return scanMis != null && scanMis == 0 && index >= 0 && index < asked.length ? asked[index] : unplaced;
+        }
+
+        /** The natural pick's candidate: {index, ambiguity}. A pick with an
+         *  identity (`nat`, on a record that carries identities) fits a
+         *  candidate with its host and label whose key does not conflict
+         *  with its own (two non-null keys that differ never fit). A pick
+         *  placed in the natural ask's list (ord >= 0) is the fitting
+         *  candidate at its ordinal, or none (the option was filtered or cut
+         *  by the cap). A pick that is placed nowhere is the one fitting
+         *  candidate where the scan held one such option; where it held
+         *  several, retained or not, the pick is ambiguous: index -1 and
+         *  their count. A pass, or a record or pick without identities,
+         *  matches by label. Index -1 with ambiguity 0 = the pick is no
+         *  candidate. */
+        int[] natural(String natural, OptionId nat) {
+            if (ids == null || nat == null) {
+                for (int i = 0; i < cands.length; i++) {
+                    if (cands[i] == null ? "pass".equals(natural) : cands[i].equals(natural)) {
+                        return new int[] {i, 0};
+                    }
                 }
+                return new int[] {-1, 0};
+            }
+            int first = -1, fits = 0, group = 0;
+            for (int i = 0; i < cands.length; i++) {
+                final OptionId c = ids[i];
+                if (c == null || c.host != nat.host || !java.util.Objects.equals(c.label, nat.label)
+                        || (nat.ak != null && c.ak != null && !nat.ak.equals(c.ak))) {
+                    continue;
+                }
+                if (nat.ord >= 0 && c.ord != nat.ord) {
+                    continue;
+                }
+                fits++;
+                group = Math.max(group, c.n);
+                if (first < 0) {
+                    first = i;
+                }
+            }
+            if (fits == 0) {
+                return new int[] {-1, 0};
+            }
+            if (fits == 1 && (nat.ord >= 0 || group <= 1)) {
+                return new int[] {first, 0};
+            }
+            return new int[] {-1, Math.max(fits, group)};
+        }
+
+        /** @param nat the natural pick's identity (naturalScan /
+         *             OptionId.ofPick); null = a pass, or match the pick by
+         *             its label */
+        public Decision decide(String natural, OptionId nat) {
+            Decision d = new Decision();
+            final int[] ni = natural(natural, nat);
+            d.natIdx = ni[0];
+            d.natAmb = ni[1];
+            if (d.natAmb > 1) {
+                d.by = "nat_ambiguous"; // the natural play stands, counted
+                return d;
             }
             if (d.natIdx < 0) {
                 d.by = "nat_unsearched";
@@ -593,8 +944,56 @@ public final class SearchDirective {
          *                 realizer's veto code | pass | heur_refuse); recorded
          *                 as {@code act_vr} (09-21, ADR-0114 routed) */
         public void complete(String natural, Decision d, String applied, String actVoid) {
+            complete(natural, null, d, applied, actVoid, null);
+        }
+
+        /** An identity's keys on the row: the dec key under `name`, and the
+         *  key it resolves by under `name` + "_u" where the two differ (a
+         *  modal spell carrying chained modes). Neither for a hostless one. */
+        public static void appendKeys(StringBuilder sb, String name, OptionId id) {
+            if (id.dk != null) {
+                sb.append(",\"").append(name).append("\":\"").append(id.dk).append('"');
+            }
+            if (id.ak != null && !id.ak.equals(id.dk)) {
+                sb.append(",\"").append(name).append("_u\":\"").append(id.ak).append('"');
+            }
+        }
+
+        /** A record with identities also writes {@code scan_mis} (scanMis;
+         *  null = not compared), on every row.
+         *  @param nat   the natural pick's identity (null = a pass, or a
+         *               record without identities): the row's {@code nat_e}
+         *               and {@code nat_k}, and — where the pick is a
+         *               candidate — {@code nat_o}, its index in opts
+         *               ({@code nat_amb}: the options it was not told apart
+         *               from, on an ambiguous pick, which has no nat_o)
+         *  @param acted the ability the mainline played for the sampled
+         *               option (applied act: the forced ability; applied
+         *               natural under a sample: the natural pick): the
+         *               row's {@code act_e} and {@code act_k}. null = none
+         *               (a pass, act_void, no sample) */
+        public void complete(String natural, OptionId nat, Decision d, String applied, String actVoid,
+                OptionId acted) {
             StringBuilder sb = new StringBuilder(rowPrefix.length() + 256);
             sb.append(rowPrefix).append(",\"nat\":").append(Obs.q(natural));
+            if (nat != null && ids != null) {
+                final int[] ni = d != null ? new int[] {d.natIdx, d.natAmb} : natural(natural, nat);
+                sb.append(",\"nat_e\":").append(nat.host);
+                appendKeys(sb, "nat_k", nat);
+                if (ni[0] >= 0) {
+                    sb.append(",\"nat_o\":").append(ni[0]);
+                }
+                if (ni[1] > 1) {
+                    sb.append(",\"nat_amb\":").append(ni[1]);
+                }
+            }
+            if (ids != null) {
+                sb.append(",\"scan_mis\":").append(scanMis == null ? "null" : scanMis.toString());
+            }
+            if (acted != null) {
+                sb.append(",\"act_e\":").append(acted.host);
+                appendKeys(sb, "act_k", acted);
+            }
             if (d != null) {
                 sb.append(",\"by\":\"").append(d.by).append('"');
                 if (!Double.isNaN(d.margin)) {
@@ -713,5 +1112,10 @@ public final class SearchDirective {
 
     public static Pending takePending(Game g) {
         return pending.remove(g);
+    }
+
+    /** A searched window's row waits on this game (read-only). */
+    public static boolean hasPending(Game g) {
+        return pending.containsKey(g);
     }
 }

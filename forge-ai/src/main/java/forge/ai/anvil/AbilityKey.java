@@ -34,7 +34,12 @@ import forge.game.trigger.Trigger;
  * {@code AnvilRun -abilities} dumps every pool card's abilities offline through
  * the same function, so the cache is built from the engine, not re-parsed.
  *
- * <p>Recording-only: nothing on the game path reads a key.
+ * <p>Recording-only, with one reader: the lookahead search's option identity
+ * (SearchDirective.OptionId, through {@link #peek} and {@link #peekUnchained})
+ * uses the key to tell apart options on one host that print alike, on a
+ * searched window and its copies. Nothing on the path of a game without
+ * search reads a key, but for the replay of a taped searched game
+ * ({@code -b tape:}), whose forced asks resolve the tape's identities.
  */
 public final class AbilityKey {
     private AbilityKey() {
@@ -293,6 +298,50 @@ public final class AbilityKey {
             String k = key(c);
             Obs.noteAbility(host.getGame(), k, host.getName(), kind(sa), c);
             return k;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The key {@link #note} returns for the ability, without recording it in
+     *  the game's session (the search row's {@code ak}: the same value the
+     *  option's dec entry carries, read where no dec record is written). */
+    public static String peek(SpellAbility sa) {
+        try {
+            Card host = sa == null ? null : sa.getHostCard();
+            return host == null ? null : key(canon(sa));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** {@link #peek} of the ability alone, without its sub-ability chain:
+     *  the key of a modal spell read without the modes chained onto it
+     *  (SearchDirective.OptionId.key), which is the key of the same spell
+     *  with no chain. The chain's links are the "  A:" lines that follow the
+     *  ability's own "A:" line in {@link #canon} (each link is one line: a
+     *  link's parameters carry no line break). */
+    public static String peekUnchained(SpellAbility sa) {
+        try {
+            Card host = sa == null ? null : sa.getHostCard();
+            if (host == null) {
+                return null;
+            }
+            final String c = canon(sa);
+            final int own = c.indexOf("\nA:");
+            final int from = own < 0 ? -1 : c.indexOf('\n', own + 1);
+            if (from < 0) {
+                return key(c);
+            }
+            int to = from;
+            while (c.startsWith("\n  A:", to)) {
+                final int next = c.indexOf('\n', to + 1);
+                if (next < 0) {
+                    break;
+                }
+                to = next;
+            }
+            return key(c.substring(0, from) + c.substring(to));
         } catch (Exception e) {
             return null;
         }

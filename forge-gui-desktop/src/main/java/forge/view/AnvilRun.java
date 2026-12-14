@@ -1654,11 +1654,33 @@ public final class AnvilRun {
      * network playing every intermediate decision on the copy's wire session,
      * to the seat's next quiescent window (fork A), valued by anvil.value.
      * One labels row per searched window: {ev:"search", i, seed, t, ph, sw,
-     * seat, n_opts, opts:[{o, label, v:[per roll], kind:[...], calls:[...],
-     * ms}], copy_ms, ms, nat} — nat = the mainline's natural pick, completed
-     * by the controller after its own ask. M12 Build 2: with -searchact the
-     * row also carries the acting rule's verdict (by, margin, act, act_o,
-     * logp, p, applied) and the controller ACTS on it (SearchDirective.Pending).
+     * seat, n_opts, opts:[{o, label, e, ak, oi, v:[per roll], kind:[...],
+     * calls:[...], ms}], copy_ms, ms, nat} — nat = the mainline's natural pick,
+     * completed by the controller after its own ask. An option entry carries
+     * its identity (absent on pass): e = the host card's id and ak = the
+     * ability key, both as the option's dec entry writes them, ak_u = the
+     * key the copies resolve it by where the two differ (a modal ability
+     * carrying chained modes, read without them), and oi = its index in the
+     * window's unfiltered option scan. Each copy forces the
+     * option that identity names (SearchDirective.OptionId), never the first
+     * option that prints the label; a copy where it names none is void (vr
+     * id_unresolved where the label is offered on another host, key or
+     * ordinal; no_option where it is not offered), and such a void does not
+     * skip the candidate's later rolls. vr is roll 0's reason; vr_r is the
+     * per-roll array, written when a later roll voided with a reason; a sub
+     * answer and a deep copy entry carry a per-roll vr array likewise. The
+     * natural pick is matched to the options by its host, label and key:
+     * nat_e, nat_k (nat_k_u beside it as ak_u is), and nat_o = its index in
+     * opts (absent where it is no candidate). A pick that fits several options and is placed among none
+     * is not guessed: by nat_ambiguous, nat_amb = how many, no nat_o, and
+     * the natural play stands. scan_mis = the positions at which the natural
+     * ask's own option list differs from the scan oi indexes (0 = oi indexes
+     * both; null = not compared, a seat whose ask keeps no list). M12 Build
+     * 2: with -searchact the row also carries the acting rule's verdict (by,
+     * margin, act, act_o, logp, p, applied; act_e and act_k = the host id and
+     * ability key of the ability the mainline played for the sampled option,
+     * act_k_u beside it as ak_u is)
+     * and the controller ACTS on it (SearchDirective.Pending).
      */
     static final class SearchMonitor {
         final Game game;
@@ -1713,7 +1735,11 @@ public final class AnvilRun {
          *  voided (the forced option absent on the copy — a copy-fidelity
          *  artifact, deterministic per candidate, so it repeats on every roll;
          *  its value is NaN either way; 29.6% of first-ply copies on the 09-15
-         *  bench cell, ≈ 15% of them at rolls 2). Search-copy / recording only. */
+         *  bench cell, ≈ 15% of them at rolls 2). Search-copy / recording only.
+         *  Not a void of the option's identity (vr id_unresolved / no_option:
+         *  the option is not offered on the copy as the mainline indexed it),
+         *  which depends on the roll: a host on top of a library is there
+         *  after one shuffle and gone after another. Those rolls are run. */
         static boolean VOID_SKIP = true;
         /** ADR-0114: the void-rescue instrument — one heuristic-realized copy per
          *  voided first-ply candidate, recorded on the row, never acted on. */
@@ -1996,42 +2022,51 @@ public final class AnvilRun {
                     power[1], hand[0], hand[1], lands[0], lands[1] };
         }
 
-        /** One candidate copy: the forced option (label; null = pass) at the
-         *  seat's first window, optionally a SurfaceDirective answer at the
-         *  ordinal-th surface callback of surfKind on the path, natural play
-         *  to the leaf, valued by anvil.value. Never throws except for a
-         *  poisoned bridge (protocol law). */
-        private CopyResult runCopy(String label, long rollSeed, String wid, int prioSeat, String seatName,
-                byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer) {
-            return runCopy(label, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer, -1);
+        /** One candidate copy: the forced option (its identity; null = pass)
+         *  at the seat's first window, optionally a SurfaceDirective answer
+         *  at the ordinal-th surface callback of surfKind on the path,
+         *  natural play to the leaf, valued by anvil.value. Never throws
+         *  except for a poisoned bridge (protocol law). */
+        private CopyResult runCopy(SearchDirective.OptionId opt, long rollSeed, String wid, int prioSeat,
+                String seatName, byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer) {
+            return runCopy(opt, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer, -1);
         }
 
         /** @param leafAfterTurn ≥ 0: the end-of-turn leaf (SearchDirective.leafAfterTurn) */
-        private CopyResult runCopy(String label, long rollSeed, String wid, int prioSeat, String seatName,
-                byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn) {
-            return runCopy(label, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer,
+        private CopyResult runCopy(SearchDirective.OptionId opt, long rollSeed, String wid, int prioSeat,
+                String seatName, byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn) {
+            return runCopy(opt, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer,
                     leafAfterTurn, false);
         }
 
         /** @param rescue ADR-0114: the forced option realized by the heuristic's planner */
-        private CopyResult runCopy(String label, long rollSeed, String wid, int prioSeat, String seatName,
-                byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn,
+        private CopyResult runCopy(SearchDirective.OptionId opt, long rollSeed, String wid, int prioSeat,
+                String seatName, byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn,
                 boolean rescue) {
-            return runCopy(label, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer,
+            return runCopy(opt, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer,
                     leafAfterTurn, rescue, false);
         }
 
         /** @param trueLine the certifier merge (09-23): the TRUE continuation —
          *                  no determinization (the M9 certify's roll 0); every
          *                  search copy passes false (fork J) */
-        private CopyResult runCopy(String label, long rollSeed, String wid, int prioSeat, String seatName,
-                byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn,
+        private CopyResult runCopy(SearchDirective.OptionId opt, long rollSeed, String wid, int prioSeat,
+                String seatName, byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn,
                 boolean rescue, boolean trueLine) {
-            return runCopy(label, rollSeed, wid, prioSeat, seatName, rngState, surfKind, surfOrd, surfAnswer,
-                    leafAfterTurn, rescue, trueLine, null);
+            return runCopy(opt == null ? null : opt.label, opt, rollSeed, wid, prioSeat, seatName, rngState,
+                    surfKind, surfOrd, surfAnswer, leafAfterTurn, rescue, trueLine, null);
         }
 
-        /** @param playRng the certifier merge (09-23, ADR-0117): a REPLAY copy —
+        /** The copy itself. The search reaches it through the overloads above
+         *  and the certifier (ReplayMonitor) calls it directly, each at the
+         *  call depth it had when this body took the label alone (a copy's
+         *  census records carry the Java stack depth).
+         *  @param opt     the forced option's identity (its label is `label`):
+         *                 the copy forces the option it resolves to, and is
+         *                 void where it resolves to none. null = pass, or a
+         *                 replay copy, which forces nothing and verifies its
+         *                 seat's own pick against the label.
+         *  @param playRng the certifier merge (09-23, ADR-0117): a REPLAY copy —
          *                 the copy plays under this RNG state (the mainline's
          *                 state before the seat's decision) and its seat
          *                 continues the mainline's decision through its own
@@ -2039,9 +2074,9 @@ public final class AnvilRun {
          *                 roll seed determinizes rolls ≥ 1 only. null = the
          *                 search's copy (the roll seed's stream, the option
          *                 forced) */
-        private CopyResult runCopy(String label, long rollSeed, String wid, int prioSeat, String seatName,
-                byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer, int leafAfterTurn,
-                boolean rescue, boolean trueLine, byte[] playRng) {
+        private CopyResult runCopy(String label, SearchDirective.OptionId opt, long rollSeed, String wid,
+                int prioSeat, String seatName, byte[] rngState, int surfKind, int surfOrd, int[] surfAnswer,
+                int leafAfterTurn, boolean rescue, boolean trueLine, byte[] playRng) {
             CopyResult res = new CopyResult();
             long c0 = System.nanoTime();
             final String copyState0 = LEAK_PER_COPY ? Obs.stateJson(game) : null;
@@ -2071,7 +2106,7 @@ public final class AnvilRun {
             Obs.startWireGame(copy, wid, rollSeed, fmt, game);
             res.wireHeader = Obs.lastHeaderForBridge(copy);
             bridge.gameStart(wid, rollSeed, res.wireHeader);
-            SearchDirective dir = SearchDirective.arm(copy, seatName, label);
+            SearchDirective dir = SearchDirective.arm(copy, seatName, label, opt);
             dir.leafAfterTurn = leafAfterTurn;
             dir.heuristicForce = rescue;
             dir.replayNatural = playRng != null;
@@ -2166,6 +2201,17 @@ public final class AnvilRun {
             return res;
         }
 
+        /** One roll's entry of a per-roll void-reason array: the reason of a
+         *  copy that voided with one, else null. True = a reason was written. */
+        private static boolean appendVoidReason(StringBuilder vrs, CopyResult cr) {
+            if ("void".equals(cr.kind) && cr.voidReason != null) {
+                vrs.append('"').append(jstr(cr.voidReason)).append('"');
+                return true;
+            }
+            vrs.append("null");
+            return false;
+        }
+
         private long rollSeedOf(int turn, int mySw, int r) {
             return splitmix64(seed ^ rollSalt ^ (turn * 0x9E3779B97F4A7C15L)
                     ^ (mySw * 0xBF58476D1CE4E5B9L) ^ (r * 0x94D049BB133111EBL));
@@ -2201,7 +2247,8 @@ public final class AnvilRun {
          *  number appended. The payment slot runs under the end-of-turn leaf
          *  when payLeafEot, where the natural answer is re-run too. */
         private int expandRound(StringBuilder sb, boolean pay, int top, int already, int nCand, int[] nV,
-                double[] meanV, List<List<SearchDirective.Surface>> firstSurf, List<String> cands, int turn,
+                double[] meanV, List<List<SearchDirective.Surface>> firstSurf,
+                List<SearchDirective.OptionId> cands, int turn,
                 int mySw, int prioSeat, String seatName, byte[] rngState, String[][] firstKind,
                 double[][] firstV, long[] copyMsBox) {
             return expandRound(sb, pay, top, already, nCand, nV, meanV, firstSurf, cands, turn, mySw, prioSeat,
@@ -2213,7 +2260,8 @@ public final class AnvilRun {
          *                 second stage — the enumerated answers with their
          *                 mean leaf values and the natural answer's index */
         private int expandRound(StringBuilder sb, boolean pay, int top, int already, int nCand, int[] nV,
-                double[] meanV, List<List<SearchDirective.Surface>> firstSurf, List<String> cands, int turn,
+                double[] meanV, List<List<SearchDirective.Surface>> firstSurf,
+                List<SearchDirective.OptionId> cands, int turn,
                 int mySw, int prioSeat, String seatName, byte[] rngState, String[][] firstKind,
                 double[][] firstV, long[] copyMsBox, SearchDirective.Pending.SurfAnswers[] collect) {
             if (top <= 0) {
@@ -2271,6 +2319,8 @@ public final class AnvilRun {
                     StringBuilder calls = new StringBuilder();
                     StringBuilder miss = new StringBuilder();
                     StringBuilder snaps = new StringBuilder();
+                    StringBuilder vrs = new StringBuilder();
+                    boolean anyVr = false;
                     long ansMs = 0;
                     boolean natural = sf.natural != null && Arrays.equals(a, sf.natural);
                     if (natural) {
@@ -2283,6 +2333,7 @@ public final class AnvilRun {
                             calls.append(',');
                             miss.append(',');
                             snaps.append(',');
+                            vrs.append(',');
                         }
                         if (natural && !rerunNatural) {
                             // the natural answer IS the first-ply copy under CRN
@@ -2296,6 +2347,7 @@ public final class AnvilRun {
                             calls.append('0');
                             miss.append("null");
                             snaps.append("null");
+                            vrs.append("null"); // the first ply's copy: its reason is on the option's entry
                             continue;
                         }
                         long rollSeed = rollSeedOf(turn, mySw, r);
@@ -2316,9 +2368,13 @@ public final class AnvilRun {
                         calls.append(cr.asks);
                         miss.append(cr.surfMiss == null ? "null" : "\"" + cr.surfMiss + "\"");
                         snaps.append(cr.snap == null ? "null" : cr.snap);
+                        anyVr |= appendVoidReason(vrs, cr);
                     }
                     sb.append("],\"kind\":[").append(kinds).append("],\"calls\":[").append(calls)
                             .append("],\"miss\":[").append(miss).append(']');
+                    if (anyVr) {
+                        sb.append(",\"vr\":[").append(vrs).append(']'); // per roll, where a copy voided with a reason
+                    }
                     if (pay && rerunNatural) {
                         // the horizon leaf's rollout side (per roll) + the copies' wall
                         sb.append(",\"snap\":[").append(snaps).append("],\"ms\":").append(ansMs);
@@ -2355,7 +2411,8 @@ public final class AnvilRun {
          *  Returns the mean deep values (NaN = every roll void / crashed)
          *  and the row's copies fragment: [{o, leaf, v, kind, calls, snap,
          *  ms}]. The game RNG is snapshotted / restored around the copies. */
-        private SearchDirective.Pending.DeepRound.Result deepRound(int[] set, int[] ansIdx, List<String> cands,
+        private SearchDirective.Pending.DeepRound.Result deepRound(int[] set, int[] ansIdx,
+                List<SearchDirective.OptionId> cands,
                 SearchDirective.Pending.SurfAnswers[] surf, int turn, int mySw, int prioSeat, String seatName) {
             byte[] rngState = snapshotRng();
             final int leafAfter = leafAfter(turn, deepLeafH);
@@ -2373,6 +2430,8 @@ public final class AnvilRun {
                 StringBuilder kinds = new StringBuilder();
                 StringBuilder calls = new StringBuilder();
                 StringBuilder snaps = new StringBuilder();
+                StringBuilder vrs = new StringBuilder();
+                boolean anyVr = false;
                 double sum = 0;
                 int n = 0;
                 long ms = 0;
@@ -2382,6 +2441,7 @@ public final class AnvilRun {
                         kinds.append(',');
                         calls.append(',');
                         snaps.append(',');
+                        vrs.append(',');
                     }
                     long rollSeed = rollSeedOf(turn, mySw, r);
                     String wid = "g" + gameIdx + ".s" + mySw + "r" + r + "o" + c + "d";
@@ -2399,12 +2459,16 @@ public final class AnvilRun {
                     kinds.append('"').append(cr.kind).append('"');
                     calls.append(cr.asks);
                     snaps.append(cr.snap == null ? "null" : cr.snap);
+                    anyVr |= appendVoidReason(vrs, cr);
                 }
                 if (n > 0) {
                     v[c] = sum / n;
                 }
                 sb.append("],\"kind\":[").append(kinds).append("],\"calls\":[").append(calls)
                         .append("],\"snap\":[").append(snaps).append("],\"ms\":").append(ms);
+                if (anyVr) {
+                    sb.append(",\"vr\":[").append(vrs).append(']'); // per roll, where a copy voided with a reason
+                }
                 if (sa != null) {
                     sb.append(",\"a_i\":").append(ansIdx[c]);
                 }
@@ -2473,13 +2537,21 @@ public final class AnvilRun {
             final String state0 = LEAK_CHECK ? Obs.stateJson(game) : null;
             List<String> cands = new ArrayList<>(options.size() + 1);
             cands.add(null); // pass
+            // Each candidate's identity beside its label (host card id, label,
+            // ability key, ordinal among the scan's options with all three): what
+            // every copy and the mainline's forced ask resolve, so the option
+            // forced is the option indexed here.
+            final SearchDirective.OptionId[] scanIds = SearchDirective.OptionId.of(options);
+            final List<SearchDirective.OptionId> candIds = new ArrayList<>(options.size() + 1);
+            candIds.add(null); // pass
             int manaSkipped = 0;
-            for (SpellAbility sa : options) {
-                if (!includeMana && sa.isManaAbility()) {
+            for (int oi = 0; oi < options.size(); oi++) {
+                if (!includeMana && options.get(oi).isManaAbility()) {
                     manaSkipped++;
                     continue;
                 }
-                cands.add(Census.str(sa));
+                cands.add(scanIds[oi].label);
+                candIds.add(scanIds[oi]);
             }
             int nCand = optCap > 0 ? Math.min(cands.size(), optCap + 1) : cands.size();
             byte[] rngState = snapshotRng();
@@ -2505,16 +2577,33 @@ public final class AnvilRun {
             List<List<SearchDirective.Surface>> firstSurf = new ArrayList<>(nCand);
             for (int c = 0; c < nCand; c++) {
                 final String label = cands.get(c);
+                final SearchDirective.OptionId opt = candIds.get(c);
                 if (c > 0) {
                     sb.append(',');
                 }
-                sb.append("{\"o\":").append(c).append(",\"label\":\"").append(jstr(label == null ? "pass" : label)).append('"')
-                        .append(",\"v\":[");
+                sb.append("{\"o\":").append(c).append(",\"label\":\"").append(jstr(label == null ? "pass" : label)).append('"');
+                if (opt != null) {
+                    // the option's identity: e and ak as its dec entry writes
+                    // them (ak_u: the key it resolves by, where a modal
+                    // spell's chained modes make the two differ), oi its
+                    // index in the window's unfiltered scan
+                    sb.append(",\"e\":").append(opt.host);
+                    SearchDirective.Pending.appendKeys(sb, "ak", opt);
+                    sb.append(",\"oi\":").append(opt.oi);
+                }
+                sb.append(",\"v\":[");
                 StringBuilder kinds = new StringBuilder();
                 StringBuilder calls = new StringBuilder();
                 StringBuilder snaps = new StringBuilder();
+                StringBuilder vrs = new StringBuilder();
+                boolean laterVr = false;
                 long optMs = 0;
+                // the surfaces on the option's path: the first roll that ran
+                // to its end (a leaf, a game end, or a leaf left unserved:
+                // roll 0's, unless roll 0 voided, crashed or timed out and a
+                // later roll ran), which the expansion round expands
                 List<SearchDirective.Surface> surf0 = Collections.emptyList();
+                boolean surfTaken = false;
                 String voidReason0 = null;
                 final int prioLeafAfter = prioLeafAfter(turn);
                 for (int r = 0; r < rolls; r++) {
@@ -2525,18 +2614,23 @@ public final class AnvilRun {
                         kinds.append(',');
                         calls.append(',');
                         snaps.append(',');
+                        vrs.append(',');
                     }
-                    if (r > 0 && VOID_SKIP && "void".equals(firstKind[c][0])) {
+                    // A void of the option's identity is not skipped: it
+                    // depends on the roll's determinization (VOID_SKIP).
+                    if (r > 0 && VOID_SKIP && "void".equals(firstKind[c][0])
+                            && !SearchDirective.OptionId.isIdentityVoid(voidReason0)) {
                         firstKind[c][r] = "skip";
                         firstV[c][r] = Double.NaN;
                         sb.append("null");
                         kinds.append("\"skip\"");
                         calls.append('0');
                         snaps.append("null");
+                        vrs.append("null");
                         continue;
                     }
                     String wid = "g" + gameIdx + ".s" + mySw + "r" + r + "o" + c;
-                    CopyResult cr = runCopy(label, rollSeed, wid, prioSeat, seatName, rngState, -1, -1, null,
+                    CopyResult cr = runCopy(opt, rollSeed, wid, prioSeat, seatName, rngState, -1, -1, null,
                             prioLeafAfter);
                     snaps.append(cr.snap == null ? "null" : cr.snap);
                     copyMsTotal += cr.copyMs;
@@ -2544,8 +2638,12 @@ public final class AnvilRun {
                     firstKind[c][r] = cr.kind;
                     firstV[c][r] = cr.v;
                     if (r == 0) {
-                        surf0 = cr.surfaces;
                         voidReason0 = cr.voidReason;
+                    }
+                    if (!surfTaken && ("leaf".equals(cr.kind) || "end".equals(cr.kind)
+                            || "draw".equals(cr.kind) || "unserved".equals(cr.kind))) {
+                        surf0 = cr.surfaces;
+                        surfTaken = true;
                     }
                     if (!Double.isNaN(cr.v)) {
                         meanV[c] += cr.v;
@@ -2554,6 +2652,7 @@ public final class AnvilRun {
                     sb.append(Double.isNaN(cr.v) ? "null" : String.format(java.util.Locale.ROOT, "%.5f", cr.v));
                     kinds.append('"').append(cr.kind).append('"');
                     calls.append(cr.asks);
+                    laterVr |= appendVoidReason(vrs, cr) && r > 0;
                 }
                 firstSurf.add(surf0);
                 sb.append("],\"kind\":[").append(kinds).append("],\"calls\":[").append(calls)
@@ -2566,12 +2665,21 @@ public final class AnvilRun {
                     // recorded on every voided first-ply candidate, flag or no flag.
                     sb.append(",\"vr\":\"").append(jstr(voidReason0)).append('"');
                 }
-                if (VOID_RESCUE && label != null && "void".equals(firstKind[c][0])) {
+                if (laterVr) {
+                    // per roll, where a roll after the first voided with a
+                    // reason (vr above is roll 0's alone)
+                    sb.append(",\"vr_r\":[").append(vrs).append(']');
+                }
+                // No rescue copy on a void of the option's identity: the
+                // option is not offered on the copy, so the heuristic would be
+                // handed nothing to realize and void the same way.
+                if (VOID_RESCUE && label != null && "void".equals(firstKind[c][0])
+                        && !SearchDirective.OptionId.isIdentityVoid(voidReason0)) {
                     // ADR-0114: the void-rescue instrument — one more copy on roll 0's
                     // seed (CRN with every other candidate's roll 0), the forced
                     // option realized by the heuristic's planner; recorded under
                     // "h", outside the value arrays the acting rule reads.
-                    CopyResult hr = runCopy(label, rollSeedOf(turn, mySw, 0),
+                    CopyResult hr = runCopy(opt, rollSeedOf(turn, mySw, 0),
                             "g" + gameIdx + ".s" + mySw + "r0o" + c + "h", prioSeat, seatName, rngState,
                             -1, -1, null, prioLeafAfter, true);
                     copyMsTotal += hr.copyMs;
@@ -2604,9 +2712,9 @@ public final class AnvilRun {
                             ? new SearchDirective.Pending.SurfAnswers[nCand] : null;
             if (surfTop > 0 || payTop > 0) {
                 sb.append(",\"sub\":[");
-                int nSub = expandRound(sb, false, surfTop, 0, nCand, nV, meanV, firstSurf, cands, turn, mySw,
+                int nSub = expandRound(sb, false, surfTop, 0, nCand, nV, meanV, firstSurf, candIds, turn, mySw,
                         prioSeat, seatName, rngState, firstKind, firstV, copyMsBox, surfAns);
-                expandRound(sb, true, payTop, nSub, nCand, nV, meanV, firstSurf, cands, turn, mySw,
+                expandRound(sb, true, payTop, nSub, nCand, nV, meanV, firstSurf, candIds, turn, mySw,
                         prioSeat, seatName, rngState, firstKind, firstV, copyMsBox);
                 sb.append(']');
             }
@@ -2632,19 +2740,21 @@ public final class AnvilRun {
             // temperature and a private sample seed keyed on (game seed,
             // turn, window) so a replay samples the same option.
             String[] candArr = new String[nCand];
+            SearchDirective.OptionId[] idArr = new SearchDirective.OptionId[nCand];
             double[] valArr = new double[nCand];
             for (int c = 0; c < nCand; c++) {
                 candArr[c] = cands.get(c);
+                idArr[c] = candIds.get(c);
                 valArr[c] = nV[c] > 0 ? meanV[c] / nV[c] : Double.NaN;
             }
             long sampleSeed = splitmix64(seed ^ (turn * 0x9E3779B97F4A7C15L)
                     ^ (mySw * 0xBF58476D1CE4E5B9L) ^ 0xAC71A6L);
             final SearchDirective.Pending.DeepRound deepRun = deepTop > 0 && !Double.isNaN(actBar)
-                    ? (set, ansIdx) -> deepRound(set, ansIdx, cands, surfAns, turn, mySw, prioSeat, seatName)
+                    ? (set, ansIdx) -> deepRound(set, ansIdx, candIds, surfAns, turn, mySw, prioSeat, seatName)
                     : null;
             SearchDirective.expectNatural(game, new SearchDirective.Pending(sb.toString(), sink,
                     candArr, valArr, actBar, actTemp, sampleSeed, surfAns, deepRun, deepTop, deepLo, deepFloor,
-                    deepBar));
+                    deepBar, idArr, scanIds));
         }
     }
 
@@ -2886,7 +2996,7 @@ public final class AnvilRun {
                     // every roll continues the mainline's decision (replayNatural
                     // under the pre-decision RNG); roll 0 on the true line,
                     // rolls >= 1 on a determinized copy
-                    SearchMonitor.CopyResult cr = copies.runCopy(label, rollSeed, wid, prioSeat, seatName,
+                    SearchMonitor.CopyResult cr = copies.runCopy(label, null, rollSeed, wid, prioSeat, seatName,
                             rngState, Surfaces.PAY, 0, new int[] { arm }, leafAfter, false, roll == 0,
                             preAskRng != null ? preAskRng : rngState);
                     boolean fired = writeRow(arm, roll, turn, label, cr);

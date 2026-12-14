@@ -38,7 +38,9 @@ import java.util.Set;
  *   plan tag opt host hasX x refs   refs: p3 (player) e120 (entity) s45 (stack), comma-joined, "" = none
  *   atk  tag -|pairs                pairs: left>right joined by ";" ("" = the empty map)
  *   blk  tag -|pairs
- *   srch seat mode label arm armLabel   mode nat|pass|act; arm "-" or kind,ordinal,answer...
+ *   srch seat mode label arm armLabel [id]   mode nat|pass|act; arm "-" or kind,ordinal,answer...;
+ *                                            id (act): host,ordinal,key, the forced option's identity
+ *                                            (host,ordinal alone: an identity without a key)
  * </pre>
  * Free text (labels) is escaped: backslash, tab, newline and carriage return.
  * Recording writes each line into the game's observation frame as
@@ -197,9 +199,41 @@ public final class AnswerTape {
         public final int armOrdinal;
         public final int[] armAnswer;
         public final String armLabel;
+        /** The forced option's identity (ACT; SearchDirective.OptionId): its
+         *  host card's id, its ability key and its ordinal among the options
+         *  with that host, label and key. idKeyed false = a line of host and
+         *  ordinal alone (the ordinal among the options with that host and
+         *  label). idOrd < 0 = none: a line taped before identities,
+         *  replayed by its label. */
+        public final int idHost;
+        public final int idOrd;
+        public final String idAk;
+        public final boolean idKeyed;
 
         public Search(int seat, String mode, String label, int armKind, int armOrdinal, int[] armAnswer,
                 String armLabel) {
+            this(seat, mode, label, armKind, armOrdinal, armAnswer, armLabel, -1, -1, null, false);
+        }
+
+        /** An identity of host and ordinal alone. */
+        public Search(int seat, String mode, String label, int armKind, int armOrdinal, int[] armAnswer,
+                String armLabel, int idHost, int idOrd) {
+            this(seat, mode, label, armKind, armOrdinal, armAnswer, armLabel, idHost, idOrd, null, false);
+        }
+
+        /** @param id the forced option's identity, or null */
+        public Search(int seat, String mode, String label, int armKind, int armOrdinal, int[] armAnswer,
+                String armLabel, SearchDirective.OptionId id) {
+            this(seat, mode, label, armKind, armOrdinal, armAnswer, armLabel, id == null ? -1 : id.host,
+                    id == null ? -1 : id.ord, id == null ? null : id.ak, id != null && id.keyed);
+        }
+
+        private Search(int seat, String mode, String label, int armKind, int armOrdinal, int[] armAnswer,
+                String armLabel, int idHost, int idOrd, String idAk, boolean idKeyed) {
+            this.idHost = idHost;
+            this.idOrd = idOrd;
+            this.idAk = idAk;
+            this.idKeyed = idKeyed;
             this.seat = seat;
             this.mode = mode;
             this.label = label == null ? "" : label;
@@ -209,18 +243,33 @@ public final class AnswerTape {
             this.armLabel = armLabel;
         }
 
+        /** The forced option's identity, or null (none taped). */
+        public SearchDirective.OptionId optionId() {
+            return idOrd < 0 ? null : idKeyed ? new SearchDirective.OptionId(idHost, label, idOrd, idAk, -1)
+                    : new SearchDirective.OptionId(idHost, label, idOrd);
+        }
+
         String line() {
             StringBuilder b = new StringBuilder("srch\t").append(seat).append('\t').append(mode).append('\t')
                     .append(esc(label)).append('\t');
             if (armKind < 0) {
-                return b.append("-\t").toString();
+                b.append("-\t");
+            } else {
+                b.append(armKind).append(',').append(armOrdinal);
+                for (int v : armAnswer) {
+                    b.append(',').append(v);
+                }
+                // a null guard label and an empty one differ (SurfaceDirective.label)
+                b.append('\t').append(armLabel == null ? "-" : "=" + esc(armLabel));
             }
-            b.append(armKind).append(',').append(armOrdinal);
-            for (int v : armAnswer) {
-                b.append(',').append(v);
+            if (idOrd >= 0) {
+                // a seventh field; a line without an identity is as it was
+                b.append('\t').append(idHost).append(',').append(idOrd);
+                if (idKeyed) {
+                    b.append(',').append(idAk == null ? "" : idAk); // "" = a hostless ability's null key
+                }
             }
-            // a null guard label and an empty one differ (SurfaceDirective.label)
-            return b.append('\t').append(armLabel == null ? "-" : "=" + esc(armLabel)).toString();
+            return b.toString();
         }
 
         static Search parse(String[] f) {
@@ -234,7 +283,26 @@ public final class AnswerTape {
                 ans = java.util.Arrays.copyOfRange(a, 2, a.length);
                 al = f.length > 5 && f[5].startsWith("=") ? unesc(f[5].substring(1)) : null;
             }
-            return new Search(Integer.parseInt(f[1]), f[2], unesc(f[3]), kind, ord, ans, al);
+            // host,ordinal[,key]; a field that is not that shape is no identity
+            int idHost = -1, idOrd = -1;
+            String idAk = null;
+            boolean idKeyed = false;
+            if (f.length > 6) {
+                String[] id = f[6].split(",", 3);
+                try {
+                    if (id.length >= 2 && Integer.parseInt(id[1]) >= 0) {
+                        idHost = Integer.parseInt(id[0]);
+                        idOrd = Integer.parseInt(id[1]);
+                        idKeyed = id.length == 3;
+                        idAk = idKeyed && !id[2].isEmpty() ? id[2] : null;
+                    }
+                } catch (NumberFormatException e) {
+                    idHost = -1;
+                    idOrd = -1;
+                }
+            }
+            return new Search(Integer.parseInt(f[1]), f[2], unesc(f[3]), kind, ord, ans, al, idHost, idOrd, idAk,
+                    idKeyed);
         }
     }
 

@@ -297,6 +297,18 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         pickHooks.remove(g);
     }
 
+    /** On a searched window (a search pending on the game), the option scan
+     *  of the seat's bridged priority ask as the ask read it (before any
+     *  veto re-ask removed an option): the list the ask's answer is an
+     *  element of; and its identities (askIds), taken when the ask read the
+     *  scan, before anything in the ask (the heuristic's canPlaySa, which
+     *  chains a modal spell's modes onto it) could change an option. The
+     *  row's scan_mis and the natural pick's place among the options; taken
+     *  and cleared by the row. Never kept on a window without a search, nor
+     *  by a heuristic seat's ask. */
+    private List<SpellAbility> askScan = null;
+    private SearchDirective.OptionId[] askIds = null;
+
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
         // Evening 5: a mainline surface arm lives until the seat's next
@@ -339,7 +351,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             }
             List<SpellAbility> play = picked;
             if (AnswerTape.Search.ACT.equals(v.mode)) {
-                play = searchForcedAsk(v.label).sas;
+                play = searchForcedAsk(v.label, v.optionId(), false).sas;
                 if (play == null || play.isEmpty()) {
                     return picked; // the forced option voided, as it did in the recorded game
                 }
@@ -351,9 +363,38 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             }
             return play;
         }
-        final String natural = picked == null || picked.isEmpty() ? "pass" : Census.str(picked.get(0));
+        // the row's nat: printed as the options' labels are (OptionId.label)
+        final String natural = picked == null || picked.isEmpty() ? "pass"
+                : SearchDirective.OptionId.label(picked.get(0));
+        // The ask's scan is the row's alone: taken here, kept no longer.
+        final List<SpellAbility> asked = bridged(TAG_PRIORITY) ? askScan : null;
+        final SearchDirective.OptionId[] askedIds = asked == null ? null : askIds;
+        askScan = null;
+        askIds = null;
+        // The natural pick's identity, matched to the candidates by
+        // SearchDirective.Pending.natural. A bridged seat's pick is an element
+        // of its ask's own scan: where that scan lists what the monitor's did
+        // (the row's scan_mis is 0), the pick is placed in it by reference
+        // and takes the identity the ask read before realizing it, so two
+        // options alike in host, label and key are still told apart. A
+        // heuristic seat's ask keeps no scan, and its pick may be a freshly
+        // built object: its host, label and key (a modal spell's read without
+        // the modes the heuristic chained onto it) must name one option, or
+        // the pick is ambiguous and the natural play stands (by nat_ambiguous).
+        SearchDirective.OptionId natId = null;
+        if (pend.ids != null) {
+            final SpellAbility natSa = picked == null || picked.isEmpty() ? null : picked.get(0);
+            int at = -1;
+            for (int i = 0; asked != null && natSa != null && i < asked.size(); i++) {
+                if (asked.get(i) == natSa) {
+                    at = i;
+                    break;
+                }
+            }
+            natId = pend.naturalScan(askedIds, at, natSa == null ? null : SearchDirective.OptionId.ofPick(natSa));
+        }
         if (!pend.acts()) {
-            pend.complete(natural);
+            pend.complete(natural, natId, null, null, null, null);
             return picked;
         }
         // M12 Build 2 (m12-plan canonical shape §2, the acting rule): margin =
@@ -364,35 +405,36 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         // construction: a sampled option that cannot be applied here (the
         // shape-fit class the copies did not see) falls back to the natural
         // line, counted.
-        SearchDirective.Pending.Decision d = pend.decide(natural);
+        SearchDirective.Pending.Decision d = pend.decide(natural, natId);
         if (d.actIdx < 0 || d.actIdx == d.natIdx) {
-            pend.complete(natural, d, "natural");
+            pend.complete(natural, natId, d, "natural", null, d.actIdx >= 0 ? natId : null);
             if (d.arm(pend) != null) {
-                tapeSearch(AnswerTape.Search.NAT, null, pend, d);
+                tapeSearch(AnswerTape.Search.NAT, null, null, pend, d);
             }
             armSurface(pend, d);
             return picked;
         }
         final String label = pend.cands[d.actIdx];
-        tapeSearch(label == null ? AnswerTape.Search.PASS : AnswerTape.Search.ACT, label, pend, d);
+        final SearchDirective.OptionId actId = pend.ids == null ? null : pend.ids[d.actIdx];
+        tapeSearch(label == null ? AnswerTape.Search.PASS : AnswerTape.Search.ACT, label, actId, pend, d);
         if (label == null) {
             Census.rec(getGame(), getPlayer(), "chooseSpellAbilityToPlay",
                     "by", d.by, "pick", "pass", "nat", natural, "margin", d.margin);
-            pend.complete(natural, d, "pass");
+            pend.complete(natural, natId, d, "pass", null, null);
             return null;
         }
-        ForcedAsk fa = searchForcedAsk(label);
+        ForcedAsk fa = searchForcedAsk(label, actId, pend.ids != null);
         List<SpellAbility> forced = fa.sas;
         if (forced == null || forced.isEmpty()) {
             final String why = fa.voidReason == null ? "empty" : fa.voidReason;
             Census.rec(getGame(), getPlayer(), "chooseSpellAbilityToPlay",
                     "by", d.by, "pick", label, "nat", natural, "margin", d.margin, "void", true, "vr", why);
-            pend.complete(natural, d, "act_void", why);
+            pend.complete(natural, natId, d, "act_void", why, null);
             return picked;
         }
         Census.rec(getGame(), getPlayer(), "chooseSpellAbilityToPlay",
                 "by", d.by, "pick", Census.str(forced.get(0)), "nat", natural, "margin", d.margin);
-        pend.complete(natural, d, "act");
+        pend.complete(natural, natId, d, "act", null, fa.identity(forced.get(0)));
         armSurface(pend, d);
         return forced;
     }
@@ -417,7 +459,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
 
     /** The answer tape (AnswerTape): this window's search verdict, taped
      *  before it is applied so a forced ask's own answer follows it. */
-    private void tapeSearch(String mode, String label, SearchDirective.Pending pend,
+    private void tapeSearch(String mode, String label, SearchDirective.OptionId id, SearchDirective.Pending pend,
             SearchDirective.Pending.Decision d) {
         if (!AnswerTape.recording) {
             return;
@@ -425,7 +467,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         SearchDirective.Pending.SurfAnswers s = AnswerTape.Search.PASS.equals(mode) ? null : d.arm(pend);
         AnswerTape.record(new AnswerTape.Search(getGame().getRegisteredPlayers().indexOf(player), mode, label,
                 s == null ? -1 : s.kind, s == null ? 0 : s.ordinal, s == null ? null : s.answers[d.ansIdx],
-                s == null ? null : s.label));
+                s == null ? null : s.label, id));
     }
 
     private void recordSurfaceArm(SurfaceDirective d, String when) {
@@ -447,27 +489,66 @@ public class PlayerControllerAnvil extends CensusPlayerController {
     private static final class ForcedAsk {
         final List<SpellAbility> sas;
         final String voidReason;
+        /** The forced option and its identity as the ask found it, before
+         *  its realization (the heuristic's canPlaySa chains a modal spell's
+         *  modes onto it); null where the caller records no identity. */
+        SpellAbility target = null;
+        SearchDirective.OptionId targetId = null;
 
         ForcedAsk(List<SpellAbility> sas, String voidReason) {
             this.sas = sas;
             this.voidReason = voidReason;
         }
+
+        ForcedAsk found(SpellAbility t, SearchDirective.OptionId id) {
+            target = t;
+            targetId = id;
+            return this;
+        }
+
+        /** The identity of the ability played (the row's act_e, act_k): the
+         *  forced option's, taken before its realization, where it was
+         *  played itself; null where no identity is recorded. */
+        SearchDirective.OptionId identity(SpellAbility played) {
+            if (targetId == null) {
+                return null;
+            }
+            return played == target ? targetId : SearchDirective.OptionId.ofPick(played);
+        }
     }
 
-    private ForcedAsk searchForcedAsk(String label) {
+    /** @param id       the sampled option's identity: the ask forces the
+     *                  option it resolves to here, and is void
+     *                  (id_unresolved) where the label is offered only on
+     *                  another host, key or ordinal. null = the label alone
+     *                  (a taped verdict recorded before identities): the
+     *                  first option that prints it.
+     *  @param identify take the forced option's identity before realizing
+     *                  it (ForcedAsk.identity; the row's act_e and act_k) */
+    private ForcedAsk searchForcedAsk(String label, SearchDirective.OptionId id, boolean identify) {
         SpellAbility target = null;
-        for (SpellAbility sa : AnvilOptions.priorityOptions(getGame(), player)) {
-            if (label.equals(Census.str(sa))) {
-                target = sa;
-                break;
+        final List<SpellAbility> scan = AnvilOptions.priorityOptions(getGame(), player);
+        if (id != null) {
+            final int i = id.resolve(scan);
+            if (i == SearchDirective.OptionId.UNRESOLVED) {
+                return new ForcedAsk(null, SearchDirective.OptionId.VOID_REASON);
+            }
+            target = i >= 0 ? scan.get(i) : null;
+        } else {
+            for (SpellAbility sa : scan) {
+                if (label.equals(Census.str(sa))) {
+                    target = sa;
+                    break;
+                }
             }
         }
         if (target == null) {
             return new ForcedAsk(null, "no_option");
         }
+        final SearchDirective.OptionId targetId = identify ? SearchDirective.OptionId.ofPick(target) : null;
         if (!bridged(TAG_PRIORITY)) {
             List<SpellAbility> h = heuristicRealize(target); // the control arm: no network plan
-            return new ForcedAsk(h, h == null ? "heur_refuse" : null);
+            return new ForcedAsk(h, h == null ? "heur_refuse" : null).found(target, targetId);
         }
         List<SpellAbility> options = Lists.newArrayList(target);
         List<String> labels = Lists.newArrayList("pass", label);
@@ -483,7 +564,7 @@ public class PlayerControllerAnvil extends CensusPlayerController {
         if (r.vetoedOption > 0) {
             return new ForcedAsk(null, r.veto == null ? "veto" : r.veto);
         }
-        return new ForcedAsk(r.sas, r.sas == null ? "pass" : null);
+        return new ForcedAsk(r.sas, r.sas == null ? "pass" : null).found(target, targetId);
     }
 
     private List<SpellAbility> chooseSpellAbilityToPlayInner() {
@@ -534,8 +615,14 @@ public class PlayerControllerAnvil extends CensusPlayerController {
             return super.chooseSpellAbilityToPlay();
         }
         // Mutable copy: re-ask removes vetoed candidates between attempts.
-        List<SpellAbility> options =
-                Lists.newArrayList(AnvilOptions.priorityOptions(getGame(), player));
+        final List<SpellAbility> scan = AnvilOptions.priorityOptions(getGame(), player);
+        if (SearchDirective.hasPending(getGame())) {
+            // a searched window's record: the scan and its identities, read
+            // before the ask can realize (and change) an option
+            askScan = scan;
+            askIds = SearchDirective.OptionId.of(scan);
+        }
+        List<SpellAbility> options = Lists.newArrayList(scan);
 
         Forced fd = consumeForced();
         if (fd != null && fd.first == ForcedFirst.HOLD) {
