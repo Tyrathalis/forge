@@ -9,6 +9,7 @@ import forge.game.card.CardCollectionView;
 import forge.game.card.CardLists;
 import forge.game.card.CounterType;
 import forge.game.player.Player;
+import forge.game.player.PlayerCollection;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 import forge.util.Lang;
@@ -71,7 +72,12 @@ public class CountersPutAllEffect extends SpellAbilityEffect  {
             } else if (pstr.equals("Owner")) {
                 placerPerCard = "Owner";
             } else {
-                placer = AbilityUtils.getDefinedPlayers(host, pstr, sa).get(0);
+                // a targeted placer whose target became illegal leaves nobody to put the counters
+                final PlayerCollection placers = AbilityUtils.getDefinedPlayers(host, pstr, sa);
+                if (placers.isEmpty()) {
+                    return;
+                }
+                placer = placers.get(0);
             }
         }
 
