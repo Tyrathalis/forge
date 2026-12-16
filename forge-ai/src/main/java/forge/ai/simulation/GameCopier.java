@@ -502,6 +502,9 @@ public class GameCopier {
 
         for (Card card : origGame.getCardsIn(ZoneType.Command)) {
             Card otherCard = cardMap.get(card);
+            if (otherCard == null) {
+                continue; // a departed player's card, left out above
+            }
             if (card.getEffectSource() != null) {
                 // this matters for correct MayPlay matching
                 otherCard.setEffectSource(cardMap.get(card.getEffectSource()));

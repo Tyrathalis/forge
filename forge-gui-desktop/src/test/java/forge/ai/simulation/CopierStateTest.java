@@ -275,6 +275,7 @@ public class CopierStateTest extends SimulationTest {
 
         Card leftover = addCardToZone("Grizzly Bears", leaving, ZoneType.Hand);
         leftover.getZone().remove(leftover);
+        leftover.setEffectSource(commander); // an effect names its source, which the copy's command-zone pass reads
         survivor.getZone(ZoneType.Command).add(leftover);
         Assert.assertTrue(game.getCardsIn(ZoneType.Command).contains(leftover));
 
