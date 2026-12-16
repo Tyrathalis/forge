@@ -254,4 +254,38 @@ public class CopierStateTest extends SimulationTest {
             chosen.getTargets().add(target);
         });
     }
+
+    /**
+     * A player who has left the game is in the copy's player map (as a player who has left), so the copier asks the
+     * original game who is still playing: the departed commander in a survivor's damage table and a card the
+     * departed player owns in a survivor's command zone are both left out and counted (Anvil ADR-0131, ADR-0142).
+     */
+    @Test
+    public void testWhatADepartedPlayerLeftIsLeftOutAndCounted() {
+        Game game = initAndCreateGame(false, 3);
+        Player leaving = game.getPlayers().get(0);
+        Player survivor = game.getPlayers().get(1);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1, survivor);
+        Card commander = addCard("Grizzly Bears", leaving);
+        leaving.addCommander(commander);
+        survivor.addCommanderDamage(commander, 5);
+        leaving.setLife(0, null);
+        game.getAction().checkStateEffects(true);
+        Assert.assertTrue(leaving.hasLost());
+
+        Card leftover = addCardToZone("Grizzly Bears", leaving, ZoneType.Hand);
+        leftover.getZone().remove(leftover);
+        survivor.getZone(ZoneType.Command).add(leftover);
+        Assert.assertTrue(game.getCardsIn(ZoneType.Command).contains(leftover));
+
+        GameCopier copier = new GameCopier(game);
+        Game copy = copier.makeCopy();
+
+        Assert.assertEquals(copy.getPlayers().size(), 2);
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.DEPARTED_COMMANDER), 1);
+        Assert.assertEquals(copier.getSkipCount(GameCopier.NoCounterpart.DEPARTED_PLAYERS_CARD), 1);
+        for (Card c : copy.getCardsIn(ZoneType.Command)) {
+            Assert.assertNotEquals(c.getId(), leftover.getId());
+        }
+    }
 }

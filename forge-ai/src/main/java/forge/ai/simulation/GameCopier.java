@@ -83,6 +83,14 @@ public class GameCopier {
             new java.util.concurrent.atomic.AtomicLongArray(NoCounterpart.values().length);
     private final int[] skipped = new int[NoCounterpart.values().length];
 
+    /**
+     * Whether a player has left the original game. The player map holds such a player too (the copy has the
+     * player, marked as having left), so being in the map does not say it.
+     */
+    private boolean departed(final Player origPlayer) {
+        return origPlayer != null && !origGame.getPlayers().contains(origPlayer);
+    }
+
     private void skip(final NoCounterpart kind) {
         skipped[kind.ordinal()]++;
         SKIPPED.incrementAndGet(kind.ordinal());
@@ -227,11 +235,11 @@ public class GameCopier {
 
         for (Player origPlayer : origGame.getPlayers()) {
             Player newPlayer = playerMap.get(origPlayer);
-            // A player who has left the game is not copied, and neither are that player's cards. A survivor's
-            // commander-damage table still names the departed commander: map it to nothing, which the snapshot
-            // code skips, instead of failing the copy (Anvil ADR-0131).
+            // A player who has left the game is in the copy as a player who has left, and that player's cards are
+            // not copied. A survivor's commander-damage table still names the departed commander: map it to
+            // nothing, which the snapshot code skips, instead of failing the copy (Anvil ADR-0131).
             origPlayer.copyCommandersToSnapshot(newPlayer, c -> {
-                if (c != null && !playerMap.containsKey(c.getOwner())) {
+                if (c != null && departed(c.getOwner())) {
                     skip(NoCounterpart.DEPARTED_COMMANDER);
                     return null;
                 }
@@ -431,9 +439,9 @@ public class GameCopier {
         for (ZoneType zone : ZONES) {
             final CardCollectionView cards = zone == ZoneType.Battlefield ? battlefield : origGame.getCardsIn(zone);
             for (Card card : cards) {
-                if (!playerMap.containsKey(card.getOwner())) {
-                    // an effect a departed player left in a survivor's command zone (Anvil ADR-0131): it has no
-                    // owner in the copy, and the engine should have removed it with its owner (rule 800.4a)
+                if (departed(card.getOwner())) {
+                    // an effect a departed player left in a survivor's command zone (Anvil ADR-0131): the engine
+                    // should have removed it with its owner (rule 800.4a)
                     skip(NoCounterpart.DEPARTED_PLAYERS_CARD);
                     continue;
                 }
