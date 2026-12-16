@@ -104,8 +104,10 @@ public final class Surfaces {
             SpellAbility sa = (SpellAbility) o;
             Card h = sa.getHostCard();
             String k = AbilityKey.note(sa); // ADR-0105: the ability's identity beside the render
+            StringBuilder occ = new StringBuilder();
+            V2Occ.append(occ, sa);
             return "{\"e\":" + (h == null ? -1 : h.getId()) + ",\"sa\":" + Obs.q(Census.str(sa))
-                    + (k == null ? "" : ",\"ak\":\"" + k + "\"") + "}";
+                    + (k == null ? "" : ",\"ak\":\"" + k + "\"") + occ + "}";
         }
         if (o instanceof ICardFace) {
             return Obs.q(((ICardFace) o).getName());

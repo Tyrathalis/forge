@@ -755,6 +755,7 @@ public final class Obs {
                         .append(",\"kind\":\"").append(kind(sa)).append('"')
                         .append(",\"x\":").append(CastPlanRealizer.readsX(sa) ? 1 : 0);
                 ak(ob, sa);
+                V2Occ.append(ob, sa);
                 if (TargetUnion.ENABLED) {
                     // ADR-0122: the option's legal-target union ("tg"), the
                     // decoder's pointer mask. Logged + served windows only
