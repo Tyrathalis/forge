@@ -39,6 +39,9 @@ import forge.util.collect.FCollectionView;
  * The three main methods are canPlayAI(), chkAIDrawback and doTriggerAINoCost.
  */
 public abstract class SpellAbilityAi extends SpellAbilityEffect {
+    public static final String[] OPTIONAL_PARAMS = {
+        "AILogic", "UnlessAI",
+    };
 
     public Predicate<Card> CREATURE_OR_TAP_ABILITY = c -> {
         if (c.isCreature()) {
@@ -392,6 +395,9 @@ public abstract class SpellAbilityAi extends SpellAbilityEffect {
             return false;
         }
         if (!ComputerUtilCost.checkDiscardCost(payer, cost, source, sa)) {
+            return false;
+        }
+        if (!ComputerUtilCost.checkExileFromHandCost(payer, cost, source, sa)) {
             return false;
         }
         if (!ComputerUtilCost.checkSacrificeCost(payer, cost, source, sa)) {

@@ -608,15 +608,15 @@ public class CensusPlayerController extends PlayerControllerAi {
     }
 
     @Override
-    public CardCollection chooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min, int max, CardCollectionView visibleToChooser) {
-        Census.rec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "visibleToChooser", Census.sz(visibleToChooser));
-        long __s = Surfaces.dec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", Surfaces.ENTITY_SET, validCards, "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "visibleToChooser", Census.sz(visibleToChooser), "sak", sa);
+    public CardCollection chooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min, int max, DelayedReveal delayedReveal) {
+        Census.rec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed", delayedReveal == null ? 0 : delayedReveal.getCards().size());
+        long __s = Surfaces.dec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", Surfaces.ENTITY_SET, validCards, "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed", delayedReveal == null ? 0 : delayedReveal.getCards().size(), "sak", sa);
         CardCollection __f = Surfaces.forceCardSet(getGame(), getPlayer(), validCards, min, max, sa);
         if (__f != null) {
             Obs.ret(getGame(), __s, __f);
             return __f;
         }
-        CardCollection __r = super.chooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, visibleToChooser);
+        CardCollection __r = super.chooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal);
         Surfaces.afterEntitySet(getGame(), getPlayer(), validCards, min, max, sa, __r);
         Obs.ret(getGame(), __s, __r);
         return __r;

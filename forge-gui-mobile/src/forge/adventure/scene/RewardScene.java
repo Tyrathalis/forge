@@ -36,6 +36,7 @@ import forge.adventure.stage.GameHUD;
 import forge.adventure.util.*;
 import forge.adventure.world.WorldSave;
 import forge.assets.ImageCache;
+import forge.card.CardDb;
 import forge.deck.CardPool;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
@@ -58,6 +59,7 @@ public class RewardScene extends UIScene {
     private TypingLabel headerLabel;
     private Vector2 headerLabelOrigPos;
     private boolean autoSell;
+    private boolean exclusionNoticePending;
 
     private ShopActor shopActor;
     private static RewardScene object;
@@ -126,8 +128,6 @@ public class RewardScene extends UIScene {
         stage.addActor(cardScroller);
         stage.addActor(cardArrow);
         deckSlotLabel = Controls.newTypingLabel("");
-        deckSlotLabel.setX(cachedCardsContainerActor.getX());
-        deckSlotLabel.setWidth(cachedCardsContainerActor.getWidth());
         deckSlotLabel.setWrap(true);
         deckSlotLabel.setAlignment(Align.center);
         deckSlotLabel.setVisible(false);
@@ -235,11 +235,11 @@ public class RewardScene extends UIScene {
     }
 
     /** The bobbing down-arrow from the item preview, shown while its pane has more below. */
-    private static class MoreArrow extends Actor {
+    public static class MoreArrow extends Actor {
         private final ScrollPane pane;
         private float elapsed;
 
-        MoreArrow(ScrollPane pane) {
+        public MoreArrow(ScrollPane pane) {
             this.pane = pane;
             setSize(7, 6);
         }
@@ -252,8 +252,24 @@ public class RewardScene extends UIScene {
         @Override
         public void draw(Batch batch, float parentAlpha) {
             if (pane.getScrollY() < pane.getMaxY() - 1)
-                RewardActor.drawMoreArrow(batch, getX() + getWidth() / 2, getY(), 1, elapsed, parentAlpha);
+                RewardActor.drawMoreArrow(batch, getX() + getWidth() / 2, getY(), 1, elapsed, parentAlpha, getColor());
         }
+    }
+
+    /** @return a style with a thin white scroll bar, for a scrolling list in a dialog */
+    public static ScrollPane.ScrollPaneStyle thinScrollBarStyle() {
+        return thinScrollBarStyle(Color.WHITE);
+    }
+
+    public static ScrollPane.ScrollPaneStyle thinScrollBarStyle(Color tint) {
+        TextureRegionDrawable white = new TextureRegionDrawable(new TextureRegion(Forge.getAssets().getWhiteTexture()));
+        ScrollPane.ScrollPaneStyle barStyle = new ScrollPane.ScrollPaneStyle();
+        barStyle.vScroll = white.tint(new Color(tint.r, tint.g, tint.b, 0.15f));
+        barStyle.vScroll.setMinWidth(2);
+        barStyle.vScrollKnob = white.tint(new Color(tint.r, tint.g, tint.b, 0.7f));
+        barStyle.vScrollKnob.setMinWidth(2);
+        barStyle.vScrollKnob.setMinHeight(8);
+        return barStyle;
     }
 
     private static boolean isDeckReward(Reward reward) {
@@ -279,14 +295,7 @@ public class RewardScene extends UIScene {
         }
         TextraLabel label = Controls.newTextraLabel(list.toString().stripTrailing());
         label.setWrap(true);
-        TextureRegionDrawable white = new TextureRegionDrawable(new TextureRegion(Forge.getAssets().getWhiteTexture()));
-        ScrollPane.ScrollPaneStyle barStyle = new ScrollPane.ScrollPaneStyle();
-        barStyle.vScroll = white.tint(new Color(1, 1, 1, 0.15f));
-        barStyle.vScroll.setMinWidth(2);
-        barStyle.vScrollKnob = white.tint(new Color(1, 1, 1, 0.7f));
-        barStyle.vScrollKnob.setMinWidth(2);
-        barStyle.vScrollKnob.setMinHeight(8);
-        ScrollPane pane = new ScrollPane(label, barStyle);
+        ScrollPane pane = new ScrollPane(label, thinScrollBarStyle());
         pane.setScrollingDisabled(true, false);
         pane.setFadeScrollBars(false);
         Dialog dialog = createGenericDialog("", null, Forge.getLocalizer().getMessage("lblClose"), null, this::removeDialog, null);
@@ -374,6 +383,16 @@ public class RewardScene extends UIScene {
             setUIBackground(origDrawable);
         }
         super.enter();
+        showExclusionNotice();
+    }
+
+    private void showExclusionNotice() {
+        if (!exclusionNoticePending)
+            return;
+        exclusionNoticePending = false;
+        showDialog(createGenericDialog(Forge.getLocalizer().getMessage("lblExcludedSets"),
+                Forge.getLocalizer().getMessage("lblRewardsChangedByExclusions"), Forge.getLocalizer().getMessage("lblOK"),
+                null, this::removeDialog, null, false, "", true));
     }
 
     private void showLootOrDone() {
@@ -448,11 +467,25 @@ public class RewardScene extends UIScene {
         }
         shopActor.setRewardData(ret);
         loadRewards(ret, RewardScene.Type.Shop, shopActor);
+        shopActor.warnOfExcludedCards(this);
     }
 
     public void loadRewards(Deck deck, Type type, ShopActor shopActor, boolean noSell) {
         Array<Reward> rewards = new Array<>();
-        for (PaperCard card : deck.getAllCardsInASinglePool(true, true).toFlatList()) {
+        List<PaperCard> cards = deck.getAllCardsInASinglePool(true, true).toFlatList();
+        List<PaperCard> allowed;
+        if (deck.getTags().contains(RewardData.IGNORES_EXCLUDED_SETS_TAG)) {
+            allowed = CardDb.withExclusionsLifted(() -> CardUtil.withAllowedPrints(cards));
+        } else {
+            // a pack is rolled without regard to the player's exclusions, and may predate them, so even inside a
+            // dungeon that lifts them it keeps the rules of wherever it came from
+            allowed = Config.instance().liftsExclusionsLocally()
+                    ? CardDb.withExclusionsApplied(() -> CardUtil.withAllowedPrints(cards))
+                    : CardUtil.withAllowedPrints(cards);
+            if (CardUtil.droppedOrMoved(cards, allowed))
+                RewardData.noteRewardChanged();
+        }
+        for (PaperCard card : allowed) {
             rewards.add(new Reward(card, noSell));
         }
         loadRewards(rewards, type, shopActor);
@@ -477,6 +510,17 @@ public class RewardScene extends UIScene {
     }
 
     public void loadRewards(Array<Reward> newRewards, Type type, ShopActor shopActor) {
+        // the header may still sit on the restock button, so it is put back before a UI Scaling change moves it
+        headerLabel.setPosition(headerLabelOrigPos.x, headerLabelOrigPos.y);
+        // called before enter(), and the cards are laid out from the layout's card area
+        ui.fitToUICanvas();
+        headerLabelOrigPos.set(headerLabel.getX(), headerLabel.getY());
+        deckSlotLabel.setX(cachedCardsContainerActor.getX());
+        deckSlotLabel.setWidth(cachedCardsContainerActor.getWidth());
+        // a shop's own warning covers its stock
+        exclusionNoticePending = type != Type.Shop && RewardData.takeRewardChangedByExclusions();
+        if (Forge.getCurrentScene() == this)
+            showExclusionNotice();  // loaded while already open, so enter() does not run
         // Merge Gold and Shards rewards into single entries
         int totalGold = 0;
         int totalShards = 0;
@@ -495,6 +539,7 @@ public class RewardScene extends UIScene {
             }
         }
         newRewards.clear();
+        totalGold = Math.min(totalGold, AdventurePlayer.current().getGoldRoom());
         if (totalGold > 0) {
             newRewards.add(new Reward(Reward.Type.Gold, totalGold));
         }
@@ -538,8 +583,6 @@ public class RewardScene extends UIScene {
         generated.clear();
 
         Actor card = this.cachedCardsContainerActor;
-        //reset pos
-        headerLabel.setPosition(headerLabelOrigPos.x, headerLabelOrigPos.y);
         headerLabel.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
@@ -640,7 +683,7 @@ public class RewardScene extends UIScene {
         }
         // The stage is stretched over the window, so compensate to keep the card's real ratio at any screen size.
         // Needed before the grid search so rows and columns are counted with the final card width.
-        float correction = ScreenAspectCorrection.widthCorrection(Scene.getIntendedWidth(), Scene.getIntendedHeight(),
+        float correction = ScreenAspectCorrection.widthCorrection(Scene.getUIWidth(), Scene.getUIHeight(),
                 Gdx.graphics.getWidth(), Gdx.graphics.getHeight());
         boolean sellsDeck = false;
         if (type == Type.Shop) {
