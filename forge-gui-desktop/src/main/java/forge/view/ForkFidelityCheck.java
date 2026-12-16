@@ -488,7 +488,9 @@ public final class ForkFidelityCheck {
             forked = true;
             result.forkTurn = ph.getTurn();
             doFork();
-            forge.util.MyRandom.drainTrace(0); // and so does the mainline's, once the fork has played
+            if (HIDDEN) {
+                forge.util.MyRandom.drainTrace(0); // and so does the mainline's, once the fork has played
+            }
         }
 
         private void doFork() {
@@ -511,7 +513,9 @@ public final class ForkFidelityCheck {
 
             List<String> dMain = digest(game);
             List<String> dFork = digest(copy);
-            forge.util.MyRandom.drainTrace(0); // the fork's tally starts at the fork point
+            if (HIDDEN) {
+                forge.util.MyRandom.drainTrace(0); // the fork's tally starts at the fork point
+            }
             result.staticMatch = dMain.equals(dFork);
             if (!result.staticMatch) {
                 result.divergenceTurn = result.forkTurn;
