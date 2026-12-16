@@ -609,8 +609,16 @@ public class CensusPlayerController extends PlayerControllerAi {
 
     @Override
     public CardCollection chooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min, int max, DelayedReveal delayedReveal) {
-        Census.rec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed", delayedReveal == null ? 0 : delayedReveal.getCards().size());
-        long __s = Surfaces.dec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", Surfaces.ENTITY_SET, validCards, "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed", delayedReveal == null ? 0 : delayedReveal.getCards().size(), "sak", sa);
+        final int __revealed = delayedReveal == null ? 0 : delayedReveal.getCards().size();
+        if (delayedReveal != null && playerDiscard != getPlayer()) {
+            // The effect leaves the chooser out of its own reveal and hands the cards to this callback, which the
+            // heuristic's controller reveals inside its answer. A served answer returns before that, so the cards
+            // are revealed here, before the question, and the controller below is given none to reveal again.
+            reveal(delayedReveal);
+            delayedReveal = null;
+        }
+        Census.rec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed", __revealed);
+        long __s = Surfaces.dec(getGame(), getPlayer(), "chooseCardsToDiscardFrom", Surfaces.ENTITY_SET, validCards, "playerDiscard", Census.str(playerDiscard), "sa", Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed", __revealed, "sak", sa);
         CardCollection __f = Surfaces.forceCardSet(getGame(), getPlayer(), validCards, min, max, sa);
         if (__f != null) {
             Obs.ret(getGame(), __s, __f);
