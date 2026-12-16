@@ -452,7 +452,7 @@ public final class ForkFidelityCheck {
 
         @Subscribe
         public void onTurnBegan(GameEventTurnBegan ev) {
-            mainTrace.put(ev.turnNumber(), digest(game));
+            mainTrace.put(ev.turnNumber(), withRngSites(digest(game)));
         }
 
         @Subscribe
@@ -488,6 +488,7 @@ public final class ForkFidelityCheck {
             forked = true;
             result.forkTurn = ph.getTurn();
             doFork();
+            forge.util.MyRandom.drainTrace(0); // and so does the mainline's, once the fork has played
         }
 
         private void doFork() {
@@ -504,9 +505,13 @@ public final class ForkFidelityCheck {
                 return;
             }
             result.copyMs = (System.nanoTime() - t0) / 1_000_000;
+            if (AI_MEMORY) {
+                carryAiMemory(game, copy);
+            }
 
             List<String> dMain = digest(game);
             List<String> dFork = digest(copy);
+            forge.util.MyRandom.drainTrace(0); // the fork's tally starts at the fork point
             result.staticMatch = dMain.equals(dFork);
             if (!result.staticMatch) {
                 result.divergenceTurn = result.forkTurn;
@@ -629,7 +634,7 @@ public final class ForkFidelityCheck {
 
         @Subscribe
         public void onTurnBegan(GameEventTurnBegan ev) {
-            trace.put(ev.turnNumber(), digest(copy));
+            trace.put(ev.turnNumber(), withRngSites(digest(copy)));
         }
     }
 
@@ -640,10 +645,84 @@ public final class ForkFidelityCheck {
     private static final ZoneType[] UNORDERED_ZONES = {
             ZoneType.Battlefield, ZoneType.Hand, ZoneType.Exile, ZoneType.Command };
 
+    /**
+     * -Dforkcheck.hidden=on adds state the digest leaves out to each PLAYER line (commander damage taken and
+     * commander casts) and the count of random draws to each TURN line, so a divergence that starts in it shows there first. It changes every trace hash, so it
+     * is for diagnosing a divergent seed and never for a proof run.
+     */
+    private static final boolean HIDDEN = "on".equals(System.getProperty("forkcheck.hidden"));
+
+    private static String hiddenString(Player p) {
+        List<String> dmg = new ArrayList<>();
+        for (Map.Entry<Card, Integer> e : p.getCommanderDamage()) {
+            dmg.add(e.getKey().getName() + "=" + e.getValue());
+        }
+        Collections.sort(dmg);
+        List<String> cast = new ArrayList<>();
+        for (Card c : p.getCommanders()) {
+            cast.add(c.getName() + "=" + p.getCommanderCast(c));
+        }
+        Collections.sort(cast);
+        return " cmdDmg=" + String.join(",", dmg) + " cmdCast=" + String.join(",", cast);
+    }
+
+    /**
+     * -Dforkcheck.aimemory=on gives the copy's heuristic seats what the mainline's remember (GameCopier makes
+     * new AI controllers with an empty memory). A diagnostic: it measures how much of the copy's divergence is
+     * the AI's memory and not the game's state.
+     */
+    private static final boolean AI_MEMORY = "on".equals(System.getProperty("forkcheck.aimemory"));
+
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    private static void carryAiMemory(Game main, Game copy) {
+        Map<Integer, Card> byId = new HashMap<>();
+        for (Card c : copy.getCardsInGame()) {
+            byId.put(c.getId(), c);
+        }
+        for (Player p : main.getPlayers()) {
+            Map<forge.ai.AiCardMemory.MemoryType, Set> snap = forge.ai.AiCardMemory.snapshotAll(p);
+            if (snap == null) {
+                continue;
+            }
+            Map<forge.ai.AiCardMemory.MemoryType, Set> mapped = new HashMap<>();
+            for (Map.Entry<forge.ai.AiCardMemory.MemoryType, Set> e : snap.entrySet()) {
+                Set out = new HashSet();
+                for (Object o : e.getValue()) {
+                    if (o instanceof Card) {
+                        Card m = byId.get(((Card) o).getId());
+                        if (m != null) {
+                            out.add(m);
+                        }
+                    }
+                }
+                mapped.put(e.getKey(), out);
+            }
+            forge.ai.AiCardMemory.restoreAll(copy.getPlayer(p.getId()), mapped);
+        }
+    }
+
+    /** With -Dforkcheck.hidden=on and -Dforge.undo.debug=true: the random draws since the last digest, by call site. */
+    private static List<String> withRngSites(List<String> lines) {
+        if (HIDDEN) {
+            List<String> sites = new ArrayList<>();
+            for (String site : forge.util.MyRandom.drainTrace(200).split("\n")) {
+                if (!site.trim().isEmpty()) {
+                    String t = site.trim();
+                    int x = t.indexOf("x ");
+                    sites.add("RNGSITE " + t.substring(x + 2) + " n=" + t.substring(0, x));
+                }
+            }
+            Collections.sort(sites);
+            lines.addAll(0, sites);
+        }
+        return lines;
+    }
+
     static List<String> digest(Game g) {
         List<String> lines = new ArrayList<>();
         PhaseHandler ph = g.getPhaseHandler();
-        lines.add("TURN " + ph.getTurn() + " " + ph.getPhase() + " active=" + name(ph.getPlayerTurn()));
+        lines.add("TURN " + ph.getTurn() + " " + ph.getPhase() + " active=" + name(ph.getPlayerTurn())
+                + (HIDDEN ? " rng=" + forge.util.MyRandom.callCount() : ""));
         for (Player p : g.getPlayers()) {
             lines.add("PLAYER " + p.getName()
                     + " life=" + p.getLife()
@@ -651,7 +730,8 @@ public final class ForkFidelityCheck {
                     + " counters=" + countersString(p.getCounters())
                     + " mana=" + p.getManaPool().totalMana()
                     + " lands=" + p.getLandsPlayedThisTurn()
-                    + " maxHand=" + p.getMaxHandSize());
+                    + " maxHand=" + p.getMaxHandSize()
+                    + (HIDDEN ? hiddenString(p) : ""));
             // Order-sensitive zones: library order determines future draws; graveyard order matters.
             for (ZoneType z : ORDERED_ZONES) {
                 List<String> cards = new ArrayList<>();
@@ -662,6 +742,14 @@ public final class ForkFidelityCheck {
                         + " " + String.join("|", cards));
             }
             for (ZoneType z : UNORDERED_ZONES) {
+                if (HIDDEN) {
+                    // the order the engine and the AI walk the zone in, which the sorted line below hides
+                    StringBuilder order = new StringBuilder();
+                    for (Card c : p.getCardsIn(z)) {
+                        order.append(c.getId()).append(',');
+                    }
+                    lines.add("ORDER " + p.getName() + " " + z + " " + order);
+                }
                 List<String> cards = new ArrayList<>();
                 for (Card c : p.getCardsIn(z)) {
                     cards.add(cardSig(c, z));
@@ -697,6 +785,21 @@ public final class ForkFidelityCheck {
         Card attached = c.getAttachedTo();
         if (attached != null) {
             sb.append(":on[").append(attached.getName()).append(']');
+        }
+        if (HIDDEN) {
+            sb.append(":h{sick=").append(c.hasSickness())
+                    .append(",tiz=").append(c.getTurnInZone())
+                    .append(",cmd=").append(c.isCommander())
+                    .append(",kw=").append(c.getKeywords().size())
+                    .append(",st=").append(c.getStaticAbilities().size())
+                    .append(",tr=").append(c.getTriggers().size())
+                    .append(",re=").append(c.getReplacementEffects().size())
+                    .append(",sa=").append(c.getSpellAbilities().size())
+                    .append(",att=").append(c.getAttachedCards().size());
+            if (c.isCreature()) {
+                sb.append(",eval=").append(forge.ai.ComputerUtilCard.evaluateCreature(c));
+            }
+            sb.append('}');
         }
         return sb.toString();
     }
