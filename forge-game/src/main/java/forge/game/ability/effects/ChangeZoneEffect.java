@@ -960,7 +960,8 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
                 player = sa.getTargets().getFirstTargetedPlayer();
             }
 
-            if (!player.isInGame()) {
+            // a targeted mode whose target became illegal has no player to take the cards from
+            if (player == null || !player.isInGame()) {
                 continue;
             }
 

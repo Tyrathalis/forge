@@ -21,6 +21,7 @@ import forge.game.event.GameEventRandomLog;
 import forge.game.keyword.Keyword;
 import forge.game.player.Player;
 import forge.game.player.PlayerActionConfirmMode;
+import forge.game.player.PlayerCollection;
 import forge.game.player.PlayerController;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.TargetRestrictions;
@@ -597,7 +598,12 @@ public class CountersPutEffect extends SpellAbilityEffect {
 
         Player placer = activator;
         if (sa.hasParam("Placer")) {
-            placer = AbilityUtils.getDefinedPlayers(card, sa.getParam("Placer"), sa).get(0);
+            // a targeted placer whose target became illegal leaves nobody to put the counters
+            final PlayerCollection placers = AbilityUtils.getDefinedPlayers(card, sa.getParam("Placer"), sa);
+            if (placers.isEmpty()) {
+                return;
+            }
+            placer = placers.get(0);
         }
 
         SpellAbility cause = sa;
