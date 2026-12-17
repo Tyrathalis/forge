@@ -296,6 +296,36 @@ public final class Obs {
         lastStartedSession = s;
         write(sb);
         g.subscribeToEvents(new ShuffleMarker(g)); // ADR-0121: the shuffle mark, store sessions only
+        if (V2Events.ENABLED) {
+            g.subscribeToEvents(new V2Events(g)); // v2's event record: every bus record, store sessions only
+        }
+    }
+
+    /**
+     * v2's event record (V2Events): {"k":"ev","c":n,"s":seq,"t":turn,"ph":phase,"kind":name,"f":{fields}},
+     * where c counts the game's events and s is the ask it falls after. Gated like a mark on the store
+     * session and the current game.
+     */
+    static synchronized void ev(Game g, String kind, long c, CharSequence fields) {
+        Session ses = sessions.get(g);
+        if (ses == null || !ses.store || frame == null || g != currentGame) {
+            return;
+        }
+        int turn = -1;
+        String phase = null;
+        try {
+            PhaseHandler ph = g.getPhaseHandler();
+            if (ph != null) {
+                turn = ph.getTurn();
+                phase = ph.getPhase() == null ? null : ph.getPhase().toString();
+            }
+        } catch (Exception ignored) {
+        }
+        StringBuilder sb = new StringBuilder(160 + fields.length());
+        sb.append("{\"k\":\"ev\",\"c\":").append(c).append(",\"s\":").append(ses.seq)
+                .append(",\"t\":").append(turn).append(",\"ph\":").append(q(phase))
+                .append(",\"kind\":").append(q(kind)).append(",\"f\":").append(fields).append('}');
+        write(sb);
     }
 
     /**
