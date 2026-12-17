@@ -8235,7 +8235,9 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
 
         setChangedCardKeywords(in.getChangedCardKeywords());
         for (Table.Cell<Long, Long, List<String>> kw : in.hiddenExtrinsicKeywords.cellSet()) {
-            hiddenExtrinsicKeywords.put(kw.getRowKey(), kw.getColumnKey(), kw.getValue());
+            // a list of the copy's own: removeHiddenExtrinsicKeyword removes from a list in place, and
+            // with the original's list here a copy that untapped changed the card it was copied from
+            hiddenExtrinsicKeywords.put(kw.getRowKey(), kw.getColumnKey(), Lists.newArrayList(kw.getValue()));
         }
 
         this.changedCardTypes.putAll(in.changedCardTypes);
