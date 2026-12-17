@@ -287,6 +287,17 @@ public final class AnvilRun {
             Obs.poolId = params.get("pool").get(0);
         }
         String forkCommit = params.containsKey("forkcommit") ? params.get("forkcommit").get(0) : "";
+        // The jar names its own commit, and a run that is told another is refused: the commit on a
+        // game's record is the commit of the code that played it.
+        System.out.println("[anvil] jar commit " + AnvilJar.describe());
+        if (!AnvilJar.COMMIT.isEmpty()) {
+            if (!forkCommit.isEmpty() && !AnvilJar.is(forkCommit)) {
+                System.err.println("FATAL: -forkcommit " + forkCommit + " is not this jar's commit "
+                        + AnvilJar.describe());
+                System.exit(2);
+            }
+            forkCommit = AnvilJar.DIRTY ? AnvilJar.COMMIT + "+dirty" : AnvilJar.COMMIT;
+        }
         if (!forkCommit.isEmpty()) {
             Obs.forkCommit = forkCommit;
         }

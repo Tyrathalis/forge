@@ -199,6 +199,8 @@
                             <Implementation-Title>${project.name}</Implementation-Title>
                             <Implementation-Version>${snapshot-version}</Implementation-Version>
                             <Implementation-Vendor>${project.organization.name}</Implementation-Vendor>
+                            <Anvil-Commit>${anvil.commit}</Anvil-Commit>
+                            <Anvil-Dirty>${anvil.dirty}</Anvil-Dirty>
                             <Add-Opens>
 <![CDATA[
   java.desktop/java.beans
@@ -245,6 +247,40 @@
                 <artifactId>groovy-maven-plugin</artifactId>
                 <version>2.1.1</version>
                 <executions>
+                    <execution>
+                        <!-- Anvil: the jar names the commit it was built from (Anvil-Commit and Anvil-Dirty in
+                             its manifest), so that a run can refuse a jar that is not its checkout's. -->
+                        <id>anvil-commit</id>
+                        <phase>initialize</phase>
+                        <goals>
+                            <goal>execute</goal>
+                        </goals>
+                        <configuration>
+                            <source>
+<![CDATA[
+def commit = 'unknown'
+def dirty = 'unknown'
+try {
+    def rev = "git rev-parse HEAD".execute(null, project.basedir)
+    def revText = rev.text.trim()
+    if (rev.waitFor() == 0 && revText ==~ /[0-9a-f]{40}/) {
+        commit = revText
+        def st = "git status --porcelain".execute(null, project.basedir)
+        def stText = st.text
+        if (st.waitFor() == 0) {
+            dirty = stText.trim().isEmpty() ? 'false' : 'true'
+        }
+    }
+} catch (Exception e) {
+    println "WARNING: could not read the git commit: ${e.message}"
+}
+project.properties['anvil.commit'] = commit
+project.properties['anvil.dirty'] = dirty
+println "Anvil-Commit: ${commit} (dirty: ${dirty})"
+]]>
+                            </source>
+                        </configuration>
+                    </execution>
                     <execution>
                         <id>get-changelog-from-tag</id>
                         <phase>initialize</phase>

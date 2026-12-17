@@ -101,6 +101,7 @@ public final class ForkFidelityCheck {
             return;
         }
 
+        System.out.println("[forkcheck] jar commit " + AnvilJar.describe());
         GameType type = params.containsKey("f")
                 ? GameType.valueOf(params.get("f").get(0)) : GameType.Commander;
         int nGames = params.containsKey("n") ? Integer.parseInt(params.get("n").get(0)) : 10;
