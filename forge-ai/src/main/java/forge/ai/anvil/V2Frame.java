@@ -573,6 +573,13 @@ public final class V2Frame {
         writeEvent(pe, know);
     }
 
+    /** Whether a seat has been able to point at a card. An ability's source
+     *  that it never could (a spell's copy not yet on the stack) is not named
+     *  to it: such options are alike, and an order tells them apart by count. */
+    static synchronized boolean pointable(Game g, Player p, int id) {
+        return !on(g) || know.has(g.getRegisteredPlayers().indexOf(p), id);
+    }
+
     static synchronized void arranger(Game g, int seat) {
         if (on(g)) {
             flush();

@@ -118,6 +118,9 @@ public class V2Controller extends PlayerControllerAnvil {
 
     private String entity(Object o) {
         if (o instanceof Card) {
+            if (((Card) o).getZone() == null) {
+                return null;        // a card in no zone is no card of the observation: the ask is not written
+            }
             return V2Opt.card((Card) o);
         }
         if (o instanceof Player) {
@@ -209,7 +212,12 @@ public class V2Controller extends PlayerControllerAnvil {
         a.obs = obs;
         a.step = step;
         for (Object o : options) {
-            a.opts.add(entity(o));
+            String e = entity(o);
+            if (e == null) {
+                count("unrepresented:" + cb);
+                return;
+            }
+            a.opts.add(e);
         }
         a.min = a.max = options.size();
         List<Integer> p = places(options, chosen, false);

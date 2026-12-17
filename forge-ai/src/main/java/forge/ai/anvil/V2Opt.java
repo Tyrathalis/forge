@@ -164,7 +164,7 @@ final class V2Opt {
         String k = key(g, sa);
         Card host = sa.getHostCard();
         b.id = "{\"ak\":\"" + (k == null ? "0000000000000000" : k) + "\""
-                + (host != null ? ",\"e\":" + host.getId() : "") + "}";
+                + (host != null && V2Frame.pointable(g, p, host.getId()) ? ",\"e\":" + host.getId() : "") + "}";
         StringBuilder occ = new StringBuilder();
         try {
             StaticAbility mp = sa.getMayPlay();
