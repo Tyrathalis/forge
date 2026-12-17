@@ -45,6 +45,7 @@ import forge.game.player.RegisteredPlayer;
 import forge.game.zone.ZoneType;
 import forge.model.FModel;
 import forge.player.GamePlayerUtil;
+import forge.util.Aggregates;
 import forge.util.MyRandom;
 
 /**
@@ -60,6 +61,14 @@ import forge.util.MyRandom;
  *   [-seeds <s1,s2,...>] [-perturb] [-freshrng] [-chain] [-twin] [-bridge] [-grpc <host:port>]
  */
 public final class ForkFidelityCheck {
+    /**
+     * The profiles a heuristic seat is drawn from, in the order the standing baselines were played
+     * in: the listing of res/ai in the research checkout, which is the order its files were made.
+     * A change of the set or of its order changes every trace hash and needs a new baseline.
+     */
+    private static final List<String> PROFILES = java.util.Arrays.asList(
+            "Default", "Hard", "Hardest", "Cautious", "Experimental", "Reckless");
+
     /** Turn window in which the fork point is (deterministically) drawn per game. */
     private static final int MIN_FORK_TURN = 3;
     private static final int MAX_FORK_TURN = 12;
@@ -246,7 +255,12 @@ public final class ForkFidelityCheck {
                 rp.setPlayer(new AnvilLobbyPlayer(
                         "Anvil(" + (i + 1) + ")-" + d.getName(), runBridge, runTags));
             } else {
-                rp.setPlayer(GamePlayerUtil.createAiPlayer("Ai(" + (i + 1) + ")-" + d.getName(), i));
+                // A named profile, drawn from the game's seed. createAiPlayer without one reads the
+                // user's preference, and "Random (Every Match)" there draws from the profile folder's
+                // listing, whose order is the filesystem's: one seed was then two games in two checkouts.
+                // The sleeve is 0 with no draw, as it is when no skin is loaded.
+                rp.setPlayer(GamePlayerUtil.createAiPlayer("Ai(" + (i + 1) + ")-" + d.getName(), i, 0, null,
+                        Aggregates.random(PROFILES)));
             }
             pp.add(rp);
         }
