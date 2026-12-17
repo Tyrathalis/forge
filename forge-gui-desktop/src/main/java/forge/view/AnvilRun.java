@@ -1010,6 +1010,22 @@ public final class AnvilRun {
                 System.err.println("FATAL: -search requires -labels <out.jsonl>");
                 System.exit(2);
             }
+            if (params.containsKey("v2frame")) {
+                // the v2 interface freeze's frame writer (Anvil docs/design/v2-interface.md): version-4 frames
+                // of games the stock heuristic plays on every seat, beside the version-3 store
+                try {
+                    String v2path = params.get("v2frame").get(0);
+                    if (v2path.equals("beside-results") && params.containsKey("results")) {
+                        // one file a worker, beside its results (the harness passes one -v2frame to every worker)
+                        final java.io.File res = new java.io.File(params.get("results").get(0)).getAbsoluteFile();
+                        v2path = new java.io.File(res.getParentFile(), "v2.zst").getPath();
+                    }
+                    forge.ai.anvil.V2Frame.open(v2path);
+                } catch (java.io.IOException e) {
+                    System.err.println("FATAL: cannot open -v2frame " + params.get("v2frame").get(0) + ": " + e);
+                    System.exit(2);
+                }
+            }
             if (params.containsKey("obs")) {
                 try {
                     Obs.open(params.get("obs").get(0));
@@ -1108,9 +1124,11 @@ public final class AnvilRun {
                     // inherited heuristic (provenance rule intact), and the name
                     // prefix makes games.jsonl winners parseable per arm.
                     boolean seatBridged = bridgeSeats == null || bridgeSeats.contains(j);
-                    AnvilLobbyPlayer lp = new AnvilLobbyPlayer(
-                            (seatBridged ? "Anvil(" : "Heur(") + (j + 1) + ")-" + d.getName(),
-                            bridge, seatBridged ? tags : java.util.Collections.emptySet());
+                    final String seatName = (seatBridged ? "Anvil(" : "Heur(") + (j + 1) + ")-" + d.getName();
+                    final java.util.Set<String> seatTags = seatBridged ? tags : java.util.Collections.emptySet();
+                    forge.ai.LobbyPlayerAi lp = forge.ai.anvil.V2Frame.isOpen()
+                            ? new forge.ai.anvil.V2LobbyPlayer(seatName, bridge, seatTags)
+                            : new AnvilLobbyPlayer(seatName, bridge, seatTags);
                     lp.setAiProfile(mcMode != null && mcSeats.contains(j) ? seatProfiles[j] + "+mc" : seatProfiles[j]);
                     rp.setPlayer(lp);
                     pp.add(rp);
@@ -1134,6 +1152,7 @@ public final class AnvilRun {
                 }
                 Census.startGame(idx, seed);
                 Obs.startGame(idx, seed, game, type.toString());
+                forge.ai.anvil.V2Frame.startGame(idx, seed, game, type.toString());
                 if (tapeRec) {
                     Obs.tape("tags\t" + String.join(",", new java.util.TreeSet<>(tags)));
                 }
@@ -1247,6 +1266,21 @@ public final class AnvilRun {
                 }
                 final String capReason = game.getAnvilCapReason();
                 Obs.endGame(status, winnerIdx, turns, wallMs, drawClockHit[0], capReason);
+                if (forge.ai.anvil.V2Frame.isOpen()) {
+                    final java.util.List<Integer> marked = new java.util.ArrayList<>();
+                    for (int wi = 0; wi < game.getRegisteredPlayers().size(); wi++) {
+                        final forge.game.player.PlayerOutcome po = game.getRegisteredPlayers().get(wi).getOutcome();
+                        if (po != null && po.hasWon()) {
+                            marked.add(wi);
+                        }
+                    }
+                    final boolean crashed = status.startsWith("crash_or_hang") || status.equals("no_outcome");
+                    final String cause = crashed ? "crash" : capReason != null ? "cap"
+                            : drawClockHit[0] ? "crash" : status.equals("won") ? "win" : "rules_draw";
+                    final String reason = crashed ? status : capReason != null ? capReason
+                            : drawClockHit[0] ? "draw_clock" : null;
+                    forge.ai.anvil.V2Frame.endGame(game, cause, reason, marked, winnerIdx, turns, wallMs);
+                }
                 bridge.gameEnd("g" + idx, winner, turns, wallMs);
                 // Between mainline games, same rationale as the sched-mode
                 // per-completion clear above: bridged seats never run the
@@ -1284,6 +1318,7 @@ public final class AnvilRun {
             }
             Census.close();
             Obs.close();
+            forge.ai.anvil.V2Frame.close();
             bridge.close();
             watchdogs.shutdownNow();
             if (mcMode != null) {
