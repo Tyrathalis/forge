@@ -1210,6 +1210,7 @@ public final class AnvilRun {
                     // A Monte Carlo seat on the count budget must not be cut by a clock, or the game stops reproducing.
                     extraS += mcClock;
                 }
+                extraS += Integer.getInteger("anvil.v2.audit.clock", 0); // a diagnostic that stalls the game
                 final boolean[] drawClockHit = {false};
                 ScheduledFuture<?> drawClock = watchdogs.schedule(() -> {
                     drawClockHit[0] = true;

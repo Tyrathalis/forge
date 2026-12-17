@@ -40,7 +40,7 @@ import forge.item.PaperCard;
  */
 public final class V2Frame {
     public static final int SCHEMA_VERSION = 4;
-    public static final int INTERFACE_VERSION = 3;
+    public static final int INTERFACE_VERSION = 4;
     private static final int ZSTD_LEVEL = 3;
 
     /** An event held until the tracker has resolved the moves before it. */
@@ -123,6 +123,10 @@ public final class V2Frame {
             }
             file = null;
         }
+    }
+
+    static int gameIndex() {
+        return gameIdx;
     }
 
     public static synchronized void startGame(int idx0, long seed, Game g, String fmt) {
@@ -435,8 +439,37 @@ public final class V2Frame {
             pe.f.add(hostId);
             pe.f.add(",");
         }
-        pe.f.add("\"value\":" + Obs.q(value == null ? "" : (value.length() > 120 ? value.substring(0, 120) : value)) + "}");
+        pe.f.add("\"value\":" + Obs.q(value == null ? "" : (value.length() > 120 ? value.substring(0, 120) : value)));
+        // `value` is the engine's printed text, for people. What a reader is given is `val`: the
+        // symbols or the number the text is, when it is nothing else.
+        String val = structured(value);
+        if (val == null) {
+            counts.merge("value_text_only", 1, Integer::sum);
+        } else {
+            pe.f.add(",\"val\":" + val);
+        }
+        pe.f.add("}");
         know.event(pe);
+    }
+
+    private static final java.util.regex.Pattern SYMBOLS = java.util.regex.Pattern.compile("(\\{[A-Za-z0-9/]+\\})+");
+
+    private static String structured(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.trim();
+        if (v.matches("-?\\d{1,9}")) {
+            return "[{\"num\":" + Integer.parseInt(v) + "}]";
+        }
+        if (SYMBOLS.matcher(v).matches()) {
+            StringBuilder sb = new StringBuilder("[");
+            for (String sy : v.substring(1, v.length() - 1).split("\\}\\{")) {
+                sb.append(sb.length() > 1 ? "," : "").append("{\"sy\":").append(Obs.q(sy)).append('}');
+            }
+            return sb.append(']').toString();
+        }
+        return null;
     }
 
     static synchronized void closeAction(Game g, boolean committed, String why) {
@@ -608,7 +641,9 @@ public final class V2Frame {
         }
         sb.append(",\"f\":");
         for (Object o : pe.f) {
-            if (o instanceof Integer) {
+            if (o instanceof Integer && "Shown".equals(pe.kind) && pe.see >= 0) {
+                k.refShown(sb, (Integer) o, pe.see);
+            } else if (o instanceof Integer) {
                 k.ref(sb, (Integer) o, null);
             } else if (o instanceof Object[]) {
                 k.ref(sb, (Integer) ((Object[]) o)[0], (String) ((Object[]) o)[1]);

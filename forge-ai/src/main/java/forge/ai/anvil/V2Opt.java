@@ -359,17 +359,114 @@ final class V2Opt {
         return V2Frame.SKIP.contains(part);
     }
 
+    /** The mana test marks a mana ability not undoable (GameActionUtil.generatedMana), and the mark is
+     *  part of the score that orders the heuristic's mana sources
+     *  (SpellAbility.calculateScoreForManaAbility). A listing puts every mark back as it found it:
+     *  without that, 10 of 240 heuristic games play differently under the writer, and with it 1
+     *  (-Danvil.v2.skip=l-undoable switches it off). */
+    private static final boolean KEEP_UNDOABLE = !V2Frame.SKIP.contains("l-undoable");
+    private static final java.lang.reflect.Field UNDOABLE = undoableField();
+
+    private static java.lang.reflect.Field undoableField() {
+        try {
+            java.lang.reflect.Field f = SpellAbility.class.getDeclaredField("undoable");
+            f.setAccessible(true);
+            return f;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Diagnostic (-Danvil.v2.keep=ids): a listing makes abilities, and each takes the next number of a
+     *  static counter, so every ability made after it has another id than in a game with no listing. */
+    private static final boolean KEEP_IDS = System.getProperty("anvil.v2.keep", "").contains("ids");
+    private static final java.lang.reflect.Field[] ID_COUNTERS = idCounters();
+
+    private static java.lang.reflect.Field[] idCounters() {
+        List<java.lang.reflect.Field> out = new ArrayList<>();
+        for (Class<?> c : new Class<?>[] {SpellAbility.class, forge.game.replacement.ReplacementEffect.class,
+                forge.game.staticability.StaticAbility.class, forge.game.trigger.Trigger.class,
+                forge.game.spellability.SpellAbilityStackInstance.class}) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField("maxId");
+                f.setAccessible(true);
+                out.add(f);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // left out
+            }
+        }
+        return out.toArray(new java.lang.reflect.Field[0]);
+    }
+
+    private static java.util.IdentityHashMap<SpellAbility, Boolean> undoables(Game g) {
+        java.util.IdentityHashMap<SpellAbility, Boolean> out = new java.util.IdentityHashMap<>();
+        try {
+            for (Card c : g.getCardsInGame()) {
+                for (SpellAbility sa : c.getAllSpellAbilities()) {
+                    for (SpellAbility t = sa; t != null; t = t.getSubAbility()) {
+                        out.put(t, UNDOABLE.getBoolean(t));
+                    }
+                }
+                for (SpellAbility sa : c.getManaAbilities()) {
+                    for (SpellAbility t = sa; t != null; t = t.getSubAbility()) {
+                        out.put(t, UNDOABLE.getBoolean(t));
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            V2Frame.count(g, "keep_undoable_error");
+        }
+        return out;
+    }
+
     static <T> T quiet(Player p, Supplier<T> body) {
         Map<AiCardMemory.MemoryType, Set> saved = null;
         try {
             saved = off("l-mem") ? null : AiCardMemory.snapshotAll(p);
         } catch (RuntimeException ignored) {
         }
+        final java.util.IdentityHashMap<SpellAbility, Boolean> undo =
+                KEEP_UNDOABLE && UNDOABLE != null ? undoables(p.getGame()) : null;
+        int[] ids = null;
+        if (KEEP_IDS) {
+            ids = new int[ID_COUNTERS.length];
+            for (int i = 0; i < ids.length; i++) {
+                try {
+                    ids[i] = ID_COUNTERS[i].getInt(null);
+                } catch (ReflectiveOperationException e) {
+                    ids[i] = -1;
+                }
+            }
+        }
         V2Probe.enter();
         try {
             return AnvilOptions.withScratchRng(body);
         } finally {
             V2Probe.exit();
+            if (ids != null) {
+                for (int i = 0; i < ids.length; i++) {
+                    try {
+                        if (ids[i] >= 0 && ID_COUNTERS[i].getInt(null) != ids[i]) {
+                            ID_COUNTERS[i].setInt(null, ids[i]);
+                            V2Frame.count(p.getGame(), "kept_ids");
+                        }
+                    } catch (ReflectiveOperationException e) {
+                        V2Frame.count(p.getGame(), "keep_ids_error");
+                    }
+                }
+            }
+            if (undo != null) {
+                try {
+                    for (Map.Entry<SpellAbility, Boolean> e : undo.entrySet()) {
+                        if (UNDOABLE.getBoolean(e.getKey()) != e.getValue()) {
+                            UNDOABLE.setBoolean(e.getKey(), e.getValue());
+                            V2Frame.count(p.getGame(), "kept_undoable");
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    V2Frame.count(p.getGame(), "keep_undoable_error");
+                }
+            }
             try {
                 if (!off("l-mem")) {
                     AiCardMemory.restoreAll(p, saved);
@@ -386,6 +483,13 @@ final class V2Opt {
         if (V2Frame.SKIP.contains("listing")) {
             return new ArrayList<>();
         }
+        if (V2Audit.on() && V2Audit.MODE.contains("listing")) {
+            return V2Audit.around(g, "listing", "seat " + g.getRegisteredPlayers().indexOf(p), () -> listing0(g, p));
+        }
+        return listing0(g, p);
+    }
+
+    private static List<Built> listing0(Game g, Player p) {
         return quiet(p, () -> {
             List<SpellAbility> found = new ArrayList<>();
             CardCollection cards = ComputerUtilCard.dedupeCards(ComputerUtilAbility.getAvailableCards(g, p));
@@ -477,6 +581,9 @@ final class V2Opt {
             } else if (off("l-pay-add")) {
                 pays = sa.getPayCosts() == null || AnvilOptions.withScratchRng(
                         () -> ComputerUtilMana.canPayManaCost(sa.getPayCosts(), sa, p, 0, false));
+            } else if (V2Audit.on() && !V2Audit.MODE.contains("listing")) {
+                pays = V2Audit.around(g, "payable", sa.getHostCard() + " / " + sa,
+                        () -> AnvilOptions.payable(g, p, sa));
             } else {
                 pays = AnvilOptions.payable(g, p, sa);
             }

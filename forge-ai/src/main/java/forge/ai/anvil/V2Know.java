@@ -139,9 +139,14 @@ final class V2Know {
         return all;
     }
 
+    /** A card's name. The engine names an effect, an adventure and the like after its source with the
+     *  source's engine id in brackets ("Siphon Insight (177)'s Effect"); no name written holds one. */
     static String nameOf(Card c) {
-        return c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
+        String n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
+        return n == null ? null : ENGINE_ID.matcher(n).replaceAll("");
     }
+
+    private static final java.util.regex.Pattern ENGINE_ID = java.util.regex.Pattern.compile(" ?\\(\\d+\\)");
 
     // ------------------------------------------------------------------
     // detect: find the moves since the last look
@@ -391,9 +396,21 @@ final class V2Know {
 
     void resolve() {
         readDecks();
+        // The engine posts a zone's own events (Removed, Added) before the move is one the tracker can
+        // read. They are written once the move has been taken, so that their card is named to the seats
+        // the move's own event names it to and to no other.
+        List<Item> zoneEvents = new ArrayList<>();
         for (int qi = 0; qi < queue.size(); qi++) {
             Item it = queue.get(qi);
             if (it.ev != null) {
+                if ("Zone".equals(it.ev.kind)) {
+                    zoneEvents.add(it);
+                    continue;
+                }
+                for (Item z : zoneEvents) {
+                    V2Frame.writeEvent(z.ev, this);
+                }
+                zoneEvents.clear();
                 V2Frame.writeEvent(it.ev, this);
             } else if (it.shuffled >= 0) {
                 for (K k : cards.values()) {
@@ -429,6 +446,9 @@ final class V2Know {
                 }
                 moved(it, fdThere, it.k.ctrl);
             }
+        }
+        for (Item z : zoneEvents) {
+            V2Frame.writeEvent(z.ev, this);
         }
         queue.clear();
         poll();
@@ -563,8 +583,28 @@ final class V2Know {
             if (pub(k.rzone) || k.rzone == ZoneType.Hand || (it.place && k.rzone == ZoneType.Library)) {
                 k.tracked |= bit;
                 k.knows |= bit;
+            } else if ((k.tracked & bit) == 0) {
+                // shown and not followed: the showing names it to the seat, as a card it has not met
+                k.sg[s]++;
             }
         }
+    }
+
+    /** A card in a showing: named to the seats it is shown to, whether or not they can follow it after. */
+    void refShown(StringBuilder sb, int id, int viewers) {
+        K k = cards.get(id);
+        sb.append("{\"e\":").append(id);
+        if (k == null) {
+            sb.append(",\"see\":[]");
+        } else {
+            int see = (k.tracked & k.knows) | viewers;
+            sb.append(",\"n\":").append(Obs.q(k.name));
+            if (see != all) {
+                seatsField(sb, "see", see);
+            }
+            sg(sb, k);
+        }
+        sb.append('}');
     }
 
     /** What stands open to a seat without any move: its own hand, a public
