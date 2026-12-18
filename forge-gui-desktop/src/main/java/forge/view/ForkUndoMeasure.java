@@ -1104,17 +1104,23 @@ final class ForkUndoMeasure {
     }
 
     // ------------------------------------------------------------------
-    // The proof of v2's undo point (-Danvil.v2.proof=digest|inject, AnvilRun with -v2seat): a refused action is
-    // undone in the callback that took the mark, and the engine's loop asks the seat again.
+    // The proof of v2's undo point (-Danvil.v2.proof=inject|oracle|digest, AnvilRun with -v2seat): a refused action
+    // is undone in the callback that took the mark, and the engine's loop asks the seat again.
     //
-    // Two readings. Direct: the whole state at the mark (the undo proof's walk, the same roots as the mark)
-    // against the state right after the undo and against the state when the seat is next asked, which is after
-    // the tail and the head of the engine's priority loop have run on the restored game. Indirect: under
-    // `inject` an action in every `every` is refused at a callback inside it, by a throw or by the value the
-    // engine reads as a cancel, in turn and at a depth that walks 1..`depth`; the refused option stays open, so
-    // the answerer, put back with the undo, picks it again and it commits. A game's digest is the fold of the
-    // hidden-state digest at each ask of the seat that is not such a second ask, so a run with injections and a
-    // run without (`digest`) give the same digest for a game exactly when no injection moved it.
+    // Two readings. Direct: the whole state at the mark (the undo proof's walk, the same roots as the mark, the
+    // heuristic's static cache beside them, the view layer with it) against the state right after the undo, and
+    // against the state when the seat is next asked, which is after the tail and the head of the engine's
+    // priority loop have run on the restored game (the views apart there, since the loop builds them again).
+    // Indirect: two arms play the same games. Under `inject` every refusal the game brings is undone, a third
+    // of the marked actions are refused at a callback inside them, by a throw or by the value the engine reads
+    // as a cancel, in turn and at a depth that walks 1..`depth`, and another third are refused once they have
+    // stood, with every cost paid and the action on the stack. A refused continuation is closed, so the play
+    // after an undo is never the play that was undone. Under `oracle` the continuations the inject arm saw
+    // refused are not played at all: each is closed as a refusal closes it, with no mark and no undo. A game's
+    // digest is the fold of the hidden-state digest at each ask of the seat that follows no refused action, so
+    // the two arms give one digest for a game exactly when no undone action left anything a later ask shows.
+    // Each arm also prints the id counters and the statics as the game ends. `digest` plays with the game's own
+    // refusals alone.
     // ------------------------------------------------------------------
     private static final String V2_PROOF = System.getProperty("anvil.v2.proof", "");
     private static final int V2_EVERY = Integer.getInteger("anvil.v2.proof.every", 3);
@@ -1167,6 +1173,9 @@ final class ForkUndoMeasure {
         int planK;
         int planMode;
         String planAt;
+        int ends;
+        /** The callbacks the open action has gone through, for the table of what an injection at the end undid. */
+        final java.util.Set<String> through = new java.util.TreeSet<>();
         Shadow s0;
         Object[] roots0;
         List<String> text0;
@@ -1189,13 +1198,15 @@ final class ForkUndoMeasure {
                 walked++;
                 final Map<String, Integer> diff = s0.diff(Shadow.of(roots0, false));
                 for (final String name : diff.keySet()) {
-                    if (!name.contains(VIEW)) {
+                    // The view layer is counted right after the undo, as any field is: the seat's observation
+                    // reads views. At the next ask it is named apart and no part of the count, since the engine's
+                    // loop builds views again between the two.
+                    if (!name.contains(VIEW) || where.equals("after_undo")) {
                         n++;
                         synchronized (V2P_FIELDS) {
                             V2P_FIELDS.computeIfAbsent(where + " " + name, x -> new int[1])[0]++;
                         }
                     } else if (V2_ASKS) {
-                        // the view layer, which no mark saves: named apart, and no part of the count
                         synchronized (V2P_FIELDS) {
                             V2P_FIELDS.computeIfAbsent(where + "_view " + name, x -> new int[1])[0]++;
                         }
@@ -1292,10 +1303,15 @@ final class ForkUndoMeasure {
             marked++;
             planMode = NONE;
             planAt = null;
+            through.clear();
             if (V2_PROOF.equals("inject") && marked % V2_EVERY == 0) {
+                // a throw and a cancel in turn, at a depth that walks
                 final int n = marked / V2_EVERY;
                 planMode = n % 2 == 0 ? THROW : CANCEL;
                 planK = 1 + (n / 2) % V2_DEPTH;
+            } else if (V2_PROOF.equals("inject") && marked % V2_EVERY == 1) {
+                // a refusal once the action has stood: few actions stand, so as many again are planned for it
+                planMode = END;
             }
             text0 = text(g);
             draws0 = MyRandom.callCount();
@@ -1335,11 +1351,27 @@ final class ForkUndoMeasure {
 
         @Override
         public int inject(final Game g, final int ordinal, final String callback, final boolean cancellable) {
-            if (planMode == NONE || ordinal < planK || (planMode == CANCEL && !cancellable)) {
+            through.add(callback.substring(0, callback.indexOf('(') < 0 ? callback.length() : callback.indexOf('(')));
+            if (planMode == NONE || planMode == END || ordinal < planK || (planMode == CANCEL && !cancellable)) {
                 return NONE;
             }
             planAt = (planMode == THROW ? "throw " : "cancel ") + "depth " + ordinal + " " + callback;
             return planMode;
+        }
+
+        @Override
+        public boolean stood(final Game g, final Player p) {
+            if (planMode != END) {
+                return false;
+            }
+            planAt = "end";
+            synchronized (V2P_FIELDS) {
+                for (final String callback : through) {
+                    V2P_AT.merge("end through " + callback, 1, Integer::sum);
+                }
+                V2P_AT.merge("end on a stack of " + g.getStack().size(), 1, Integer::sum);
+            }
+            return true;
         }
 
         @Override
@@ -1353,13 +1385,15 @@ final class ForkUndoMeasure {
             }
             synchronized (V2P_FIELDS) {
                 V2P_WHY.merge(injected ? "injected" : String.valueOf(why), 1, Integer::sum);
-                if (injected && planAt != null) {
+                if (injected && planAt != null && planMode != END) {
                     V2P_AT.merge(planAt.replaceAll("depth \\d+ ", ""), 1, Integer::sum);
                     V2P_AT.merge("depth " + planAt.replaceAll(".*depth (\\d+) .*", "$1"), 1, Integer::sum);
                 }
             }
             if (injected) {
-                if (planMode == THROW) {
+                if (planMode == END) {
+                    ends++;
+                } else if (planMode == THROW) {
                     throwsIn++;
                 } else {
                     cancels++;
@@ -1419,7 +1453,26 @@ final class ForkUndoMeasure {
                 + " status " + status + " asks " + v.asks + " marked " + v.marked + " committed " + v.committed
                 + " natural " + v.natural + " throws " + v.throwsIn + " cancels " + v.cancels + " unclean "
                 + v.unclean + " diff_after_undo " + v.diffUndo + " diff_at_ask " + v.diffAsk + " fresh " + v.fresh
-                + " reask_digest_diff " + v.reaskDiff + " turn " + game.getPhaseHandler().getTurn() + " walked " + v.walked + " skipped " + v.skipped);
+                + " reask_digest_diff " + v.reaskDiff + " turn " + game.getPhaseHandler().getTurn() + " walked "
+                + v.walked + " skipped " + v.skipped + " ends " + v.ends
+                // what an undo could leave that neither play nor the digest shows: the counters ids are drawn
+                // from, as the game ends; two arms that played one game end on the same
+                + " ids " + Integer.toHexString(PerGame.idCounters().hashCode()));
+        if (!V2_DIR.isEmpty()) {
+            // The static counters as the game ends, by name, for the report to compare between the arms. A mark
+            // of the ended game is taken first, in both arms alike: the counters listed are those of the classes
+            // a mark has seen, and an arm that never undoes has taken none.
+            AnvilUndo.mark(game);
+            try {
+                final java.io.File dir = new java.io.File(V2_DIR, "statics-" + V2_PROOF);
+                dir.mkdirs();
+                java.nio.file.Files.write(new java.io.File(dir, "g" + v.idx + ".txt").toPath(),
+                        (PerGame.idCounters() + " " + AnvilUndo.staticsText()).replace(' ', '\n')
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (final java.io.IOException e) {
+                System.err.println("[v2-proof] game " + v.idx + ": the statics were not written: " + e);
+            }
+        }
         if (!V2_DIR.isEmpty() && !V2_PROOF.equals("oracle")) {
             final StringBuilder sb = new StringBuilder();
             for (final Map.Entry<Integer, java.util.Set<String>> e : v.refused.entrySet()) {

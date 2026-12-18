@@ -20,14 +20,21 @@ import forge.game.zone.ZoneType;
  */
 public class V2ControllerTest extends AITest {
 
-    /** Always the first option after the pass. */
+    /** Always the first option after the pass, or the one a test names. */
     private static final class First implements V2Answerer {
         int asked;
+        int pick = 1;
 
         @Override
         public int one(final Game g, final Player p, final String callback, final int n, final boolean priority) {
             asked++;
-            return 1;
+            return pick;
+        }
+
+        /** A whole answer in an ask's form: the first option alone. */
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a) {
+            asked++;
+            return List.of(0);
         }
 
         @Override
@@ -126,12 +133,14 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals(4, p.getCardsIn(ZoneType.Battlefield).stream().filter(Card::isTapped).count());
     }
 
-    /** A proof that throws at the nth callback of every marked action. */
+    /** A proof that throws at the nth callback of every marked action, or (at 0) refuses an action that stood. */
     private static final class ThrowAt implements V2Controller.Proof {
         final int at;
         int thrown;
         int undone;
         boolean clean = true;
+        String stoodAs;
+        String why;
 
         ThrowAt(final int at) {
             this.at = at;
@@ -160,10 +169,20 @@ public class V2ControllerTest extends AITest {
         }
 
         @Override
+        public boolean stood(final Game g, final Player p) {
+            if (at != 0) {
+                return false;
+            }
+            stoodAs = state(g) + " waiting=" + g.getTriggerHandler().getWaitingTriggerCount();
+            return true;
+        }
+
+        @Override
         public void undone(final Game g, final Player p, final String option, final String why,
                 final boolean injected, final boolean ok) {
             undone++;
             clean &= ok;
+            this.why = why;
         }
 
         @Override
@@ -202,5 +221,46 @@ public class V2ControllerTest extends AITest {
             AssertJUnit.assertNull("depth " + at + ": the refused cast is closed", c.chooseSpellAbilityToPlay());
         }
         AssertJUnit.assertTrue("a cast of a creature asks the seat something", reached > 0);
+    }
+
+    /** The undo after everything an action can do has been done: a creature with a dies trigger is sacrificed as
+     *  a cost, the ability goes on the stack, the engine takes the action whole, and it is refused all the same. */
+    @Test
+    public void anActionThatStoodWithASacrificePaidIsUndoneWhole() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCard("Spawning Pit", p);
+        final Card traveler = addCard("Doomed Traveler", p);
+        final First answerer = new First();
+        final V2Controller c = seat(game, p, answerer);
+        final ThrowAt proof = new ThrowAt(0);
+        V2Controller.proof = proof;
+
+        List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+        if (!String.valueOf(chosen.get(0)).contains("charge counter on")) {
+            answerer.pick = 2;
+            answerer.asked = 0;
+            chosen = c.chooseSpellAbilityToPlay();
+        }
+        AssertJUnit.assertTrue(String.valueOf(chosen.get(0)), String.valueOf(chosen.get(0)).contains("charge counter on"));
+        final String before = state(game) + " waiting=" + game.getTriggerHandler().getWaitingTriggerCount();
+        final String statics = AnvilUndo.staticsText();
+
+        AssertJUnit.assertFalse("the action stood and was refused all the same", c.playChosenSpellAbility(chosen.get(0)));
+        V2Controller.proof = null;
+        AssertJUnit.assertNotNull("the engine took the action whole before it was refused", proof.stoodAs);
+        AssertJUnit.assertTrue("the creature was sacrificed and the ability was on the stack:\n" + proof.stoodAs,
+                proof.stoodAs.contains("stack=1") && !proof.stoodAs.equals(before)
+                && game.getCardState(traveler).getZone().getZoneType() == ZoneType.Battlefield);
+        AssertJUnit.assertEquals("injected at the end", proof.why);
+        AssertJUnit.assertEquals(1, proof.undone);
+        AssertJUnit.assertTrue("the undo wrote everything back", proof.clean);
+        AssertJUnit.assertEquals(before, state(game) + " waiting=" + game.getTriggerHandler().getWaitingTriggerCount());
+        AssertJUnit.assertEquals(statics, AnvilUndo.staticsText());
+        AssertJUnit.assertSame(c, p.getController());
+        // nothing of the sacrifice is left to fire: the stack stays empty and no Spirit comes
+        game.getTriggerHandler().runWaitingTriggers();
+        AssertJUnit.assertEquals(0, game.getStack().size());
+        AssertJUnit.assertEquals(2, p.getCardsIn(ZoneType.Battlefield).size());
     }
 }

@@ -49,6 +49,8 @@ public class V2Controller extends V2Base {
         int NONE = 0;
         int CANCEL = 1;
         int THROW = 2;
+        /** The proof's own plan for an action: it is refused once it has stood ({@link #stood}). */
+        int END = 3;
 
         /** The seat is asked for priority, before anything is listed. `again` is true when the last action was
          *  refused and undone, so the game should stand exactly as it stood at that action's mark. */
@@ -72,6 +74,10 @@ public class V2Controller extends V2Base {
 
         /** A callback inside the open action, numbered from 1: what to inject there. */
         int inject(Game g, int ordinal, String callback, boolean cancellable);
+
+        /** The action stood: the engine took it whole, with every cost paid. True refuses it all the same, an
+         *  injection at the end, so that an undo is read after everything an action can do has been done. */
+        boolean stood(Game g, Player p);
 
         /** An action was refused and undone: which continuation, by an injection or not, and whether the undo
          *  wrote everything back. The continuation is closed either way, so the play that follows an undo is
@@ -302,6 +308,9 @@ public class V2Controller extends V2Base {
         Proof pr = proof;
         final int how = pr == null ? Proof.MARK : pr.marking(g, p, sa, opt.sameAs());
         if (how == Proof.SKIP) {
+            // the frame holds it as it holds a refused action, so the two arms write frames of one shape
+            V2Frame.openAction(g, p, true);
+            V2Frame.closeAction(g, false, "skipped");
             answerer.restore(asked);
             closed.add(opt.sameAs());
             again = true;
@@ -312,9 +321,18 @@ public class V2Controller extends V2Base {
         AnvilUndo.Mark mark = take ? AnvilUndo.mark(g) : null;
         final long markNs = TRACE ? System.nanoTime() - t0 : 0;
         if (take && mark == null) {
-            // no mark, no action: the option is closed and the seat is asked again
+            // no mark, no action: the option is closed and the seat is asked again, as after a refusal, with
+            // nothing played and the answerer as it was before the ask
             count("mark_failed");
+            V2Frame.openAction(g, p, true);
+            V2Frame.closeAction(g, false, "mark_failed");
+            answerer.restore(asked);
             closed.add(opt.sameAs());
+            again = true;
+            if (pr != null) {
+                pr.marked(g);
+                pr.undone(g, p, opt.sameAs(), "mark_failed", false, true);
+            }
             return false;
         }
         if (take && pr != null) {
@@ -338,17 +356,28 @@ public class V2Controller extends V2Base {
             ok = how != Proof.MARK_UNDO && PlaySpellAbility.playSpellAbility(this, p, sa);
             if (!ok) {
                 why = "refused after " + (last == null ? "no callback" : last.substring(0, last.indexOf('(')));
+            } else if (take && pr != null && pr.stood(g, p)) {
+                ok = false;
+                injected = true;
+                why = "injected at the end";
             }
         } catch (Refused e) {
             why = e.getMessage();
         } catch (RuntimeException e) {
-            why = "threw:" + e.getClass().getSimpleName();
-            count("action_threw:" + e.getClass().getSimpleName());
-            // a fault of the engine or the heuristic beneath the cast: the action is undone as a refusal is, the
-            // fault is counted by its class, and its first stacks are printed whatever the flags
-            if (traced++ < (TRACE ? 25 : 3)) {
-                System.err.println("[v2-controller] action threw, undone as a refusal: " + sa.getHostCard() + " | " + sa);
-                e.printStackTrace();
+            Refused inner = refusedBeneath(e);
+            if (inner != null) {
+                // the engine caught the refusal on its way and threw its own over it (GameAction.moveTo)
+                why = inner.getMessage();
+            } else {
+                why = "threw:" + e.getClass().getSimpleName();
+                count("action_threw:" + e.getClass().getSimpleName());
+                // a fault of the engine or the heuristic beneath the cast: the action is undone as a refusal is,
+                // the fault is counted by its class, and its first stacks are printed whatever the flags
+                if (traced++ < (TRACE ? 25 : 3)) {
+                    System.err.println("[v2-controller] action threw, undone as a refusal: " + sa.getHostCard() + " | "
+                            + sa);
+                    e.printStackTrace();
+                }
             }
         } finally {
             open = null;
@@ -393,6 +422,15 @@ public class V2Controller extends V2Base {
         closed.add(opt.sameAs());
         again = true;
         return false;
+    }
+
+    private static Refused refusedBeneath(Throwable e) {
+        for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
+            if (t instanceof Refused) {
+                return (Refused) t;
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------
