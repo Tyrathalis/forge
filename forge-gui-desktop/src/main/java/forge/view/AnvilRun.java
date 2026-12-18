@@ -1148,7 +1148,8 @@ public final class AnvilRun {
                             System.exit(2);
                         }
                         lp = new forge.ai.anvil.V2LobbyPlayer(seatName, new forge.ai.anvil.V2Answerer.Random(
-                                splitmix64(seed + (j + 1) * 0xD1B54A32D192ED03L)));
+                                splitmix64(seed + (j + 1) * 0xD1B54A32D192ED03L)),
+                                splitmix64(seed + (j + 1) * 0x8CB92BA72F3D8DD7L));
                     } else if (forge.ai.anvil.V2Frame.isOpen()) {
                         if (seatBridged) {
                             System.err.println("FATAL: -v2frame with a bridged seat needs v2's controller "

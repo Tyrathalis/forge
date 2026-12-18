@@ -10,7 +10,6 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 import forge.LobbyPlayer;
 import forge.ai.PlayerControllerAi;
 import forge.card.ColorSet;
-import forge.card.MagicColor;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.game.Game;
@@ -22,7 +21,6 @@ import forge.game.card.CardCollectionView;
 import forge.game.card.CardView;
 import forge.game.card.CounterType;
 import forge.game.combat.Combat;
-import forge.game.combat.CombatUtil;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPartMana;
 import forge.game.keyword.KeywordInterface;
@@ -71,12 +69,11 @@ public class V2Recorder extends PlayerControllerAi {
     // ------------------------------------------------------------------
     // helpers
 
+    /** The asks, built where the model's seat builds them (V2Asks); here the heuristic answers each. */
+    private final V2Asks asks = new V2Asks(this, null);
+
     private boolean live() {
         return V2Frame.on(getGame()) && !V2Probe.on();
-    }
-
-    private int seat(Player p) {
-        return getGame().getRegisteredPlayers().indexOf(p);
     }
 
     private void count(String key) {
@@ -86,277 +83,6 @@ public class V2Recorder extends PlayerControllerAi {
     private String obs() {
         return V2Frame.snapshot(getGame());
     }
-
-    private V2Ask about(V2Ask a, SpellAbility sa) {
-        if (sa != null) {
-            SpellAbility u = V2Opt.unwrap(sa);
-            a.host = u.getHostCard();
-            a.ak = V2Opt.key(getGame(), u);
-        }
-        return a;
-    }
-
-    private void write(V2Ask a, List<Integer> picks) {
-        long s = V2Frame.ask(getGame(), getPlayer(), a);
-        V2Frame.answer(getGame(), s, a, picks, null);
-    }
-
-    private boolean yesNo(V2Ask a, java.util.function.BooleanSupplier body) {
-        long s = V2Frame.ask(getGame(), getPlayer(), a);
-        boolean r = body.getAsBoolean();
-        V2Frame.answer(getGame(), s, a, List.of(r ? 1 : 0), null);
-        return r;
-    }
-
-    private int number(V2Ask a, java.util.function.IntSupplier body) {
-        long s = V2Frame.ask(getGame(), getPlayer(), a);
-        int r = body.getAsInt();
-        if (r < a.lo || r > a.hi) {
-            count("number_outside:" + a.cb);
-        }
-        V2Frame.answer(getGame(), s, a, null, Math.max(a.lo, Math.min(a.hi, r)));
-        return r;
-    }
-
-    private String entity(Object o) {
-        if (o instanceof Card) {
-            if (((Card) o).getZone() == null) {
-                return null;        // a card in no zone is no card of the observation: the ask is not written
-            }
-            return V2Opt.card((Card) o);
-        }
-        if (o instanceof Player) {
-            return V2Opt.player(seat((Player) o));
-        }
-        return null;
-    }
-
-    /** The places in `options` of `chosen`, in the order chosen; null when one is not there. */
-    private static List<Integer> places(List<?> options, Iterable<?> chosen, boolean repeat) {
-        List<Integer> out = new ArrayList<>();
-        if (chosen == null) {
-            return out;
-        }
-        for (Object c : chosen) {
-            int at = -1;
-            for (int i = 0; i < options.size(); i++) {
-                if ((options.get(i) == c || options.get(i).equals(c)) && (repeat || !out.contains(i))) {
-                    at = i;
-                    break;
-                }
-            }
-            if (at < 0) {
-                return null;
-            }
-            out.add(at);
-        }
-        return out;
-    }
-
-    /** One of a list of cards or players, with `none` first when optional. */
-    private void one(String cb, String obs, List<?> options, Object chosen, boolean optional, SpellAbility sa) {
-        V2Ask a = about(new V2Ask(cb, "one"), sa);
-        a.obs = obs;
-        if (optional) {
-            a.opts.add(V2Opt.lit("none"));
-        }
-        for (Object o : options) {
-            String e = entity(o);
-            if (e == null) {
-                count("unrepresented:" + cb);
-                return;
-            }
-            a.opts.add(e);
-        }
-        int at;
-        if (chosen == null) {
-            if (!optional && !options.isEmpty()) {
-                count("unrepresented:" + cb);
-                return;
-            }
-            at = 0;
-        } else {
-            List<Integer> p = places(options, List.of(chosen), false);
-            if (p == null) {
-                count("unrepresented:" + cb);
-                return;
-            }
-            at = p.get(0) + (optional ? 1 : 0);
-        }
-        write(a, a.opts.isEmpty() ? List.of() : List.of(at));
-    }
-
-    private void set(String cb, String step, String obs, List<?> options, Iterable<?> chosen, int min, int max,
-            SpellAbility sa, String subj, boolean whole) {
-        V2Ask a = about(V2Ask.set(cb, Math.max(0, Math.min(min, options.size())), Math.max(0, Math.min(max, options.size()))), sa);
-        a.obs = obs;
-        a.step = step;
-        a.subj = subj;
-        a.whole = whole;
-        for (Object o : options) {
-            String e = entity(o);
-            if (e == null) {
-                count("unrepresented:" + cb);
-                return;
-            }
-            a.opts.add(e);
-        }
-        List<Integer> p = places(options, chosen, false);
-        if (p == null || p.size() < a.min || p.size() > a.max) {
-            count("unrepresented:" + cb);
-            return;
-        }
-        write(a, p);
-    }
-
-    private void order(String cb, String step, String obs, List<?> options, Iterable<?> chosen, SpellAbility sa) {
-        V2Ask a = about(new V2Ask(cb, "order"), sa);
-        a.obs = obs;
-        a.step = step;
-        for (Object o : options) {
-            String e = entity(o);
-            if (e == null) {
-                count("unrepresented:" + cb);
-                return;
-            }
-            a.opts.add(e);
-        }
-        a.min = a.max = options.size();
-        List<Integer> p = places(options, chosen, false);
-        if (p == null || p.size() != options.size()) {
-            count("unrepresented:" + cb);
-            return;
-        }
-        write(a, p);
-    }
-
-    private void abilities(String cb, String form, String obs, List<SpellAbility> options, Iterable<SpellAbility> chosen,
-            int min, int max, boolean rep, SpellAbility sa) {
-        V2Ask a = about(new V2Ask(cb, form), sa);
-        a.obs = obs;
-        List<V2Opt.Built> built = new ArrayList<>();
-        for (SpellAbility o : options) {
-            built.add(V2Opt.build(getGame(), getPlayer(), o, false));
-        }
-        List<V2Opt.Built> merged = V2Opt.merge(getGame(), built, form.equals("order"));
-        for (V2Opt.Built b : merged) {
-            a.opts.add(b.json());
-        }
-        int n = merged.size();
-        a.rep = rep;
-        if (form.equals("order")) {
-            a.min = a.max = n;
-        } else if (form.equals("set")) {
-            a.min = Math.max(0, rep ? min : Math.min(min, n));
-            a.max = Math.max(a.min, rep ? max : Math.min(max, n));
-        }
-        List<Integer> p = new ArrayList<>();
-        if (chosen != null) {
-            for (SpellAbility c : chosen) {
-                int at = V2Opt.indexOf(getGame(), getPlayer(), merged, c);
-                if (at < 0 || (!rep && p.contains(at))) {
-                    count("unrepresented:" + cb);
-                    return;
-                }
-                p.add(at);
-            }
-        }
-        if (form.equals("one") ? p.size() != 1 && n > 0 : form.equals("order") ? p.size() != n : p.size() < a.min || p.size() > a.max) {
-            count("unrepresented:" + cb);
-            return;
-        }
-        write(a, a.opts.isEmpty() ? List.of() : p);
-    }
-
-    private static List<Card> list(Iterable<Card> cards) {
-        List<Card> out = new ArrayList<>();
-        if (cards != null) {
-            for (Card c : cards) {
-                out.add(c);
-            }
-        }
-        return out;
-    }
-
-    /** Whether `cards` are the top cards of one library in their order: a seat shown them learns their places. */
-    private static boolean isTop(List<Card> cards) {
-        if (cards.isEmpty() || cards.get(0) == null || cards.get(0).getZone() == null
-                || !cards.get(0).getZone().is(ZoneType.Library)) {
-            return false;
-        }
-        Player owner = cards.get(0).getZone().getPlayer();
-        CardCollectionView lib = owner.getCardsIn(ZoneType.Library);
-        if (lib.size() < cards.size()) {
-            return false;
-        }
-        for (int i = 0; i < cards.size(); i++) {
-            if (lib.get(i).getId() != cards.get(i).getId()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private void shown(List<Card> cards, ZoneType zone, int owner, String how) {
-        shown(cards, zone, owner, how, isTop(cards));
-    }
-
-    /** `place`: the seat also learns where in a library the cards are. A
-     *  showing of cards the seat knows already is not written. */
-    private void shown(List<Card> cards, ZoneType zone, int owner, String how, boolean place) {
-        if (!V2Frame.news(getGame(), seat(getPlayer()), cards)) {
-            return;
-        }
-        V2Frame.show(getGame(), seat(getPlayer()), cards, place,
-                zone == null ? "none" : zone.toString().toLowerCase(), owner, how);
-    }
-
-    /** The observation of an ask that chooses among cards. A choice among
-     *  cards shows them to the seat that chooses, and the engine posts
-     *  nothing for it: the cards a delayed reveal holds and the options in a
-     *  library or a hand are shown first, so that the observation holds every
-     *  card an option names. A seat that searches a library sees it in its
-     *  order (rule 701.19), so it learns the places too. */
-    private String obs(Iterable<?> options, DelayedReveal dr) {
-        if (dr != null) {
-            List<Card> found = new ArrayList<>();
-            for (CardView cv : dr.getCards()) {
-                Card c = getGame().findByView(cv);
-                if (c != null) {
-                    found.add(c);
-                }
-            }
-            disclose(found, "look");
-        }
-        List<Card> cards = new ArrayList<>();
-        if (options != null) {
-            for (Object o : options) {
-                if (o instanceof Card) {
-                    cards.add((Card) o);
-                }
-            }
-        }
-        disclose(cards, "choice");
-        return obs();
-    }
-
-    private void disclose(List<Card> cards, String how) {
-        List<Card> left = new ArrayList<>(cards);
-        while (!left.isEmpty()) {
-            forge.game.zone.Zone z = left.get(0).getZone();
-            List<Card> group = new ArrayList<>();
-            for (Card c : left) {
-                if (c.getZone() == z) {
-                    group.add(c);
-                }
-            }
-            left.removeAll(group);
-            if (z != null && (z.is(ZoneType.Library) || z.is(ZoneType.Hand))) {
-                shown(group, z.getZoneType(), seat(z.getPlayer()), how, z.is(ZoneType.Library));
-            }
-        }
-    }
-
     // ------------------------------------------------------------------
     // priority and the action it opens
 
@@ -460,14 +186,14 @@ public class V2Recorder extends PlayerControllerAi {
     }
 
     // ------------------------------------------------------------------
-    // yes or no
+    // the asks (V2Asks builds each; the stock answer is this controller's own)
 
     @Override
     public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
         if (!live()) {
             return super.mulliganKeepHand(firstPlayer, cardsToReturn);
         }
-        return yesNo(V2Ask.yesNo("mulliganKeepHand(Player,int)"), () -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
+        return asks.mulliganKeepHand(() -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
     }
 
     @Override
@@ -476,9 +202,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
-        V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
-        a.q = mode == null ? null : String.valueOf(mode);
-        return yesNo(a, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+        return asks.confirmAction(sa, mode, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
     }
 
     @Override
@@ -486,7 +210,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.confirmTrigger(wrapper);
         }
-        return yesNo(about(V2Ask.yesNo("confirmTrigger(WrappedAbility)"), wrapper), () -> super.confirmTrigger(wrapper));
+        return asks.confirmTrigger(wrapper, () -> super.confirmTrigger(wrapper));
     }
 
     @Override
@@ -495,8 +219,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.confirmReplacementEffect(replacementEffect, effectSA, affected, question);
         }
-        V2Ask a = about(V2Ask.yesNo("confirmReplacementEffect(ReplacementEffect,SpellAbility,GameEntity,String)"), effectSA);
-        return yesNo(a, () -> super.confirmReplacementEffect(replacementEffect, effectSA, affected, question));
+        return asks.confirmReplacementEffect(effectSA,
+                () -> super.confirmReplacementEffect(replacementEffect, effectSA, affected, question));
     }
 
     @Override
@@ -504,8 +228,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
         }
-        V2Ask a = about(V2Ask.yesNo("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)"), sa);
-        return yesNo(a, () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+        return asks.payCostToPreventEffect(sa, () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
     }
 
     @Override
@@ -513,7 +236,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.playSaFromPlayEffect(tgtSA);
         }
-        return yesNo(about(V2Ask.yesNo("playSaFromPlayEffect(SpellAbility)"), tgtSA), () -> super.playSaFromPlayEffect(tgtSA));
+        return asks.playSaFromPlayEffect(tgtSA, () -> super.playSaFromPlayEffect(tgtSA));
     }
 
     @Override
@@ -521,9 +244,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseBinary(sa, question, kindOfChoice, defaultVal);
         }
-        V2Ask a = about(V2Ask.yesNo("chooseBinary(SpellAbility,String,BinaryChoiceType,Boolean)"), sa);
-        a.q = String.valueOf(kindOfChoice);
-        return yesNo(a, () -> super.chooseBinary(sa, question, kindOfChoice, defaultVal));
+        return asks.chooseBinary(false, sa, kindOfChoice, () -> super.chooseBinary(sa, question, kindOfChoice, defaultVal));
     }
 
     @Override
@@ -531,9 +252,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseBinary(sa, question, kindOfChoice, params);
         }
-        V2Ask a = about(V2Ask.yesNo("chooseBinary(SpellAbility,String,BinaryChoiceType,Map)"), sa);
-        a.q = String.valueOf(kindOfChoice);
-        return yesNo(a, () -> super.chooseBinary(sa, question, kindOfChoice, params));
+        return asks.chooseBinary(true, sa, kindOfChoice, () -> super.chooseBinary(sa, question, kindOfChoice, params));
     }
 
     @Override
@@ -541,21 +260,15 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.willPutCardOnTop(c);
         }
-        V2Ask a = V2Ask.yesNo("willPutCardOnTop(Card)");
-        a.host = c;
-        return yesNo(a, () -> super.willPutCardOnTop(c));
+        return asks.willPutCardOnTop(c, () -> super.willPutCardOnTop(c));
     }
-
-    // ------------------------------------------------------------------
-    // numbers
 
     @Override
     public int chooseNumber(SpellAbility sa, String title, int min, int max) {
         if (!live()) {
             return super.chooseNumber(sa, title, min, max);
         }
-        return number(about(V2Ask.number("chooseNumber(SpellAbility,String,int,int)", min, max), sa),
-                () -> super.chooseNumber(sa, title, min, max));
+        return asks.chooseNumber(false, sa, min, max, () -> super.chooseNumber(sa, title, min, max));
     }
 
     @Override
@@ -563,8 +276,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseNumber(sa, title, min, max, params);
         }
-        return number(about(V2Ask.number("chooseNumber(SpellAbility,String,int,int,Map)", min, max), sa),
-                () -> super.chooseNumber(sa, title, min, max, params));
+        return asks.chooseNumber(true, sa, min, max, () -> super.chooseNumber(sa, title, min, max, params));
     }
 
     @Override
@@ -572,23 +284,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseNumber(sa, title, options, relatedPlayer);
         }
-        String obs = obs();
-        int r = super.chooseNumber(sa, title, options, relatedPlayer);
-        V2Ask a = about(new V2Ask("chooseNumber(SpellAbility,String,List,Player)", "one"), sa);
-        a.obs = obs;
-        List<Integer> distinct = new ArrayList<>();
-        for (Integer o : options) {
-            if (!distinct.contains(o)) {
-                distinct.add(o);
-                a.opts.add(V2Opt.num(o));
-            }
-        }
-        if (distinct.contains(r)) {
-            write(a, List.of(distinct.indexOf(r)));
-        } else {
-            count("unrepresented:" + a.cb);
-        }
-        return r;
+        return asks.chooseNumber(sa, options, () -> super.chooseNumber(sa, title, options, relatedPlayer));
     }
 
     @Override
@@ -596,22 +292,16 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max);
         }
-        V2Ask a = about(V2Ask.number("chooseNumberForKeywordCost(SpellAbility,Cost,KeywordInterface,String,int)", 0, max), sa);
-        return number(a, () -> super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max));
+        return asks.chooseNumberForKeywordCost(sa, max,
+                () -> super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max));
     }
-
-    // ------------------------------------------------------------------
-    // one of a list
 
     @Override
     public Player chooseStartingPlayer(boolean isFirstGame) {
         if (!live()) {
             return super.chooseStartingPlayer(isFirstGame);
         }
-        String obs = obs();
-        Player r = super.chooseStartingPlayer(isFirstGame);
-        one("chooseStartingPlayer(boolean)", obs, new ArrayList<>(getGame().getRegisteredPlayers()), r, false, null);
-        return r;
+        return asks.chooseStartingPlayer(() -> super.chooseStartingPlayer(isFirstGame));
     }
 
     @Override
@@ -620,11 +310,9 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
         }
-        String obs = obs(optionList, delayedReveal);
-        T r = super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
-        one("chooseSingleEntityForEffect(FCollectionView,DelayedReveal,SpellAbility,String,boolean,Player,Map)", obs,
-                new ArrayList<>(optionList), r, isOptional, sa);
-        return r;
+        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional,
+                () -> super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer,
+                        params));
     }
 
     @Override
@@ -634,13 +322,9 @@ public class V2Recorder extends PlayerControllerAi {
             return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                     isOptional, decider);
         }
-        String obs = obs(fetchList, delayedReveal);
-        List<Card> options = list(fetchList);
-        Card r = super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
-                isOptional, decider);
-        one("chooseSingleCardForZoneChange(ZoneType,List,SpellAbility,CardCollection,DelayedReveal,String,boolean,Player)",
-                obs, options, r, isOptional, sa);
-        return r;
+        return asks.chooseSingleCardForZoneChange(sa, fetchList, delayedReveal, isOptional,
+                () -> super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
+                        isOptional, decider));
     }
 
     @Override
@@ -649,12 +333,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseSingleSpellForEffect(spells, sa, title, params);
         }
-        String obs = obs();
-        List<SpellAbility> options = new ArrayList<>(spells);
-        SpellAbility r = super.chooseSingleSpellForEffect(spells, sa, title, params);
-        abilities("chooseSingleSpellForEffect(List,SpellAbility,String,Map)", "one", obs, options,
-                r == null ? null : List.of(r), 1, 1, false, sa);
-        return r;
+        return asks.chooseSingleSpellForEffect(spells, sa, () -> super.chooseSingleSpellForEffect(spells, sa, title, params));
     }
 
     @Override
@@ -662,46 +341,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.getAbilityToPlay(hostCard, abilities, triggerEvent);
         }
-        String obs = obs();
-        List<SpellAbility> options = new ArrayList<>(abilities);
-        SpellAbility r = super.getAbilityToPlay(hostCard, abilities, triggerEvent);
-        abilities("getAbilityToPlay(Card,List,ITriggerEvent)", "one", obs, options, r == null ? null : List.of(r), 1, 1,
-                false, null);
-        return r;
-    }
-
-    private <T extends forge.game.CardTraitBase> T trait(String cb, String tag, List<T> options,
-            java.util.function.Supplier<T> body) {
-        String obs = obs();
-        List<T> opts = new ArrayList<>(options);
-        T r = body.get();
-        V2Ask a = new V2Ask(cb, "one");
-        a.obs = obs;
-        List<String> seen = new ArrayList<>();
-        int at = -1;
-        for (T t : opts) {
-            String o = V2Opt.trait(getGame(), t, tag);
-            String same = o.substring(0, o.indexOf(",\"eng\""));
-            if (seen.contains(same)) {
-                // alike in everything the frame holds: one option
-                count("options_merged");
-                if (t == r && at < 0) {
-                    at = seen.indexOf(same);
-                }
-                continue;
-            }
-            if (t == r) {
-                at = seen.size();
-            }
-            seen.add(same);
-            a.opts.add(o);
-        }
-        if (at < 0 && !a.opts.isEmpty()) {
-            count("unrepresented:" + cb);
-        } else {
-            write(a, a.opts.isEmpty() ? List.of() : List.of(at));
-        }
-        return r;
+        return asks.getAbilityToPlay(abilities, () -> super.getAbilityToPlay(hostCard, abilities, triggerEvent));
     }
 
     @Override
@@ -709,7 +349,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseSingleReplacementEffect(possibleReplacers);
         }
-        return trait("chooseSingleReplacementEffect(List)", "R", possibleReplacers,
+        return asks.chooseSingleReplacementEffect(possibleReplacers,
                 () -> super.chooseSingleReplacementEffect(possibleReplacers));
     }
 
@@ -721,25 +361,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseSingleStaticAbility(possibleStatics);
         }
-        return trait("chooseSingleStaticAbility(List)", "S", possibleStatics,
-                () -> super.chooseSingleStaticAbility(possibleStatics));
-    }
-
-    private static final String[] COLOR_NAMES = {"W", "U", "B", "R", "G"};
-
-    private List<Byte> colors(ColorSet set, V2Ask a, boolean colorless) {
-        List<Byte> out = new ArrayList<>();
-        for (int i = 0; i < MagicColor.WUBRG.length; i++) {
-            if (set == null || set.hasAnyColor(MagicColor.WUBRG[i])) {
-                out.add(MagicColor.WUBRG[i]);
-                a.opts.add(V2Opt.sym("color", COLOR_NAMES[i]));
-            }
-        }
-        if (colorless) {
-            out.add((byte) 0);
-            a.opts.add(V2Opt.sym("color", "C"));
-        }
-        return out;
+        return asks.chooseSingleStaticAbility(possibleStatics, () -> super.chooseSingleStaticAbility(possibleStatics));
     }
 
     @Override
@@ -747,17 +369,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseColor(message, sa, colors);
         }
-        String obs = obs();
-        byte r = super.chooseColor(message, sa, colors);
-        V2Ask a = about(new V2Ask("chooseColor(String,SpellAbility,ColorSet)", "one"), sa);
-        a.obs = obs;
-        List<Byte> opts = colors(colors, a, false);
-        if (opts.contains(r)) {
-            write(a, List.of(opts.indexOf(r)));
-        } else {
-            count("unrepresented:" + a.cb);
-        }
-        return r;
+        return asks.chooseColor(sa, colors, () -> super.chooseColor(message, sa, colors));
     }
 
     @Override
@@ -765,18 +377,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseColorAllowColorless(message, card, colors);
         }
-        String obs = obs();
-        byte r = super.chooseColorAllowColorless(message, card, colors);
-        V2Ask a = new V2Ask("chooseColorAllowColorless(String,Card,ColorSet)", "one");
-        a.obs = obs;
-        a.host = card;
-        List<Byte> opts = colors(colors, a, true);
-        if (opts.contains(r)) {
-            write(a, List.of(opts.indexOf(r)));
-        } else {
-            count("unrepresented:" + a.cb);
-        }
-        return r;
+        return asks.chooseColorAllowColorless(card, colors, () -> super.chooseColorAllowColorless(message, card, colors));
     }
 
     @Override
@@ -784,44 +385,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseColors(message, sa, min, max, options);
         }
-        String obs = obs();
-        ColorSet r = super.chooseColors(message, sa, min, max, options);
-        V2Ask a = about(V2Ask.set("chooseColors(String,SpellAbility,int,int,ColorSet)", 0, 0), sa);
-        a.obs = obs;
-        List<Byte> opts = colors(options, a, false);
-        a.min = Math.max(0, Math.min(min, opts.size()));
-        a.max = Math.max(a.min, Math.min(max, opts.size()));
-        List<Integer> picks = new ArrayList<>();
-        for (int i = 0; i < opts.size(); i++) {
-            if (r != null && r.hasAnyColor(opts.get(i))) {
-                picks.add(i);
-            }
-        }
-        if (picks.size() < a.min || picks.size() > a.max) {
-            count("unrepresented:" + a.cb);
-        } else {
-            write(a, picks);
-        }
-        return r;
-    }
-
-    private void symbol(String cb, String sp, String obs, Collection<?> options, Object chosen, SpellAbility sa) {
-        V2Ask a = about(new V2Ask(cb, "one"), sa);
-        a.obs = obs;
-        List<String> names = new ArrayList<>();
-        for (Object o : options) {
-            String n = String.valueOf(o);
-            if (!names.contains(n)) {
-                names.add(n);
-                a.opts.add(V2Opt.sym(sp, n));
-            }
-        }
-        int at = chosen == null ? -1 : names.indexOf(String.valueOf(chosen));
-        if (at < 0 && !names.isEmpty()) {
-            count("unrepresented:" + cb);
-        } else {
-            write(a, names.isEmpty() ? List.of() : List.of(at));
-        }
+        return asks.chooseColors(sa, min, max, options, () -> super.chooseColors(message, sa, min, max, options));
     }
 
     @Override
@@ -829,11 +393,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseCounterType(options, sa, prompt, params);
         }
-        String obs = obs();
-        List<CounterType> opts = new ArrayList<>(options);
-        CounterType r = super.chooseCounterType(options, sa, prompt, params);
-        symbol("chooseCounterType(List,SpellAbility,String,Map)", "counter", obs, opts, r, sa);
-        return r;
+        return asks.chooseCounterType(options, sa, () -> super.chooseCounterType(options, sa, prompt, params));
     }
 
     @Override
@@ -841,26 +401,15 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
         }
-        String obs = obs();
-        List<String> opts = new ArrayList<>(validTypes);
-        String r = super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
-        symbol("chooseSomeType(String,SpellAbility,Collection,boolean)", "type", obs, opts, r, sa);
-        return r;
+        return asks.chooseSomeType(sa, validTypes, () -> super.chooseSomeType(kindOfType, sa, validTypes, isOptional));
     }
-
-    // ------------------------------------------------------------------
-    // sets
 
     @Override
     public CardCollectionView tuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn) {
         if (!live()) {
             return super.tuckCardsViaMulligan(hand, cardsToReturn);
         }
-        String obs = obs();
-        List<Card> opts = list(hand);
-        CardCollectionView r = super.tuckCardsViaMulligan(hand, cardsToReturn);
-        set("tuckCardsViaMulligan(CardCollectionView,int)", null, obs, opts, r, cardsToReturn, cardsToReturn, null, null, false);
-        return r;
+        return asks.tuckCardsViaMulligan(hand, cardsToReturn, () -> super.tuckCardsViaMulligan(hand, cardsToReturn));
     }
 
     @Override
@@ -869,12 +418,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
         }
-        String obs = obs(optionList, delayedReveal);
-        List<T> opts = new ArrayList<>(optionList);
-        List<T> r = super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
-        set("chooseEntitiesForEffect(FCollectionView,int,int,DelayedReveal,SpellAbility,String,Player,Map)", null, obs,
-                opts, r, min, max, sa, null, false);
-        return r;
+        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa,
+                () -> super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params));
     }
 
     @Override
@@ -883,12 +428,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params);
         }
-        String obs = obs(sourceList, null);
-        List<Card> opts = list(sourceList);
-        CardCollectionView r = super.chooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params);
-        set("chooseCardsForEffect(CardCollectionView,SpellAbility,String,int,int,boolean,Map)", null, obs, opts, r,
-                isOptional ? 0 : min, max, sa, null, false);
-        return r;
+        return asks.chooseCardsForEffect(sourceList, sa, min, max, isOptional,
+                () -> super.chooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params));
     }
 
     @Override
@@ -897,12 +438,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
         }
-        String obs = obs(validCards, delayedReveal);
-        List<Card> opts = list(validCards);
-        CardCollection r = super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
-        set("chooseCardsToDiscardFrom(Player,SpellAbility,CardCollection,int,int,DelayedReveal)", null, obs, opts, r, min,
-                max, sa, null, false);
-        return r;
+        return asks.chooseCardsToDiscardFrom(sa, validCards, min, max, delayedReveal,
+                () -> super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal));
     }
 
     @Override
@@ -910,11 +447,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseCardsToDiscardToMaximumHandSize(numDiscard);
         }
-        String obs = obs();
-        List<Card> opts = list(getPlayer().getCardsIn(ZoneType.Hand));
-        CardCollectionView r = super.chooseCardsToDiscardToMaximumHandSize(numDiscard);
-        set("chooseCardsToDiscardToMaximumHandSize(int)", null, obs, opts, r, numDiscard, numDiscard, null, null, false);
-        return r;
+        return asks.chooseCardsToDiscardToMaximumHandSize(numDiscard,
+                () -> super.chooseCardsToDiscardToMaximumHandSize(numDiscard));
     }
 
     @Override
@@ -923,12 +457,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.choosePermanentsToSacrifice(sa, min, max, validTargets, message);
         }
-        String obs = obs();
-        List<Card> opts = list(validTargets);
-        CardCollectionView r = super.choosePermanentsToSacrifice(sa, min, max, validTargets, message);
-        set("choosePermanentsToSacrifice(SpellAbility,int,int,CardCollectionView,String)", null, obs, opts, r, min, max, sa,
-                null, false);
-        return r;
+        return asks.choosePermanentsToSacrifice(sa, min, max, validTargets,
+                () -> super.choosePermanentsToSacrifice(sa, min, max, validTargets, message));
     }
 
     @Override
@@ -937,11 +467,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params);
         }
-        String obs = obs();
-        List<SpellAbility> opts = new ArrayList<>(spells);
-        List<SpellAbility> r = super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params);
-        abilities("chooseSpellAbilitiesForEffect(List,SpellAbility,String,int,Map)", "set", obs, opts, r, 0, num, false, sa);
-        return r;
+        return asks.chooseSpellAbilitiesForEffect(spells, sa, num,
+                () -> super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params));
     }
 
     @Override
@@ -950,12 +477,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
         }
-        String obs = obs();
-        List<SpellAbility> opts = new ArrayList<>(possible);
-        List<AbilitySub> r = super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
-        abilities("chooseModeForAbility(SpellAbility,List,int,int,boolean)", "set", obs, opts,
-                r == null ? null : new ArrayList<SpellAbility>(r), r == null || r.isEmpty() ? 0 : min, num, allowRepeat, sa);
-        return r;
+        return asks.chooseModeForAbility(sa, possible, min, num, allowRepeat,
+                () -> super.chooseModeForAbility(sa, possible, min, num, allowRepeat));
     }
 
     @Override
@@ -966,11 +489,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseCardsToDelve(genericAmount, grave);
         }
-        String obs = obs();
-        List<Card> opts = list(grave);
-        CardCollectionView r = super.chooseCardsToDelve(genericAmount, grave);
-        set("chooseCardsToDelve(int,CardCollection)", null, obs, opts, r, 0, genericAmount, null, null, false);
-        return r;
+        return asks.chooseCardsToDelve(genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
     }
 
     @Override
@@ -982,36 +501,17 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction);
         }
-        String obs = obs();
-        List<Card> opts = list(untappedCards);
-        Map<Card, ManaCostShard> r = super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts,
-                creatures, maxReduction);
-        set("chooseCardsForConvokeOrImprovise(SpellAbility,ManaCost,CardCollectionView,boolean,boolean,Integer)", null, obs,
-                opts, r == null ? null : r.keySet(), 0, opts.size(), sa, null, false);
-        return r;
+        return asks.chooseCardsForConvokeOrImprovise(sa, untappedCards,
+                () -> super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
+                        maxReduction));
     }
-
-    @Override
-    public List<OptionalCostValue> chooseOptionalCosts(SpellAbility chosen, List<OptionalCostValue> optionalCostValues) {
-        if (V2Frame.on(getGame())) {
-            count(V2Probe.on() ? "probe:chooseOptionalCosts" : "live:chooseOptionalCosts");
-        }
-        return super.chooseOptionalCosts(chosen, optionalCostValues);
-    }
-
-    // ------------------------------------------------------------------
-    // orders and arrangements
 
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
         if (!live()) {
             return super.orderSimultaneousSa(activePlayerSAs);
         }
-        String obs = obs();
-        List<SpellAbility> opts = new ArrayList<>(activePlayerSAs);
-        List<SpellAbility> r = super.orderSimultaneousSa(activePlayerSAs);
-        abilities("orderSimultaneousSa(List)", "order", obs, opts, r, opts.size(), opts.size(), false, null);
-        return r;
+        return asks.orderSimultaneousSa(activePlayerSAs, () -> super.orderSimultaneousSa(activePlayerSAs));
     }
 
     @Override
@@ -1019,37 +519,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.orderMoveToZoneList(cards, destinationZone, source);
         }
-        String obs = obs(cards, null);
-        List<Card> opts = list(cards);
-        CardCollectionView r = super.orderMoveToZoneList(cards, destinationZone, source);
-        order("orderMoveToZoneList(CardCollectionView,ZoneType,SpellAbility)", null, obs, opts, r, source);
-        V2Frame.arranger(getGame(), seat(getPlayer()));
-        return r;
-    }
-
-    private ImmutablePair<CardCollection, CardCollection> arrange(String cb, CardCollection topN, boolean orderRest,
-            java.util.function.Supplier<ImmutablePair<CardCollection, CardCollection>> body) {
-        List<Card> opts = list(topN);
-        if (!opts.isEmpty() && opts.get(0).getZone() != null) {
-            shown(opts, ZoneType.Library, seat(opts.get(0).getZone().getPlayer()), "look");
-        }
-        String obs = obs();
-        ImmutablePair<CardCollection, CardCollection> r = body.get();
-        List<Card> top = r == null ? new ArrayList<>() : list(r.getLeft());
-        List<Card> rest = r == null ? new ArrayList<>() : list(r.getRight());
-        set(cb, "keep", obs, opts, top, 0, opts.size(), null, null, false);
-        if (top.size() > 1) {
-            List<Card> sorted = new ArrayList<>(top);
-            sorted.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
-            order(cb, "order", null, sorted, top, null);
-        }
-        if (orderRest && rest.size() > 1) {
-            List<Card> sorted = new ArrayList<>(rest);
-            sorted.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
-            order(cb, "order", null, sorted, rest, null);
-        }
-        V2Frame.arranger(getGame(), seat(getPlayer()));
-        return r;
+        return asks.orderMoveToZoneList(cards, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
     }
 
     @Override
@@ -1057,7 +527,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.arrangeForScry(topN);
         }
-        return arrange("arrangeForScry(CardCollection)", topN, true, () -> super.arrangeForScry(topN));
+        return asks.arrangeForScry(topN, () -> super.arrangeForScry(topN));
     }
 
     @Override
@@ -1065,11 +535,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.arrangeForSurveil(topN);
         }
-        return arrange("arrangeForSurveil(CardCollection)", topN, false, () -> super.arrangeForSurveil(topN));
+        return asks.arrangeForSurveil(topN, () -> super.arrangeForSurveil(topN));
     }
-
-    // ------------------------------------------------------------------
-    // combat, rewritten from the heuristic's whole answer
 
     @Override
     public void declareAttackers(Player attacker, Combat combat) {
@@ -1077,52 +544,7 @@ public class V2Recorder extends PlayerControllerAi {
             super.declareAttackers(attacker, combat);
             return;
         }
-        String cb = "declareAttackers(Player,Combat)";
-        String obs = obs();
-        List<Card> can = new ArrayList<>();
-        for (Card c : attacker.getCreaturesInPlay()) {
-            if (CombatUtil.canAttack(c)) {
-                can.add(c);
-            }
-        }
-        can.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
-        List<GameEntity> defenders = new ArrayList<>(combat.getDefenders());
-        super.declareAttackers(attacker, combat);
-        List<Card> chosen = new ArrayList<>();
-        for (Card c : combat.getAttackers()) {
-            if (c.getController() == attacker) {
-                chosen.add(c);
-            }
-        }
-        chosen.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
-        if (!can.containsAll(chosen)) {
-            count("unrepresented:" + cb);
-            return;
-        }
-        set(cb, "attackers", obs, can, chosen, 0, can.size(), null, null, true);
-        if (defenders.size() < 2) {
-            return;
-        }
-        for (Card c : chosen) {
-            List<GameEntity> may = new ArrayList<>();
-            for (GameEntity d : defenders) {
-                if (CombatUtil.canAttack(c, d)) {
-                    may.add(d);
-                }
-            }
-            GameEntity d = combat.getDefenderByAttacker(c);
-            if (may.size() < 2 || !may.contains(d)) {
-                continue;
-            }
-            V2Ask a = new V2Ask(cb, "one");
-            a.step = "defender";
-            a.subj = "{\"e\":" + c.getId() + "}";
-            a.whole = true;
-            for (GameEntity m : may) {
-                a.opts.add(entity(m));
-            }
-            write(a, List.of(may.indexOf(d)));
-        }
+        asks.declareAttackers(attacker, combat, () -> super.declareAttackers(attacker, combat));
     }
 
     @Override
@@ -1131,44 +553,7 @@ public class V2Recorder extends PlayerControllerAi {
             super.declareBlockers(defender, combat);
             return;
         }
-        String cb = "declareBlockers(Player,Combat)";
-        String obs = obs();
-        List<Card> blockers = new ArrayList<>();
-        List<List<Card>> may = new ArrayList<>();
-        List<Card> mine = new ArrayList<>();
-        for (Card c : defender.getCreaturesInPlay()) {
-            mine.add(c);
-        }
-        mine.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
-        for (Card b : mine) {
-            if (!CombatUtil.canBlock(b, combat)) {
-                continue;
-            }
-            List<Card> atk = new ArrayList<>();
-            for (Card a : combat.getAttackers()) {
-                if (CombatUtil.canBlock(a, b, combat)) {
-                    atk.add(a);
-                }
-            }
-            if (!atk.isEmpty()) {
-                atk.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
-                blockers.add(b);
-                may.add(atk);
-            }
-        }
-        super.declareBlockers(defender, combat);
-        boolean firstAsk = true;
-        for (int i = 0; i < blockers.size(); i++) {
-            Card b = blockers.get(i);
-            List<Card> blocked = list(combat.getAttackersBlockedBy(b));
-            if (!may.get(i).containsAll(blocked)) {
-                count("unrepresented:" + cb);
-                continue;
-            }
-            set(cb, "blocker", firstAsk ? obs : null, may.get(i), blocked, 0, Math.max(1, blocked.size()), null,
-                    "{\"e\":" + b.getId() + "}", true);
-            firstAsk = false;
-        }
+        asks.declareBlockers(defender, combat, () -> super.declareBlockers(defender, combat));
     }
 
     @Override
@@ -1177,38 +562,8 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
         }
-        String cb = "assignCombatDamage(Card,CardCollectionView,CardCollectionView,int,GameEntity,boolean)";
-        String obs = obs();
-        Map<Card, Integer> r = super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
-        if (r == null) {
-            return r;
-        }
-        // the recipients in the engine's order: the blockers, then the defender where the map names it (a null key)
-        List<Card> recipients = new ArrayList<>();
-        for (Card b : blockers) {
-            recipients.add(b);
-        }
-        if (r.containsKey(null)) {
-            recipients.add(null);
-        }
-        int left = damageDealt;
-        boolean firstAsk = true;
-        for (int i = 0; i + 1 < recipients.size(); i++) {
-            Card to = recipients.get(i);
-            int n = r.getOrDefault(to, 0);
-            V2Ask a = V2Ask.number(cb, 0, Math.max(0, left));
-            a.step = "amount";
-            a.host = attacker;
-            a.obs = firstAsk ? obs : null;
-            a.subj = to != null ? "{\"e\":" + to.getId() + "}"
-                    : defender instanceof Player ? "{\"pi\":" + seat((Player) defender) + "}"
-                    : defender instanceof Card ? "{\"e\":" + ((Card) defender).getId() + "}" : null;
-            firstAsk = false;
-            long s = V2Frame.ask(getGame(), getPlayer(), a);
-            V2Frame.answer(getGame(), s, a, null, Math.max(0, Math.min(left, n)));
-            left -= n;
-        }
-        return r;
+        return asks.assignCombatDamage(attacker, blockers, damageDealt, defender,
+                () -> super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder));
     }
 
     // ------------------------------------------------------------------
@@ -1217,7 +572,7 @@ public class V2Recorder extends PlayerControllerAi {
     @Override
     public void reveal(CardCollectionView cards, ZoneType zone, Player owner, String messagePrefix, boolean addSuffix) {
         if (V2Frame.on(getGame())) {
-            shown(list(cards), zone, seat(owner), "reveal");
+            asks.shown(V2Asks.<Card>list(cards), zone, asks.seat(owner), "reveal");
         }
         super.reveal(cards, zone, owner, messagePrefix, addSuffix);
     }
@@ -1239,7 +594,7 @@ public class V2Recorder extends PlayerControllerAi {
                     o = i;
                 }
             }
-            shown(found, zone, o, "reveal");
+            asks.shown(found, zone, o, "reveal");
         }
         super.reveal(cards, zone, owner, messagePrefix, addSuffix);
     }
@@ -1248,13 +603,21 @@ public class V2Recorder extends PlayerControllerAi {
     public void notifyOfValue(SpellAbility saSource, GameObject realtedTarget, String value) {
         if (V2Frame.on(getGame())) {
             Card host = saSource == null ? null : saSource.getHostCard();
-            V2Frame.value(getGame(), seat(getPlayer()), host == null ? -1 : host.getId(), value);
+            V2Frame.value(getGame(), asks.seat(getPlayer()), host == null ? -1 : host.getId(), value);
         }
         super.notifyOfValue(saSource, realtedTarget, value);
     }
 
     // ------------------------------------------------------------------
     // counted and not written
+
+    @Override
+    public List<OptionalCostValue> chooseOptionalCosts(SpellAbility chosen, List<OptionalCostValue> optionalCostValues) {
+        if (V2Frame.on(getGame())) {
+            count(V2Probe.on() ? "probe:chooseOptionalCosts" : "live:chooseOptionalCosts");
+        }
+        return super.chooseOptionalCosts(chosen, optionalCostValues);
+    }
 
     @Override
     public boolean payManaCost(ManaCost toPay, CostPartMana costPartMana, SpellAbility sa, String prompt,

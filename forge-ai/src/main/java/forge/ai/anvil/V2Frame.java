@@ -202,7 +202,11 @@ public final class V2Frame {
         }
         sb.append("],\"caps\":{\"turn\":").append(g.getRules().getAnvilTurnCap())
                 .append(",\"windows\":").append(g.getRules().getAnvilWindowCap())
-                .append(",\"loop\":999,\"stack\":0},\"handover\":[],\"events\":true}");
+                .append(",\"loop\":999,\"stack\":0},\"handover\":[],\"events\":true");
+        if (V2Stops.on()) {
+            sb.append(",\"stops\":").append(V2Stops.json());
+        }
+        sb.append('}');
         write(sb);
         if (!SKIP.contains("bus")) {
             g.subscribeToEvents(new V2Bus(g));
@@ -334,6 +338,7 @@ public final class V2Frame {
         }
         int n = a.answers();
         boolean passOnly = a.priority && a.opts.size() == 1;
+        boolean stopped = a.stop && !passOnly;          // a fixed stop: not put, and answered with the pass
         boolean forced = n <= 1 && !passOnly;
         if (n == 0) {
             counts.merge("no_answer:" + a.cb, 1, Integer::sum);
@@ -378,7 +383,7 @@ public final class V2Frame {
             sb.append(",\"cond\":{\"whole\":true}");
         }
         Action act = actions.peek();
-        if (a.priority && !passOnly) {
+        if (a.priority && !passOnly && !stopped) {
             sb.append(",\"act\":").append(nextAct).append(",\"ai\":0,\"att\":").append(attempts[seat]);
         } else if (act != null && act.seat == seat) {
             act.asked = true;
@@ -387,6 +392,10 @@ public final class V2Frame {
         if (passOnly) {
             sb.append(",\"skip\":\"pass_only\"");
             nSkipped++;
+        } else if (stopped) {
+            sb.append(",\"skip\":\"stop\"");
+            nSkipped++;
+            counts.merge("stop:" + phase(), 1, Integer::sum);
         } else if (forced) {
             sb.append(",\"forced\":true");
             nForced++;
@@ -404,7 +413,7 @@ public final class V2Frame {
         }
         sb.append('}');
         write(sb);
-        a.forced = forced || passOnly;
+        a.forced = forced || passOnly || stopped;
         return s;
     }
 
@@ -416,7 +425,11 @@ public final class V2Frame {
         flush();
         StringBuilder sb = new StringBuilder(96);
         sb.append("{\"k\":\"ret\",\"s\":").append(s).append(",\"by\":\"").append(a.forced ? "forced" : a.by != null ? a.by : "stock")
-                .append("\",\"ans\":");
+                .append('"');
+        if (!a.forced && "fault".equals(a.by) && a.why != null) {
+            sb.append(",\"why\":\"").append(a.why).append('"');
+        }
+        sb.append(",\"ans\":");
         if (picks != null) {
             sb.append("{\"picks\":").append(picks.toString().replace(" ", "")).append('}');
         } else {

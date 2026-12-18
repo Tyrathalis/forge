@@ -1,0 +1,1191 @@
+package forge.ai.anvil;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
+
+import org.apache.commons.lang3.tuple.ImmutablePair;
+
+import forge.card.ColorSet;
+import forge.card.MagicColor;
+import forge.card.mana.ManaCostShard;
+import forge.game.CardTraitBase;
+import forge.game.Game;
+import forge.game.GameEntity;
+import forge.game.card.Card;
+import forge.game.card.CardCollection;
+import forge.game.card.CardCollectionView;
+import forge.game.card.CardView;
+import forge.game.card.CounterType;
+import forge.game.combat.Combat;
+import forge.game.combat.CombatUtil;
+import forge.game.player.DelayedReveal;
+import forge.game.player.Player;
+import forge.game.player.PlayerActionConfirmMode;
+import forge.game.player.PlayerController;
+import forge.game.player.PlayerController.BinaryChoiceType;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.spellability.AbilitySub;
+import forge.game.spellability.SpellAbility;
+import forge.game.staticability.StaticAbility;
+import forge.game.trigger.WrappedAbility;
+import forge.game.zone.Zone;
+import forge.game.zone.ZoneType;
+import forge.util.collect.FCollectionView;
+
+/**
+ * The asks of a seat's callbacks, built in one place for the two controllers that put them (v2 interface, the
+ * callback catalogue). A recorded heuristic seat ({@link V2Recorder}) is answered by the heuristic: the stock
+ * answer is taken and written as picks, {@code by} stock. The model's seat ({@link V2Controller}) is answered by
+ * its {@link V2Answerer}: the picks are taken and read back into the engine's own objects.
+ *
+ * Every method takes the stock answer as a supplier. The model's seat calls it only at a fault (contracts
+ * 2.2.3): an ask the frame cannot hold or one with no legal answer. A fault is counted as
+ * {@code fault:<callback>:<reason>} and the stock answer is applied once.
+ *
+ * An ask is built before the stock answer is taken, from the options as the engine handed them, and its
+ * observation is the caller's, taken before anything moved.
+ */
+final class V2Asks {
+    private final PlayerController pc;
+    /** Who answers the seat; null for a recorded heuristic seat. */
+    private final V2Answerer who;
+    /** Set while the model's seat writes a fault: the stock answer is taken and written as a recorded seat's is,
+     *  stamped `fault` with this reason (contracts 2.2.3). */
+    private String faulting;
+
+    V2Asks(PlayerController pc, V2Answerer who) {
+        this.pc = pc;
+        this.who = who;
+    }
+
+    private Game g() {
+        return pc.getGame();
+    }
+
+    private Player me() {
+        return pc.getPlayer();
+    }
+
+    int seat(Player p) {
+        return g().getRegisteredPlayers().indexOf(p);
+    }
+
+    void count(String key) {
+        V2Frame.count(g(), key);
+    }
+
+    String obs() {
+        return V2Frame.snapshot(g());
+    }
+
+    V2Ask about(V2Ask a, SpellAbility sa) {
+        if (sa != null) {
+            SpellAbility u = V2Opt.unwrap(sa);
+            a.host = u.getHostCard();
+            a.ak = V2Opt.key(g(), u);
+        }
+        return a;
+    }
+
+    // ------------------------------------------------------------------
+    // who answers
+
+    /**
+     * Puts a built ask. `encode` reads an answer of the engine's kind into picks (for a number ask, the one
+     * value), or null when the ask cannot hold it; `decode` reads picks back. `first`: a recorded seat's ask is
+     * written before the stock answer is taken, which is right where the stock answer does more than choose
+     * (a yes that plays, a trigger's preparation) and the ask carries no observation of its own.
+     */
+    private <T> T put(V2Ask a, boolean first, Supplier<T> stock, Function<T, List<Integer>> encode,
+            Function<List<Integer>, T> decode) {
+        if (stockAnswers()) {
+            if (faulting != null) {
+                a.by = "fault";
+                a.why = faulting;
+            }
+            long s = first ? V2Frame.ask(g(), me(), a) : -1;
+            T r = stock.get();
+            List<Integer> p = encode.apply(r);
+            if (p == null) {
+                count("unrepresented:" + a.cb);
+            } else if (first) {
+                answer(s, a, p);
+            } else {
+                answer(V2Frame.ask(g(), me(), a), a, p);
+            }
+            return r;
+        }
+        if (!a.form.equals("number") && a.opts.isEmpty()) {
+            a.form = "set";             // nothing to choose: the empty forced set, as the writer has it
+            a.min = 0;
+            a.max = 0;
+        }
+        int n = a.answers();
+        if (n == 0) {
+            count("no_answer:" + a.cb);
+            return fault(a.cb, "record", stock);
+        }
+        long s = V2Frame.ask(g(), me(), a);
+        List<Integer> picks;
+        if (n == 1) {
+            a.forced = true;
+            picks = V2Answerer.only(a);
+        } else {
+            a.by = who.by();
+            picks = who.answer(g(), me(), a);
+            a.logp = who.logp();
+        }
+        answer(s, a, picks);
+        return decode.apply(picks);
+    }
+
+    /** The stock answer, taken once and kept: what a recorded seat's helper reads its picks from, and what a
+     *  callback hands back so that the engine gets the heuristic's own object. */
+    static final class Once<T> implements Supplier<T> {
+        private final Supplier<? extends T> from;
+        private boolean has;
+        private T value;
+
+        Once(Supplier<? extends T> from) {
+            this.from = from;
+        }
+
+        @Override
+        public T get() {
+            if (!has) {
+                value = from.get();
+                has = true;
+            }
+            return value;
+        }
+
+        boolean taken() {
+            return has;
+        }
+    }
+
+    /** A recorded seat's stock answer is taken before its ask is built, as the heuristic's choice can write
+     *  into what the options are read from (a spell's targets), and the frame holds the options as they then
+     *  stand. The model's seat takes none. */
+    private <T> Once<T> first(Supplier<? extends T> stock) {
+        Once<T> once = stock instanceof Once ? cast(stock) : new Once<T>(stock);
+        if (stockAnswers()) {
+            once.get();
+        }
+        return once;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Once<T> cast(Supplier<? extends T> stock) {
+        return (Once<T>) stock;
+    }
+
+    /** A recorded seat's ask and answer, written as they are. */
+    void written(V2Ask a, List<Integer> picks) {
+        answer(V2Frame.ask(g(), me(), a), a, picks);
+    }
+
+    /** A fault of the model's seat that has no row: the stock answer, once, counted by callback and reason. */
+    private <T> T fault(String cb, String why, Supplier<T> stock) {
+        count("fault:" + cb + ":" + why);
+        unwritten++;
+        try {
+            return stock.get();
+        } finally {
+            unwritten--;
+        }
+    }
+
+    private int unwritten;
+
+    /** Whether the heuristic is answering a fault of the model's seat just now. */
+    boolean atFault() {
+        return who != null && (faulting != null || unwritten > 0);
+    }
+
+    /** Runs `callback` again as a fault: the stock answer is applied and written, stamped with the reason. */
+    <T> T faulted(String cb, String why, Supplier<T> callback) {
+        count("fault:" + cb + ":" + why);
+        faulting = why;
+        try {
+            return callback.get();
+        } finally {
+            faulting = null;
+        }
+    }
+
+    /** Whether the stock answer is what is applied: a recorded seat, or the model's seat at a fault. */
+    boolean stockAnswers() {
+        return who == null || faulting != null;
+    }
+
+    /** An ask the frame cannot hold. A recorded seat's is counted and not written; the model's is a fault. */
+    private <T> T unheld(String cb, Supplier<T> stock) {
+        if (stockAnswers()) {
+            count("unrepresented:" + cb);
+            return stock.get();
+        }
+        return fault(cb, "record", stock);
+    }
+
+    private void answer(long s, V2Ask a, List<Integer> picks) {
+        if (a.form.equals("number")) {
+            V2Frame.answer(g(), s, a, null, picks.get(0));
+        } else {
+            V2Frame.answer(g(), s, a, picks, null);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // the forms
+
+    boolean yesNo(V2Ask a, BooleanSupplier stock) {
+        return put(a, true, () -> stock.getAsBoolean(), r -> List.of(r ? 1 : 0), p -> p.get(0) == 1);
+    }
+
+    /** The widest range a number ask states (contracts 2.1.3: the fork gives a finite maximum). The engine gives
+     *  the largest integer for a cost that may be paid any number of times, and a seat that answered with it
+     *  would have the engine add the cost that often. The payable maximum comes with the payability check. */
+    static final int NUMBER_SPAN = Integer.getInteger("anvil.v2.number.span", 99);
+
+    int number(V2Ask a, IntSupplier stock) {
+        if ((long) a.hi - a.lo > NUMBER_SPAN) {
+            a.hi = a.lo + NUMBER_SPAN;
+            count("number_cut:" + a.cb);
+        }
+        return put(a, true, () -> stock.getAsInt(), r -> {
+            if (r < a.lo || r > a.hi) {
+                count("number_outside:" + a.cb);
+            }
+            return List.of(Math.max(a.lo, Math.min(a.hi, r)));
+        }, p -> p.get(0));
+    }
+
+    String entity(Object o) {
+        if (o instanceof Card) {
+            if (((Card) o).getZone() == null) {
+                return null;        // a card in no zone is no card of the observation: the ask is not written
+            }
+            return V2Opt.card((Card) o);
+        }
+        if (o instanceof Player) {
+            return V2Opt.player(seat((Player) o));
+        }
+        return null;
+    }
+
+    /** The places in `options` of `chosen`, in the order chosen; null when one is not there. */
+    static List<Integer> places(List<?> options, Iterable<?> chosen, boolean repeat) {
+        List<Integer> out = new ArrayList<>();
+        if (chosen == null) {
+            return out;
+        }
+        for (Object c : chosen) {
+            int at = -1;
+            for (int i = 0; i < options.size(); i++) {
+                if ((options.get(i) == c || options.get(i).equals(c)) && (repeat || !out.contains(i))) {
+                    at = i;
+                    break;
+                }
+            }
+            if (at < 0) {
+                return null;
+            }
+            out.add(at);
+        }
+        return out;
+    }
+
+    private boolean entities(V2Ask a, List<?> options) {
+        for (Object o : options) {
+            String e = entity(o);
+            if (e == null) {
+                return false;
+            }
+            a.opts.add(e);
+        }
+        return true;
+    }
+
+    private static <T> List<T> at(List<T> options, List<Integer> picks) {
+        List<T> out = new ArrayList<>();
+        for (int i : picks) {
+            out.add(options.get(i));
+        }
+        return out;
+    }
+
+    /** One of a list of cards or players, with `none` first when optional. */
+    <T> T one(String cb, String obs, List<T> options, boolean optional, SpellAbility sa, Supplier<T> stock0) {
+        return one(cb, null, null, false, obs, options, optional, sa, stock0);
+    }
+
+    /** The same as a step of a callback that is several asks, about a subject and judged whole or not. */
+    private <T> T one(String cb, String step, String subj, boolean whole, String obs, List<T> options,
+            boolean optional, SpellAbility sa, Supplier<T> stock0) {
+        Once<T> stock = first(stock0);
+        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        a.step = step;
+        a.subj = subj;
+        a.whole = whole;
+        a.obs = obs;
+        if (optional) {
+            a.opts.add(V2Opt.lit("none"));
+        }
+        if (!entities(a, options)) {
+            return unheld(cb, stock);
+        }
+        int shift = optional ? 1 : 0;
+        return put(a, false, stock, chosen -> {
+            if (chosen == null) {
+                return !optional && !options.isEmpty() ? null : a.opts.isEmpty() ? List.of() : List.of(0);
+            }
+            List<Integer> p = places(options, List.of(chosen), false);
+            return p == null ? null : List.of(p.get(0) + shift);
+        }, p -> p.isEmpty() || p.get(0) < shift ? null : options.get(p.get(0) - shift));
+    }
+
+    /** Some of a list of cards or players, in pick order. */
+    <T> List<T> set(String cb, String step, String obs, List<T> options, int min, int max, SpellAbility sa,
+            String subj, boolean whole, Supplier<? extends Iterable<? extends T>> stock0) {
+        Once<Iterable<? extends T>> stock = first(stock0);
+        V2Ask a = about(V2Ask.set(cb, Math.max(0, Math.min(min, options.size())),
+                Math.max(0, Math.min(max, options.size()))), sa);
+        a.obs = obs;
+        a.step = step;
+        a.subj = subj;
+        a.whole = whole;
+        if (!entities(a, options)) {
+            return list(unheld(cb, stock));
+        }
+        return put(a, false, () -> V2Asks.<T>list(stock.get()), chosen -> {
+            List<Integer> p = places(options, chosen, false);
+            return p == null || p.size() < a.min || p.size() > a.max ? null : p;
+        }, p -> at(options, p));
+    }
+
+    /** All of a list of cards or players, in an order. */
+    <T> List<T> order(String cb, String step, String obs, List<T> options, SpellAbility sa,
+            Supplier<? extends Iterable<? extends T>> stock0) {
+        Once<Iterable<? extends T>> stock = first(stock0);
+        V2Ask a = about(new V2Ask(cb, "order"), sa);
+        a.obs = obs;
+        a.step = step;
+        if (!entities(a, options)) {
+            return list(unheld(cb, stock));
+        }
+        a.min = options.size();
+        a.max = options.size();
+        return put(a, false, () -> V2Asks.<T>list(stock.get()), chosen -> {
+            List<Integer> p = places(options, chosen, false);
+            return p == null || p.size() != options.size() ? null : p;
+        }, p -> at(options, p));
+    }
+
+    /**
+     * Abilities, as one, a set or an order. Options alike in everything the frame holds are one option, and a
+     * pick of it is the first of them.
+     */
+    List<SpellAbility> abilities(String cb, String form, String obs, List<SpellAbility> options, int min, int max,
+            boolean rep, SpellAbility sa, Supplier<? extends Iterable<? extends SpellAbility>> stock0) {
+        Once<Iterable<? extends SpellAbility>> stock = first(stock0);
+        Game g = g();
+        V2Ask a = about(new V2Ask(cb, form), sa);
+        a.obs = obs;
+        List<V2Opt.Built> built = new ArrayList<>();
+        for (SpellAbility o : options) {
+            built.add(V2Opt.build(g, me(), o, false));
+        }
+        List<V2Opt.Built> merged = V2Opt.merge(g, built, form.equals("order"));
+        for (V2Opt.Built b : merged) {
+            a.opts.add(b.json());
+        }
+        int n = merged.size();
+        a.rep = rep;
+        if (form.equals("order")) {
+            a.min = n;
+            a.max = n;
+        } else if (form.equals("set")) {
+            a.min = Math.max(0, rep ? min : Math.min(min, n));
+            a.max = Math.max(a.min, rep ? max : Math.min(max, n));
+        }
+        return put(a, false, () -> V2Asks.<SpellAbility>list(stock.get()), chosen -> {
+            List<Integer> p = new ArrayList<>();
+            for (SpellAbility c : chosen) {
+                int at = V2Opt.indexOf(g, me(), merged, c);
+                if (at < 0 || (!rep && p.contains(at))) {
+                    return null;
+                }
+                p.add(at);
+            }
+            if (form.equals("one") ? p.size() != 1 && n > 0 : form.equals("order") ? p.size() != n
+                    : p.size() < a.min || p.size() > a.max) {
+                return null;
+            }
+            return a.opts.isEmpty() ? List.of() : p;
+        }, p -> {
+            List<SpellAbility> out = new ArrayList<>();
+            for (int i : p) {
+                out.add(merged.get(i).sa);
+            }
+            return out;
+        });
+    }
+
+    /** One replacement effect or static ability. Options alike in everything the frame holds are one option. */
+    <T extends CardTraitBase> T trait(String cb, String tag, List<T> options0, Supplier<T> stock0) {
+        String obs = obs();
+        List<T> options = new ArrayList<>(options0);
+        Once<T> stock = first(stock0);
+        V2Ask a = new V2Ask(cb, "one");
+        a.obs = obs;
+        List<String> seen = new ArrayList<>();
+        List<T> firsts = new ArrayList<>();
+        List<Integer> place = new ArrayList<>();
+        for (T t : options) {
+            String o = V2Opt.trait(g(), t, tag);
+            String same = o.substring(0, o.indexOf(",\"eng\""));
+            int at = seen.indexOf(same);
+            if (at >= 0) {
+                count("options_merged");    // alike in everything the frame holds: one option
+            } else {
+                at = seen.size();
+                seen.add(same);
+                firsts.add(t);
+                a.opts.add(o);
+            }
+            place.add(at);
+        }
+        return put(a, false, stock, r -> {
+            for (int i = 0; i < options.size(); i++) {
+                if (options.get(i) == r) {
+                    return List.of(place.get(i));
+                }
+            }
+            return a.opts.isEmpty() ? List.of() : null;
+        }, p -> p.isEmpty() ? null : firsts.get(p.get(0)));
+    }
+
+    private static final String[] COLOR_NAMES = {"W", "U", "B", "R", "G"};
+
+    private static List<Byte> colors(ColorSet set, V2Ask a, boolean colorless) {
+        List<Byte> out = new ArrayList<>();
+        for (int i = 0; i < MagicColor.WUBRG.length; i++) {
+            if (set == null || set.hasAnyColor(MagicColor.WUBRG[i])) {
+                out.add(MagicColor.WUBRG[i]);
+                a.opts.add(V2Opt.sym("color", COLOR_NAMES[i]));
+            }
+        }
+        if (colorless) {
+            out.add((byte) 0);
+            a.opts.add(V2Opt.sym("color", "C"));
+        }
+        return out;
+    }
+
+    /** One colour of a set, with colourless as an option where the engine allows it. */
+    byte color(String cb, SpellAbility sa, Card host, ColorSet set, boolean colorless, Supplier<Byte> stock0) {
+        String obs = obs();
+        Once<Byte> stock = first(stock0);
+        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        a.obs = obs;
+        if (host != null) {
+            a.host = host;
+        }
+        List<Byte> opts = colors(set, a, colorless);
+        Byte r = put(a, false, stock, c -> opts.contains(c) ? List.of(opts.indexOf(c)) : null,
+                p -> p.isEmpty() ? (byte) 0 : opts.get(p.get(0)));
+        return r;
+    }
+
+    /** Some colours of a set. */
+    ColorSet colors(String cb, SpellAbility sa, int min, int max, ColorSet set, Supplier<ColorSet> stock0) {
+        String obs = obs();
+        Once<ColorSet> stock = first(stock0);
+        V2Ask a = about(V2Ask.set(cb, 0, 0), sa);
+        a.obs = obs;
+        List<Byte> opts = colors(set, a, false);
+        a.min = Math.max(0, Math.min(min, opts.size()));
+        a.max = Math.max(a.min, Math.min(max, opts.size()));
+        return put(a, false, stock, r -> {
+            List<Integer> picks = new ArrayList<>();
+            for (int i = 0; i < opts.size(); i++) {
+                if (r != null && r.hasAnyColor(opts.get(i))) {
+                    picks.add(i);
+                }
+            }
+            return picks.size() < a.min || picks.size() > a.max ? null : picks;
+        }, p -> {
+            byte mask = 0;
+            for (int i : p) {
+                mask |= opts.get(i);
+            }
+            return ColorSet.fromMask(mask);
+        });
+    }
+
+    /** One of a vocabulary the engine publishes: a counter type, a card type. Options of one name are one. */
+    <T> T symbol(String cb, String sp, Collection<T> options, SpellAbility sa, Supplier<T> stock0) {
+        String obs = obs();
+        Once<T> stock = first(stock0);
+        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        a.obs = obs;
+        List<String> names = new ArrayList<>();
+        List<T> firsts = new ArrayList<>();
+        for (T o : options) {
+            String n = String.valueOf(o);
+            if (!names.contains(n)) {
+                names.add(n);
+                firsts.add(o);
+                a.opts.add(V2Opt.sym(sp, n));
+            }
+        }
+        return put(a, false, stock, r -> {
+            int at = r == null ? -1 : names.indexOf(String.valueOf(r));
+            return at < 0 ? names.isEmpty() ? List.of() : null : List.of(at);
+        }, p -> p.isEmpty() ? null : firsts.get(p.get(0)));
+    }
+
+    /** One of a list of numbers the engine names. */
+    int numberOf(String cb, SpellAbility sa, List<Integer> options, IntSupplier stock0) {
+        String obs = obs();
+        Once<Integer> stock = first(() -> stock0.getAsInt());
+        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        a.obs = obs;
+        List<Integer> distinct = new ArrayList<>();
+        for (Integer o : options) {
+            if (!distinct.contains(o)) {
+                distinct.add(o);
+                a.opts.add(V2Opt.num(o));
+            }
+        }
+        return put(a, false, stock, r -> distinct.contains(r) ? List.of(distinct.indexOf(r)) : null,
+                p -> distinct.get(p.get(0)));
+    }
+
+    /**
+     * The top cards of a library, arranged: the set kept on top, then the order of those, then, where the engine
+     * orders them, the order of the rest. An order is asked over the cards in id order.
+     */
+    ImmutablePair<CardCollection, CardCollection> arrange(String cb, CardCollection topN, boolean orderRest,
+            Supplier<ImmutablePair<CardCollection, CardCollection>> stock) {
+        List<Card> opts = list(topN);
+        if (!opts.isEmpty() && opts.get(0).getZone() != null) {
+            shown(opts, ZoneType.Library, seat(opts.get(0).getZone().getPlayer()), "look");
+        }
+        String obs = obs();
+        // the stock answer is taken once, at the first step that wants it, and serves the steps that follow
+        Once<ImmutablePair<CardCollection, CardCollection>> once = new Once<>(stock);
+        List<Card> top = set(cb, "keep", obs, opts, 0, opts.size(), null, null, false,
+                () -> once.get() == null ? new ArrayList<Card>() : V2Asks.<Card>list(once.get().getLeft()));
+        if (who != null && once.taken()) {
+            V2Frame.arranger(g(), seat(me()));
+            return once.get();          // a fault at the first step: the stock arrangement, whole
+        }
+        List<Card> rest = new ArrayList<>();
+        if (once.taken()) {
+            rest = once.get() == null ? rest : list(once.get().getRight());
+        } else {
+            for (Card c : opts) {
+                if (!top.contains(c)) {
+                    rest.add(c);
+                }
+            }
+        }
+        if (top.size() > 1) {
+            List<Card> asTaken = top;
+            top = order(cb, "order", null, byId(top), null, () -> asTaken);
+        }
+        if (orderRest && rest.size() > 1) {
+            List<Card> asTaken = rest;
+            rest = order(cb, "order", null, byId(rest), null, () -> asTaken);
+        }
+        V2Frame.arranger(g(), seat(me()));
+        return once.taken() ? once.get() : ImmutablePair.of(new CardCollection(top), new CardCollection(rest));
+    }
+
+    private static List<Card> byId(List<Card> cards) {
+        List<Card> sorted = new ArrayList<>(cards);
+        sorted.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
+        return sorted;
+    }
+
+    // ------------------------------------------------------------------
+    // the callbacks, by the catalogue's names. Each takes what the ask is built from and the stock answer; what
+    // it returns is the stock answer itself where that was taken, and the answerer's picks as the engine's
+    // objects otherwise.
+
+    boolean mulliganKeepHand(BooleanSupplier stock) {
+        return yesNo(V2Ask.yesNo("mulliganKeepHand(Player,int)"), stock);
+    }
+
+    boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, BooleanSupplier stock) {
+        V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
+        a.q = mode == null ? null : String.valueOf(mode);
+        return yesNo(a, stock);
+    }
+
+    boolean confirmTrigger(WrappedAbility wrapper, BooleanSupplier stock) {
+        return yesNo(about(V2Ask.yesNo("confirmTrigger(WrappedAbility)"), wrapper), stock);
+    }
+
+    boolean confirmReplacementEffect(SpellAbility effectSA, BooleanSupplier stock) {
+        return yesNo(about(V2Ask.yesNo("confirmReplacementEffect(ReplacementEffect,SpellAbility,GameEntity,String)"),
+                effectSA), stock);
+    }
+
+    boolean payCostToPreventEffect(SpellAbility sa, BooleanSupplier stock) {
+        return yesNo(about(V2Ask.yesNo("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)"), sa), stock);
+    }
+
+    boolean playSaFromPlayEffect(SpellAbility tgtSA, BooleanSupplier stock) {
+        return yesNo(about(V2Ask.yesNo("playSaFromPlayEffect(SpellAbility)"), tgtSA), stock);
+    }
+
+    /** `params`: the overload that takes a map of parameters. */
+    boolean chooseBinary(boolean params, SpellAbility sa, BinaryChoiceType kindOfChoice, BooleanSupplier stock) {
+        V2Ask a = about(V2Ask.yesNo(params ? "chooseBinary(SpellAbility,String,BinaryChoiceType,Map)"
+                : "chooseBinary(SpellAbility,String,BinaryChoiceType,Boolean)"), sa);
+        a.q = String.valueOf(kindOfChoice);
+        return yesNo(a, stock);
+    }
+
+    boolean willPutCardOnTop(Card c, BooleanSupplier stock) {
+        V2Ask a = V2Ask.yesNo("willPutCardOnTop(Card)");
+        a.host = c;
+        return yesNo(a, stock);
+    }
+
+    /** `params`: the overload that takes a map of parameters. */
+    int chooseNumber(boolean params, SpellAbility sa, int min, int max, IntSupplier stock) {
+        return number(about(V2Ask.number(params ? "chooseNumber(SpellAbility,String,int,int,Map)"
+                : "chooseNumber(SpellAbility,String,int,int)", min, max), sa), stock);
+    }
+
+    int chooseNumber(SpellAbility sa, List<Integer> options, IntSupplier stock) {
+        return numberOf("chooseNumber(SpellAbility,String,List,Player)", sa, options, stock);
+    }
+
+    int chooseNumberForKeywordCost(SpellAbility sa, int max, IntSupplier stock) {
+        return number(about(V2Ask.number("chooseNumberForKeywordCost(SpellAbility,Cost,KeywordInterface,String,int)", 0,
+                max), sa), stock);
+    }
+
+    Player chooseStartingPlayer(Supplier<Player> stock) {
+        return one("chooseStartingPlayer(boolean)", obs(), new ArrayList<Player>(g().getRegisteredPlayers()), false,
+                null, stock);
+    }
+
+    <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> optionList, DelayedReveal delayedReveal,
+            SpellAbility sa, boolean isOptional, Supplier<T> stock) {
+        String obs = obs(optionList, delayedReveal);
+        Once<T> once = new Once<>(stock);
+        if (stockAnswers()) {
+            once.get();     // the options are read once the heuristic has answered, as they were recorded
+        }
+        return one("chooseSingleEntityForEffect(FCollectionView,DelayedReveal,SpellAbility,String,boolean,Player,Map)",
+                obs, new ArrayList<T>(optionList), isOptional, sa, once);
+    }
+
+    Card chooseSingleCardForZoneChange(SpellAbility sa, CardCollection fetchList, DelayedReveal delayedReveal,
+            boolean isOptional, Supplier<Card> stock) {
+        String obs = obs(fetchList, delayedReveal);
+        return one("chooseSingleCardForZoneChange(ZoneType,List,SpellAbility,CardCollection,DelayedReveal,String,"
+                + "boolean,Player)", obs, V2Asks.<Card>list(fetchList), isOptional, sa, stock);
+    }
+
+    private SpellAbility oneAbility(String cb, List<SpellAbility> options, SpellAbility sa,
+            Supplier<SpellAbility> stock) {
+        String obs = obs();
+        Once<SpellAbility> once = new Once<>(stock);
+        List<SpellAbility> r = abilities(cb, "one", obs, new ArrayList<>(options), 1, 1, false, sa,
+                () -> once.get() == null ? null : List.of(once.get()));
+        return once.taken() ? once.get() : r.isEmpty() ? null : r.get(0);
+    }
+
+    SpellAbility chooseSingleSpellForEffect(List<SpellAbility> spells, SpellAbility sa, Supplier<SpellAbility> stock) {
+        return oneAbility("chooseSingleSpellForEffect(List,SpellAbility,String,Map)", spells, sa, stock);
+    }
+
+    SpellAbility getAbilityToPlay(List<SpellAbility> abilities, Supplier<SpellAbility> stock) {
+        return oneAbility("getAbilityToPlay(Card,List,ITriggerEvent)", abilities, null, stock);
+    }
+
+    ReplacementEffect chooseSingleReplacementEffect(List<ReplacementEffect> possible,
+            Supplier<ReplacementEffect> stock) {
+        return trait("chooseSingleReplacementEffect(List)", "R", possible, stock);
+    }
+
+    StaticAbility chooseSingleStaticAbility(List<StaticAbility> possible, Supplier<StaticAbility> stock) {
+        return trait("chooseSingleStaticAbility(List)", "S", possible, stock);
+    }
+
+    byte chooseColor(SpellAbility sa, ColorSet colors, Supplier<Byte> stock) {
+        return color("chooseColor(String,SpellAbility,ColorSet)", sa, null, colors, false, stock);
+    }
+
+    byte chooseColorAllowColorless(Card card, ColorSet colors, Supplier<Byte> stock) {
+        return color("chooseColorAllowColorless(String,Card,ColorSet)", null, card, colors, true, stock);
+    }
+
+    ColorSet chooseColors(SpellAbility sa, int min, int max, ColorSet options, Supplier<ColorSet> stock) {
+        return colors("chooseColors(String,SpellAbility,int,int,ColorSet)", sa, min, max, options, stock);
+    }
+
+    CounterType chooseCounterType(List<CounterType> options, SpellAbility sa, Supplier<CounterType> stock) {
+        return symbol("chooseCounterType(List,SpellAbility,String,Map)", "counter", new ArrayList<>(options), sa, stock);
+    }
+
+    String chooseSomeType(SpellAbility sa, Collection<String> validTypes, Supplier<String> stock) {
+        return symbol("chooseSomeType(String,SpellAbility,Collection,boolean)", "type", new ArrayList<>(validTypes), sa,
+                stock);
+    }
+
+    /** A set of cards: the stock answer itself where it was taken, the picks as a collection otherwise. */
+    private <R extends Iterable<Card>> R cards(String cb, String obs, List<Card> options, int min, int max,
+            SpellAbility sa, Supplier<R> stock, Function<List<Card>, R> made) {
+        Once<R> once = new Once<>(stock);
+        List<Card> picked = set(cb, null, obs, options, min, max, sa, null, false, once);
+        return once.taken() ? once.get() : made.apply(picked);
+    }
+
+    CardCollectionView tuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn,
+            Supplier<CardCollectionView> stock) {
+        String obs = obs();
+        return cards("tuckCardsViaMulligan(CardCollectionView,int)", obs, V2Asks.<Card>list(hand), cardsToReturn,
+                cardsToReturn, null, stock, CardCollection::new);
+    }
+
+    <T extends GameEntity> List<T> chooseEntitiesForEffect(FCollectionView<T> optionList, int min, int max,
+            DelayedReveal delayedReveal, SpellAbility sa, Supplier<List<T>> stock) {
+        String obs = obs(optionList, delayedReveal);
+        Once<List<T>> once = new Once<>(stock);
+        List<T> picked = set("chooseEntitiesForEffect(FCollectionView,int,int,DelayedReveal,SpellAbility,String,Player,"
+                + "Map)", null, obs, new ArrayList<T>(optionList), min, max, sa, null, false, once);
+        return once.taken() ? once.get() : picked;
+    }
+
+    CardCollectionView chooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, int min, int max,
+            boolean isOptional, Supplier<CardCollectionView> stock) {
+        String obs = obs(sourceList, null);
+        return cards("chooseCardsForEffect(CardCollectionView,SpellAbility,String,int,int,boolean,Map)", obs,
+                V2Asks.<Card>list(sourceList), isOptional ? 0 : min, max, sa, stock, CardCollection::new);
+    }
+
+    CardCollection chooseCardsToDiscardFrom(SpellAbility sa, CardCollection validCards, int min, int max,
+            DelayedReveal delayedReveal, Supplier<CardCollection> stock) {
+        String obs = obs(validCards, delayedReveal);
+        return cards("chooseCardsToDiscardFrom(Player,SpellAbility,CardCollection,int,int,DelayedReveal)", obs,
+                V2Asks.<Card>list(validCards), min, max, sa, stock, CardCollection::new);
+    }
+
+    CardCollectionView chooseCardsToDiscardToMaximumHandSize(int numDiscard, Supplier<CardCollectionView> stock) {
+        String obs = obs();
+        return cards("chooseCardsToDiscardToMaximumHandSize(int)", obs,
+                V2Asks.<Card>list(me().getCardsIn(ZoneType.Hand)), numDiscard, numDiscard, null, stock,
+                CardCollection::new);
+    }
+
+    CardCollectionView choosePermanentsToSacrifice(SpellAbility sa, int min, int max, CardCollectionView validTargets,
+            Supplier<CardCollectionView> stock) {
+        String obs = obs();
+        return cards("choosePermanentsToSacrifice(SpellAbility,int,int,CardCollectionView,String)", obs,
+                V2Asks.<Card>list(validTargets), min, max, sa, stock, CardCollection::new);
+    }
+
+    CardCollectionView chooseCardsToDelve(int genericAmount, CardCollection grave,
+            Supplier<CardCollectionView> stock) {
+        String obs = obs();
+        return cards("chooseCardsToDelve(int,CardCollection)", obs, V2Asks.<Card>list(grave), 0, genericAmount, null,
+                stock, CardCollection::new);
+    }
+
+    /** A recorded seat's alone: the answer is cards and the mana each pays, and the frame holds the cards. */
+    Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, CardCollectionView untappedCards,
+            Supplier<Map<Card, ManaCostShard>> stock) {
+        String obs = obs();
+        List<Card> opts = list(untappedCards);
+        Map<Card, ManaCostShard> r = stock.get();
+        set("chooseCardsForConvokeOrImprovise(SpellAbility,ManaCost,CardCollectionView,boolean,boolean,Integer)", null,
+                obs, opts, 0, opts.size(), sa, null, false, () -> r == null ? null : r.keySet());
+        return r;
+    }
+
+    List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, int num,
+            Supplier<List<SpellAbility>> stock) {
+        String obs = obs();
+        Once<List<SpellAbility>> once = new Once<>(stock);
+        List<SpellAbility> r = abilities("chooseSpellAbilitiesForEffect(List,SpellAbility,String,int,Map)", "set", obs,
+                new ArrayList<>(spells), 0, num, false, sa, once);
+        return once.taken() ? once.get() : r;
+    }
+
+    List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num,
+            boolean allowRepeat, Supplier<List<AbilitySub>> stock) {
+        String obs = obs();
+        List<SpellAbility> opts = new ArrayList<SpellAbility>(possible);
+        Once<List<AbilitySub>> once = new Once<>(stock);
+        // a stock answer of no mode is written with no least count: it is the heuristic's way to cancel
+        boolean none = stockAnswers() && (once.get() == null || once.get().isEmpty());
+        List<SpellAbility> r = abilities("chooseModeForAbility(SpellAbility,List,int,int,boolean)", "set", obs,
+                opts, none ? 0 : min, num, allowRepeat, sa,
+                () -> once.get() == null ? null : new ArrayList<SpellAbility>(once.get()));
+        if (once.taken()) {
+            return once.get();
+        }
+        List<AbilitySub> out = new ArrayList<>();
+        for (SpellAbility m : r) {
+            out.add((AbilitySub) m);
+        }
+        return out;
+    }
+
+    List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs, Supplier<List<SpellAbility>> stock) {
+        String obs = obs();
+        List<SpellAbility> opts = new ArrayList<>(activePlayerSAs);
+        Once<List<SpellAbility>> once = new Once<>(stock);
+        List<SpellAbility> r = abilities("orderSimultaneousSa(List)", "order", obs, opts, opts.size(), opts.size(),
+                false, null, once);
+        return once.taken() ? once.get() : r;
+    }
+
+    CardCollectionView orderMoveToZoneList(CardCollectionView cards, SpellAbility source,
+            Supplier<CardCollectionView> stock) {
+        String obs = obs(cards, null);
+        Once<CardCollectionView> once = new Once<>(stock);
+        List<Card> r = order("orderMoveToZoneList(CardCollectionView,ZoneType,SpellAbility)", null, obs,
+                V2Asks.<Card>list(cards), source, once);
+        V2Frame.arranger(g(), seat(me()));
+        return once.taken() ? once.get() : new CardCollection(r);
+    }
+
+    ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN,
+            Supplier<ImmutablePair<CardCollection, CardCollection>> stock) {
+        return arrange("arrangeForScry(CardCollection)", topN, true, stock);
+    }
+
+    ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(CardCollection topN,
+            Supplier<ImmutablePair<CardCollection, CardCollection>> stock) {
+        return arrange("arrangeForSurveil(CardCollection)", topN, false, stock);
+    }
+
+    // ------------------------------------------------------------------
+    // combat: a declaration is several asks and the engine judges it whole
+
+    /** How often the model's seat is asked again for a declaration the engine refused, before the fault. */
+    static final int REASKS = Integer.getInteger("anvil.v2.reasks", 4);
+
+    /** A step of a declaration could not be put: the whole declaration is the stock one, as a fault. */
+    private static final class StepFault extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        StepFault() {
+            super("a step of a declaration has no stock answer of its own", null, false, false);
+        }
+    }
+
+    private static <T> Supplier<T> noStock() {
+        return () -> {
+            throw new StepFault();
+        };
+    }
+
+    private static List<Card> byIdOf(Iterable<Card> cards) {
+        return byId(V2Asks.<Card>list(cards));
+    }
+
+    /**
+     * An attack: the set of attackers, then a defender for each attacker that has more than one (interface, point
+     * 6). A recorded seat's is written from the heuristic's whole declaration. The model's seat declares step by
+     * step; a declaration the engine refuses is taken out of the combat and counted, and the seat is asked again.
+     */
+    void declareAttackers(Player attacker, Combat combat, Runnable stock) {
+        String cb = "declareAttackers(Player,Combat)";
+        String obs = obs();
+        List<Card> can = new ArrayList<>();
+        for (Card c : attacker.getCreaturesInPlay()) {
+            if (CombatUtil.canAttack(c)) {
+                can.add(c);
+            }
+        }
+        can = byId(can);
+        List<GameEntity> defenders = new ArrayList<>(combat.getDefenders());
+        if (stockAnswers()) {
+            stock.run();
+            List<Card> chosen = new ArrayList<>();
+            for (Card c : combat.getAttackers()) {
+                if (c.getController() == attacker) {
+                    chosen.add(c);
+                }
+            }
+            chosen = byId(chosen);
+            if (!can.containsAll(chosen)) {
+                count("unrepresented:" + cb);
+                return;
+            }
+            List<Card> declared = chosen;
+            set(cb, "attackers", obs, can, 0, can.size(), null, null, true, () -> declared);
+            if (defenders.size() < 2) {
+                return;
+            }
+            for (Card c : chosen) {
+                List<GameEntity> may = mayAttack(c, defenders);
+                GameEntity d = combat.getDefenderByAttacker(c);
+                if (may.size() < 2 || !may.contains(d)) {
+                    continue;
+                }
+                one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null, () -> d);
+            }
+            return;
+        }
+        for (int tries = 0; tries <= REASKS; tries++) {
+            List<Card> declared = new ArrayList<>();
+            try {
+                List<Card> chosen = byId(set(cb, "attackers", tries == 0 ? obs : null, can, 0, can.size(), null, null,
+                        true, V2Asks.<List<Card>>noStock()));
+                for (Card c : chosen) {
+                    List<GameEntity> may = mayAttack(c, defenders);
+                    if (may.isEmpty()) {
+                        continue;       // it can attack and has nobody to attack: it stays home
+                    }
+                    GameEntity d = may.size() < 2 ? may.get(0)
+                            : one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null,
+                                    V2Asks.<GameEntity>noStock());
+                    combat.addAttacker(c, d);
+                    declared.add(c);
+                }
+                if (CombatUtil.validateAttackers(combat)) {
+                    return;
+                }
+                count("whole_refused:" + cb);
+            } catch (StepFault e) {
+                tries = REASKS;
+            }
+            for (Card c : declared) {
+                combat.removeFromCombat(c);
+            }
+        }
+        faulted(cb, "reask_exhausted", () -> {
+            declareAttackers(attacker, combat, stock);
+            return null;
+        });
+    }
+
+    private static List<GameEntity> mayAttack(Card c, List<GameEntity> defenders) {
+        List<GameEntity> may = new ArrayList<>();
+        for (GameEntity d : defenders) {
+            if (CombatUtil.canAttack(c, d)) {
+                may.add(d);
+            }
+        }
+        return may;
+    }
+
+    /** A block: one ask for each creature that can block, whose answer is the attackers it blocks. */
+    void declareBlockers(Player defender, Combat combat, Runnable stock) {
+        String cb = "declareBlockers(Player,Combat)";
+        String obs = obs();
+        List<Card> blockers = new ArrayList<>();
+        List<List<Card>> may = new ArrayList<>();
+        for (Card b : byIdOf(defender.getCreaturesInPlay())) {
+            if (!CombatUtil.canBlock(b, combat)) {
+                continue;
+            }
+            List<Card> atk = new ArrayList<>();
+            for (Card a : combat.getAttackers()) {
+                if (CombatUtil.canBlock(a, b, combat)) {
+                    atk.add(a);
+                }
+            }
+            if (!atk.isEmpty()) {
+                blockers.add(b);
+                may.add(byId(atk));
+            }
+        }
+        if (stockAnswers()) {
+            stock.run();
+            boolean firstAsk = true;
+            for (int i = 0; i < blockers.size(); i++) {
+                Card b = blockers.get(i);
+                List<Card> blocked = list(combat.getAttackersBlockedBy(b));
+                if (!may.get(i).containsAll(blocked)) {
+                    count("unrepresented:" + cb);
+                    continue;
+                }
+                set(cb, "blocker", firstAsk ? obs : null, may.get(i), 0, Math.max(1, blocked.size()), null,
+                        "{\"e\":" + b.getId() + "}", true, () -> blocked);
+                firstAsk = false;
+            }
+            return;
+        }
+        for (int tries = 0; tries <= REASKS; tries++) {
+            List<Card> declared = new ArrayList<>();
+            try {
+                for (int i = 0; i < blockers.size(); i++) {
+                    Card b = blockers.get(i);
+                    int most = b.canBlockAny() ? may.get(i).size() : 1 + Math.max(0, b.canBlockAdditional());
+                    List<Card> blocked = set(cb, "blocker", tries == 0 && i == 0 ? obs : null, may.get(i), 0, most, null,
+                            "{\"e\":" + b.getId() + "}", true, V2Asks.<List<Card>>noStock());
+                    for (Card a : blocked) {
+                        combat.addBlocker(a, b);
+                    }
+                    if (!blocked.isEmpty()) {
+                        declared.add(b);
+                    }
+                }
+                if (CombatUtil.validateBlocks(combat, defender) == null) {
+                    return;
+                }
+                count("whole_refused:" + cb);
+            } catch (StepFault e) {
+                tries = REASKS;
+            }
+            for (Card b : declared) {
+                combat.undoBlockingAssignment(b);
+            }
+        }
+        faulted(cb, "reask_exhausted", () -> {
+            declareBlockers(defender, combat, stock);
+            return null;
+        });
+    }
+
+    /**
+     * Combat damage divided among the recipients: a number for each recipient but the last. A recorded seat's
+     * alone: the engine takes any division, the rules do not, and the ask states no condition yet, so the model's
+     * seat is not asked it.
+     */
+    Map<Card, Integer> assignCombatDamage(Card attacker, CardCollectionView blockers, int damageDealt,
+            GameEntity defender, Supplier<Map<Card, Integer>> stock) {
+        String cb = "assignCombatDamage(Card,CardCollectionView,CardCollectionView,int,GameEntity,boolean)";
+        String obs = obs();
+        Map<Card, Integer> r = stock.get();
+        if (r == null) {
+            return r;
+        }
+        // the recipients in the engine's order: the blockers, then the defender where the map names it (a null key)
+        List<Card> recipients = new ArrayList<>();
+        for (Card b : blockers) {
+            recipients.add(b);
+        }
+        if (r.containsKey(null)) {
+            recipients.add(null);
+        }
+        int left = damageDealt;
+        boolean firstAsk = true;
+        for (int i = 0; i + 1 < recipients.size(); i++) {
+            Card to = recipients.get(i);
+            int n = r.getOrDefault(to, 0);
+            V2Ask a = V2Ask.number(cb, 0, Math.max(0, left));
+            a.step = "amount";
+            a.host = attacker;
+            a.obs = firstAsk ? obs : null;
+            a.subj = to != null ? "{\"e\":" + to.getId() + "}"
+                    : defender instanceof Player ? "{\"pi\":" + seat((Player) defender) + "}"
+                    : defender instanceof Card ? "{\"e\":" + ((Card) defender).getId() + "}" : null;
+            firstAsk = false;
+            long s = V2Frame.ask(g(), me(), a);
+            V2Frame.answer(g(), s, a, null, Math.max(0, Math.min(left, n)));
+            left -= n;
+        }
+        return r;
+    }
+
+    // ------------------------------------------------------------------
+    // what the seat is shown
+
+    static <T> List<T> list(Iterable<? extends T> items) {
+        List<T> out = new ArrayList<>();
+        if (items != null) {
+            for (T c : items) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    /** Whether `cards` are the top cards of one library in their order: a seat shown them learns their places. */
+    private static boolean isTop(List<Card> cards) {
+        if (cards.isEmpty() || cards.get(0) == null || cards.get(0).getZone() == null
+                || !cards.get(0).getZone().is(ZoneType.Library)) {
+            return false;
+        }
+        Player owner = cards.get(0).getZone().getPlayer();
+        List<Card> lib = list(owner.getCardsIn(ZoneType.Library));
+        if (lib.size() < cards.size()) {
+            return false;
+        }
+        for (int i = 0; i < cards.size(); i++) {
+            if (lib.get(i).getId() != cards.get(i).getId()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void shown(List<Card> cards, ZoneType zone, int owner, String how) {
+        shown(cards, zone, owner, how, isTop(cards));
+    }
+
+    /** `place`: the seat also learns where in a library the cards are. A showing of cards the seat knows already
+     *  is not written. */
+    void shown(List<Card> cards, ZoneType zone, int owner, String how, boolean place) {
+        if (!V2Frame.news(g(), seat(me()), cards)) {
+            return;
+        }
+        V2Frame.show(g(), seat(me()), cards, place, zone == null ? "none" : zone.toString().toLowerCase(), owner, how);
+    }
+
+    /**
+     * The observation of an ask that chooses among cards. A choice among cards shows them to the seat that
+     * chooses, and the engine posts nothing for it: the cards a delayed reveal holds and the options in a library
+     * or a hand are shown first, so that the observation holds every card an option names, and so that the seat
+     * has been shown what it is asked about before it answers (O-102). A seat that searches a library sees it in
+     * its order (rule 701.19), so it learns the places too.
+     */
+    String obs(Iterable<?> options, DelayedReveal dr) {
+        if (dr != null) {
+            List<Card> found = new ArrayList<>();
+            for (CardView cv : dr.getCards()) {
+                Card c = g().findByView(cv);
+                if (c != null) {
+                    found.add(c);
+                }
+            }
+            disclose(found, "look");
+        }
+        List<Card> cards = new ArrayList<>();
+        if (options != null) {
+            for (Object o : options) {
+                if (o instanceof Card) {
+                    cards.add((Card) o);
+                }
+            }
+        }
+        disclose(cards, "choice");
+        return obs();
+    }
+
+    private void disclose(List<Card> cards, String how) {
+        List<Card> left = new ArrayList<>(cards);
+        while (!left.isEmpty()) {
+            Zone z = left.get(0).getZone();
+            List<Card> group = new ArrayList<>();
+            for (Card c : left) {
+                if (c.getZone() == z) {
+                    group.add(c);
+                }
+            }
+            left.removeAll(group);
+            if (z != null && (z.is(ZoneType.Library) || z.is(ZoneType.Hand))) {
+                shown(group, z.getZoneType(), seat(z.getPlayer()), how, z.is(ZoneType.Library));
+            }
+        }
+    }
+}

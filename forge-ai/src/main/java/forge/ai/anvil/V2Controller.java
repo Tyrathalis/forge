@@ -1,5 +1,27 @@
 package forge.ai.anvil;
 
+import java.util.Collection;
+import java.util.Map;
+import org.apache.commons.lang3.tuple.ImmutablePair;
+import forge.card.ColorSet;
+import forge.game.GameEntity;
+import forge.game.GameObject;
+import forge.game.card.CardCollection;
+import forge.game.card.CardCollectionView;
+import forge.game.card.CardView;
+import forge.game.card.CounterType;
+import forge.game.combat.Combat;
+import forge.game.cost.Cost;
+import forge.game.keyword.KeywordInterface;
+import forge.game.player.DelayedReveal;
+import forge.game.player.PlayerActionConfirmMode;
+import forge.game.player.PlayerView;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.spellability.AbilitySub;
+import forge.game.staticability.StaticAbility;
+import forge.game.trigger.WrappedAbility;
+import forge.game.zone.ZoneType;
+import forge.util.collect.FCollectionView;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -107,6 +129,10 @@ public class V2Controller extends V2Base {
 
     private final PlayerControllerAi ai;
     private final V2Answerer answerer;
+    /** The asks, built where a recorded seat's are (V2Asks); here the answerer answers each. */
+    private final V2Asks asks;
+    /** The seat's draws of the share of asks at fixed stops that are put all the same (contracts 2.10). */
+    private final V2Stops.Share share;
     private int stockDepth;
 
     /** The option the last priority answer chose, until it is played. */
@@ -133,9 +159,15 @@ public class V2Controller extends V2Base {
     private int marks;
 
     public V2Controller(Game game, Player p, LobbyPlayer lp, V2Answerer answerer) {
+        this(game, p, lp, answerer, 0);
+    }
+
+    public V2Controller(Game game, Player p, LobbyPlayer lp, V2Answerer answerer, long seed) {
         super(game, p, lp);
+        this.share = new V2Stops.Share(seed);
         this.ai = new PlayerControllerAi(game, p, lp);
         this.answerer = answerer;
+        this.asks = new V2Asks(this, answerer);
     }
 
     @Override
@@ -166,7 +198,7 @@ public class V2Controller extends V2Base {
         if (stockDepth == 0) {
             opening = 2;
             last = callback;
-            count("coverage:" + callback);
+            count(kind(callback) + callback);
             Proof pr = proof;
             if (pr != null && open != null && !injected) {
                 String name = callback.substring(0, callback.indexOf('('));
@@ -193,6 +225,51 @@ public class V2Controller extends V2Base {
                 p.dangerouslySetController(this);
             }
         }
+    }
+
+    /** The catalogue's rows with no traffic at the pool (anvil/v2/contract/callbacks.yaml, `unenumerated`). */
+    private static final Set<String> UNENUMERATED = Set.of("chooseCardToKeepStickers", "chooseContraptionsToCrank",
+            "chooseDiceToReroll", "choosePDRollToIgnore", "choosePlayerToAssistPayment", "chooseRollSwapValue",
+            "chooseRollToIgnore", "chooseRollToModify", "chooseRollToSwap", "chooseSingleCardState", "chooseSprocket",
+            "chooseStartingHand", "chooseSticker", "chooseStickerNamePosition", "confirmBidAction", "divideShield",
+            "helpPayForAssistSpell", "orderBlocker", "orderCosts");
+    /** The rows that are no decision: what the seat is shown, the lifecycle, and what is outside a game. */
+    private static final Set<String> NO_DECISION = Set.of("notifyOfValue", "reveal", "tempShowCards",
+            "endTempShowCards", "autoPassCancel", "awaitNextInput", "canPlayUnlimitedLands", "cancelAwaitNextInput",
+            "getFullControl", "isFullControl", "isGuiPlayer", "isOrderedZone", "orderedMoveToTopOfLibrary",
+            "resetAtEndOfTurn", "cheatShuffle", "chooseCardsYouWonToAddToDeck", "complainCardsCantPlayWell",
+            "getAnteResult", "getSideboardingReport", "revealAISkipCards", "revealAnte", "revealUnsupported",
+            "sideboard", "sideboardsByItself");
+
+    /**
+     * What an entry into the heuristic for this seat is counted as (contracts 2.2). `stock:` is the tripwire of
+     * 2.2.11: a decision the heuristic made for the model's seat outside a stamped row, which is what is left to
+     * build. `fault:` is the stock answer of a fault, `coverage:` a callback the catalogue does not enumerate,
+     * `probe:` a call beneath a listing or a cost test, which is no decision of the game's, and `other:` a row
+     * that is no decision.
+     */
+    private String kind(String callback) {
+        int paren = callback.indexOf('(');
+        String name = paren < 0 ? callback : callback.substring(0, paren);
+        if (V2Probe.on()) {
+            return "probe:";
+        }
+        if (asks.atFault()) {
+            return "fault_stock:";
+        }
+        if (NO_DECISION.contains(name)) {
+            return "other:";
+        }
+        return UNENUMERATED.contains(name) ? "coverage:" : "stock:";
+    }
+
+    /** Whether a callback is an ask of the seat's: not beneath a listing or a cost test. */
+    private boolean live() {
+        if (V2Probe.on()) {
+            return false;
+        }
+        opening = 2;        // the engine's procedure is past the two choices an option carries
+        return true;
     }
 
     // ------------------------------------------------------------------
@@ -265,7 +342,10 @@ public class V2Controller extends V2Base {
             a.opts.add(b.json());
         }
         int pick = 0;
-        if (!opts.isEmpty()) {
+        // A fixed stop: the ask is written with what it offered and answered with the pass, and the answerer is
+        // not asked. An ask that follows a refused action continues one that was put, so it is put.
+        a.stop = !opts.isEmpty() && !wasAgain && V2Stops.at(g, p) && !share.put();
+        if (!opts.isEmpty() && !a.stop) {
             pick = answerer.one(g, p, a.cb, a.opts.size(), true);
             a.logp = answerer.logp();
         }
@@ -447,7 +527,10 @@ public class V2Controller extends V2Base {
             }
             return abilities.get(o.way.add);
         }
-        return super.getAbilityToPlay(hostCard, abilities, triggerEvent);
+        if (!live()) {
+            return super.getAbilityToPlay(hostCard, abilities, triggerEvent);
+        }
+        return asks.getAbilityToPlay(abilities, () -> super.getAbilityToPlay(hostCard, abilities, triggerEvent));
     }
 
     @Override
@@ -476,6 +559,368 @@ public class V2Controller extends V2Base {
         forge.game.cost.CostDecisionMakerBase maker = stock("getCostDecisionMaker(Player,SpellAbility,boolean,String)",
                 () -> ai.getCostDecisionMaker(player, ability, effect, orString));
         return new V2Costs(this, player, effect, ability, ability.getHostCard(), maker);
+    }
+
+    // ------------------------------------------------------------------
+    // the asks (V2Asks builds each; the stock answer is this controller's own)
+
+    @Override
+    public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+        if (!live()) {
+            return super.mulliganKeepHand(firstPlayer, cardsToReturn);
+        }
+        return asks.mulliganKeepHand(() -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
+    }
+
+    @Override
+    public boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, String message, List<String> options,
+            Card cardToShow, Map<String, Object> params) {
+        if (!live()) {
+            return super.confirmAction(sa, mode, message, options, cardToShow, params);
+        }
+        return asks.confirmAction(sa, mode, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+    }
+
+    @Override
+    public boolean confirmTrigger(WrappedAbility wrapper) {
+        if (!live()) {
+            return super.confirmTrigger(wrapper);
+        }
+        return asks.confirmTrigger(wrapper, () -> super.confirmTrigger(wrapper));
+    }
+
+    @Override
+    public boolean confirmReplacementEffect(ReplacementEffect replacementEffect, SpellAbility effectSA,
+            GameEntity affected, String question) {
+        if (!live()) {
+            return super.confirmReplacementEffect(replacementEffect, effectSA, affected, question);
+        }
+        return asks.confirmReplacementEffect(effectSA,
+                () -> super.confirmReplacementEffect(replacementEffect, effectSA, affected, question));
+    }
+
+    @Override
+    public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType kindOfChoice, Boolean defaultVal) {
+        if (!live()) {
+            return super.chooseBinary(sa, question, kindOfChoice, defaultVal);
+        }
+        return asks.chooseBinary(false, sa, kindOfChoice, () -> super.chooseBinary(sa, question, kindOfChoice, defaultVal));
+    }
+
+    @Override
+    public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType kindOfChoice, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseBinary(sa, question, kindOfChoice, params);
+        }
+        return asks.chooseBinary(true, sa, kindOfChoice, () -> super.chooseBinary(sa, question, kindOfChoice, params));
+    }
+
+    @Override
+    public boolean willPutCardOnTop(Card c) {
+        if (!live()) {
+            return super.willPutCardOnTop(c);
+        }
+        return asks.willPutCardOnTop(c, () -> super.willPutCardOnTop(c));
+    }
+
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, int min, int max) {
+        if (!live()) {
+            return super.chooseNumber(sa, title, min, max);
+        }
+        return asks.chooseNumber(false, sa, min, max, () -> super.chooseNumber(sa, title, min, max));
+    }
+
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, int min, int max, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseNumber(sa, title, min, max, params);
+        }
+        return asks.chooseNumber(true, sa, min, max, () -> super.chooseNumber(sa, title, min, max, params));
+    }
+
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, List<Integer> options, Player relatedPlayer) {
+        if (!live()) {
+            return super.chooseNumber(sa, title, options, relatedPlayer);
+        }
+        return asks.chooseNumber(sa, options, () -> super.chooseNumber(sa, title, options, relatedPlayer));
+    }
+
+    @Override
+    public int chooseNumberForKeywordCost(SpellAbility sa, Cost cost, KeywordInterface keyword, String prompt, int max) {
+        if (!live()) {
+            return super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max);
+        }
+        return asks.chooseNumberForKeywordCost(sa, max,
+                () -> super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max));
+    }
+
+    @Override
+    public Player chooseStartingPlayer(boolean isFirstGame) {
+        if (!live()) {
+            return super.chooseStartingPlayer(isFirstGame);
+        }
+        return asks.chooseStartingPlayer(() -> super.chooseStartingPlayer(isFirstGame));
+    }
+
+    @Override
+    public <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> optionList, DelayedReveal delayedReveal,
+            SpellAbility sa, String title, boolean isOptional, Player targetedPlayer, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
+        }
+        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional,
+                () -> super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer,
+                        params));
+    }
+
+    @Override
+    public Card chooseSingleCardForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
+            CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt, boolean isOptional, Player decider) {
+        if (!live()) {
+            return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
+                    isOptional, decider);
+        }
+        return asks.chooseSingleCardForZoneChange(sa, fetchList, delayedReveal, isOptional,
+                () -> super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
+                        isOptional, decider));
+    }
+
+    @Override
+    public SpellAbility chooseSingleSpellForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
+            Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseSingleSpellForEffect(spells, sa, title, params);
+        }
+        return asks.chooseSingleSpellForEffect(spells, sa, () -> super.chooseSingleSpellForEffect(spells, sa, title, params));
+    }
+
+    @Override
+    public ReplacementEffect chooseSingleReplacementEffect(List<ReplacementEffect> possibleReplacers) {
+        if (!live()) {
+            return super.chooseSingleReplacementEffect(possibleReplacers);
+        }
+        return asks.chooseSingleReplacementEffect(possibleReplacers,
+                () -> super.chooseSingleReplacementEffect(possibleReplacers));
+    }
+
+    @Override
+    public StaticAbility chooseSingleStaticAbility(List<StaticAbility> possibleStatics) {
+        if (!live()) {
+            return super.chooseSingleStaticAbility(possibleStatics);
+        }
+        return asks.chooseSingleStaticAbility(possibleStatics, () -> super.chooseSingleStaticAbility(possibleStatics));
+    }
+
+    @Override
+    public byte chooseColor(String message, SpellAbility sa, ColorSet colors) {
+        if (!live()) {
+            return super.chooseColor(message, sa, colors);
+        }
+        return asks.chooseColor(sa, colors, () -> super.chooseColor(message, sa, colors));
+    }
+
+    @Override
+    public byte chooseColorAllowColorless(String message, Card card, ColorSet colors) {
+        if (!live()) {
+            return super.chooseColorAllowColorless(message, card, colors);
+        }
+        return asks.chooseColorAllowColorless(card, colors, () -> super.chooseColorAllowColorless(message, card, colors));
+    }
+
+    @Override
+    public ColorSet chooseColors(String message, SpellAbility sa, int min, int max, ColorSet options) {
+        if (!live()) {
+            return super.chooseColors(message, sa, min, max, options);
+        }
+        return asks.chooseColors(sa, min, max, options, () -> super.chooseColors(message, sa, min, max, options));
+    }
+
+    @Override
+    public CounterType chooseCounterType(List<CounterType> options, SpellAbility sa, String prompt, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseCounterType(options, sa, prompt, params);
+        }
+        return asks.chooseCounterType(options, sa, () -> super.chooseCounterType(options, sa, prompt, params));
+    }
+
+    @Override
+    public String chooseSomeType(String kindOfType, SpellAbility sa, Collection<String> validTypes, boolean isOptional) {
+        if (!live()) {
+            return super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
+        }
+        return asks.chooseSomeType(sa, validTypes, () -> super.chooseSomeType(kindOfType, sa, validTypes, isOptional));
+    }
+
+    @Override
+    public CardCollectionView tuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn) {
+        if (!live()) {
+            return super.tuckCardsViaMulligan(hand, cardsToReturn);
+        }
+        return asks.tuckCardsViaMulligan(hand, cardsToReturn, () -> super.tuckCardsViaMulligan(hand, cardsToReturn));
+    }
+
+    @Override
+    public <T extends GameEntity> List<T> chooseEntitiesForEffect(FCollectionView<T> optionList, int min, int max,
+            DelayedReveal delayedReveal, SpellAbility sa, String title, Player targetedPlayer, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
+        }
+        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa,
+                () -> super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params));
+    }
+
+    @Override
+    public CardCollectionView chooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, String title, int min,
+            int max, boolean isOptional, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params);
+        }
+        return asks.chooseCardsForEffect(sourceList, sa, min, max, isOptional,
+                () -> super.chooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params));
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardFrom(Player p, SpellAbility sa, CardCollection validCards, int min,
+            int max, DelayedReveal delayedReveal) {
+        if (!live()) {
+            return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
+        }
+        return asks.chooseCardsToDiscardFrom(sa, validCards, min, max, delayedReveal,
+                () -> new CardCollection(super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal)));
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardToMaximumHandSize(int numDiscard) {
+        if (!live()) {
+            return super.chooseCardsToDiscardToMaximumHandSize(numDiscard);
+        }
+        return asks.chooseCardsToDiscardToMaximumHandSize(numDiscard,
+                () -> super.chooseCardsToDiscardToMaximumHandSize(numDiscard));
+    }
+
+    @Override
+    public CardCollectionView choosePermanentsToSacrifice(SpellAbility sa, int min, int max, CardCollectionView validTargets,
+            String message) {
+        if (!live()) {
+            return super.choosePermanentsToSacrifice(sa, min, max, validTargets, message);
+        }
+        return asks.choosePermanentsToSacrifice(sa, min, max, validTargets,
+                () -> super.choosePermanentsToSacrifice(sa, min, max, validTargets, message));
+    }
+
+    @Override
+    public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
+            int num, Map<String, Object> params) {
+        if (!live()) {
+            return super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params);
+        }
+        return asks.chooseSpellAbilitiesForEffect(spells, sa, num,
+                () -> super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params));
+    }
+
+    @Override
+    public List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num,
+            boolean allowRepeat) {
+        if (!live()) {
+            return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
+        }
+        return asks.chooseModeForAbility(sa, possible, min, num, allowRepeat,
+                () -> super.chooseModeForAbility(sa, possible, min, num, allowRepeat));
+    }
+
+    @Override
+    public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        if (!live()) {
+            return super.orderSimultaneousSa(activePlayerSAs);
+        }
+        return asks.orderSimultaneousSa(activePlayerSAs, () -> super.orderSimultaneousSa(activePlayerSAs));
+    }
+
+    @Override
+    public CardCollectionView orderMoveToZoneList(CardCollectionView cards, ZoneType destinationZone, SpellAbility source) {
+        if (!live()) {
+            return super.orderMoveToZoneList(cards, destinationZone, source);
+        }
+        return asks.orderMoveToZoneList(cards, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
+    }
+
+    @Override
+    public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN) {
+        if (!live()) {
+            return super.arrangeForScry(topN);
+        }
+        return asks.arrangeForScry(topN, () -> super.arrangeForScry(topN));
+    }
+
+    @Override
+    public ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(CardCollection topN) {
+        if (!live()) {
+            return super.arrangeForSurveil(topN);
+        }
+        return asks.arrangeForSurveil(topN, () -> super.arrangeForSurveil(topN));
+    }
+
+    @Override
+    public void declareAttackers(Player attacker, Combat combat) {
+        if (!live()) {
+            super.declareAttackers(attacker, combat);
+            return;
+        }
+        asks.declareAttackers(attacker, combat, () -> super.declareAttackers(attacker, combat));
+    }
+
+    @Override
+    public void declareBlockers(Player defender, Combat combat) {
+        if (!live()) {
+            super.declareBlockers(defender, combat);
+            return;
+        }
+        asks.declareBlockers(defender, combat, () -> super.declareBlockers(defender, combat));
+    }
+
+    // ------------------------------------------------------------------
+    // what the seat is shown
+
+    @Override
+    public void reveal(CardCollectionView cards, ZoneType zone, Player owner, String messagePrefix, boolean addSuffix) {
+        if (V2Frame.on(getGame())) {
+            asks.shown(V2Asks.<Card>list(cards), zone, asks.seat(owner), "reveal");
+        }
+        // the heuristic is told as well: it still answers targets and payment for the seat, from its memory
+        super.reveal(cards, zone, owner, messagePrefix, addSuffix);
+    }
+
+    @Override
+    public void reveal(List<CardView> cards, ZoneType zone, PlayerView owner, String messagePrefix, boolean addSuffix) {
+        if (V2Frame.on(getGame())) {
+            List<Card> found = new ArrayList<>();
+            for (CardView cv : cards) {
+                Card c = getGame().findByView(cv);
+                if (c != null) {
+                    found.add(c);
+                }
+            }
+            int o = -1;
+            List<Player> ps = getGame().getRegisteredPlayers();
+            for (int i = 0; i < ps.size(); i++) {
+                if (ps.get(i).getView() == owner) {
+                    o = i;
+                }
+            }
+            asks.shown(found, zone, o, "reveal");
+        }
+        super.reveal(cards, zone, owner, messagePrefix, addSuffix);
+    }
+
+    @Override
+    public void notifyOfValue(SpellAbility saSource, GameObject realtedTarget, String value) {
+        if (V2Frame.on(getGame())) {
+            Card host = saSource == null ? null : saSource.getHostCard();
+            V2Frame.value(getGame(), asks.seat(getPlayer()), host == null ? -1 : host.getId(), value);
+        }
+        super.notifyOfValue(saSource, realtedTarget, value);
     }
 
     // ------------------------------------------------------------------

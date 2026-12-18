@@ -28,6 +28,10 @@ final class V2Ask {
     boolean forced;
     /** Who answers, as the store names an answerer; null is the heuristic ("stock"). */
     String by;
+    /** A priority ask at a fixed stop that is not put to the model (contracts 2.10). */
+    boolean stop;
+    /** The reason of a fault (contracts 2.2.6), written with `by` fault. */
+    String why;
     /** A model's answer: the log probability of each step of its decoder. */
     double[] logp;
 
