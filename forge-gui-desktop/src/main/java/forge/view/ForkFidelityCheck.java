@@ -59,6 +59,10 @@ import forge.util.MyRandom;
  *
  * Syntax: forge forkcheck -d <deck1> <deck2> -f <format> -n <games> -s <baseSeed> -o <out.jsonl>
  *   [-seeds <s1,s2,...>] [-perturb] [-freshrng] [-chain] [-twin] [-bridge] [-grpc <host:port>]
+ *
+ * Off by default, and never for a proof run: -Dforkcheck.hidden=on and -Dforkcheck.aimemory=on (below), and the
+ * undo and copy measurements of {@link ForkUndoMeasure} (-Dforkcheck.undo=on, -Dforkcheck.undo.real=N,
+ * -Dforkcheck.copydiff=on).
  */
 public final class ForkFidelityCheck {
     /**
@@ -186,6 +190,7 @@ public final class ForkFidelityCheck {
         }
 
         Map<String, Integer> tally = new TreeMap<>();
+        ForkUndoMeasure.open(outPath);
         try (PrintWriter out = new PrintWriter(new FileWriter(outPath, true))) {
             for (int i = 0; i < seeds.size(); i++) {
                 GameResult r = runOneGame(rules, type, decks, seeds.get(i), perturb, freshRng,
@@ -202,6 +207,7 @@ public final class ForkFidelityCheck {
         } catch (Exception e) {
             e.printStackTrace();
         } finally {
+            ForkUndoMeasure.close();
             if (grpc != null) {
                 System.out.printf("grpc: transportFailures=%d%n", grpc.transportFailures());
                 grpc.close();
@@ -272,6 +278,10 @@ public final class ForkFidelityCheck {
         AnvilGames.noAiClock(game); // -Danvil.aitimeout=<s> restores the AI's wall-time limit (O-124)
         AnvilGames.ownRules(); // not the user's desktop preferences (O-123)
         Monitor monitor = new Monitor(game, result);
+        if (ForkUndoMeasure.ANY) {
+            monitor.measure = new ForkUndoMeasure.PerGame(seed);
+            result.measure = monitor.measure;
+        }
         monitor.perturb = perturb;
         monitor.freshRng = freshRng;
         monitor.chain = chain;
@@ -296,9 +306,11 @@ public final class ForkFidelityCheck {
         });
         monitor.watchdogs = watchdogs;
         ScheduledFuture<?> mainClock = watchdogs.schedule(
-                () -> game.setGameOver(GameEndReason.Draw), MAIN_TIMEOUT_S + FORK_TIMEOUT_S, TimeUnit.SECONDS);
+                () -> game.setGameOver(GameEndReason.Draw),
+                (MAIN_TIMEOUT_S + FORK_TIMEOUT_S) * ForkUndoMeasure.CLOCK_SCALE, TimeUnit.SECONDS);
         try {
-            TimeLimitedCodeBlock.runWithTimeout(() -> mc.startGame(game), GAME_HARD_CAP_S, TimeUnit.SECONDS);
+            TimeLimitedCodeBlock.runWithTimeout(() -> mc.startGame(game),
+                    GAME_HARD_CAP_S * ForkUndoMeasure.CLOCK_SCALE, TimeUnit.SECONDS);
         } catch (Exception | StackOverflowError e) {
             result.notes = "mainline: " + e;
             game.setGameOver(GameEndReason.Draw);
@@ -461,6 +473,8 @@ public final class ForkFidelityCheck {
         AnvilBridge bridgeImpl;
         String mainId;
         String fmt;
+        /** The undo and copy measurements of this game (ForkUndoMeasure); null unless one is switched on. */
+        ForkUndoMeasure.PerGame measure;
 
         Monitor(Game game, GameResult result) {
             this.game = game;
@@ -474,6 +488,9 @@ public final class ForkFidelityCheck {
 
         @Subscribe
         public void onPriority(GameEventPlayerPriority ev) {
+            if (measure != null) {
+                measure.atPriority(game, watchdogs);
+            }
             if (forked || ev.phase() != PhaseType.MAIN1) {
                 return;
             }
@@ -514,9 +531,10 @@ public final class ForkFidelityCheck {
             byte[] rngState = snapshotRng();
 
             Game copy;
+            final GameCopier copier = new GameCopier(game);
             long t0 = System.nanoTime();
             try {
-                copy = new GameCopier(game).makeCopy();
+                copy = copier.makeCopy();
             } catch (Throwable t) {
                 result.status = "copy_crash";
                 result.notes = String.valueOf(t);
@@ -575,6 +593,9 @@ public final class ForkFidelityCheck {
                 // featurizes its wire decs like any other game.
                 Obs.startWireGame(copy, mainId + ".f1", result.seed, fmt, game);
                 bridgeImpl.gameStart(mainId + ".f1", result.seed, Obs.lastHeaderForBridge(copy));
+            }
+            if (measure != null && ForkUndoMeasure.COPYDIFF) {
+                measure.copyDiff(game, copy, copier);
             }
             MyRandom.setRandom(freshRng ? new Random(result.seed * 31 + 7) : restoreRng(rngState));
             ScheduledFuture<?> forkClock = watchdogs.schedule(
@@ -740,10 +761,15 @@ public final class ForkFidelityCheck {
     }
 
     static List<String> digest(Game g) {
+        return digest(g, HIDDEN);
+    }
+
+    /** The digest with its hidden part asked for by the caller (the undo measurement), whatever the flag says. */
+    static List<String> digest(Game g, final boolean hidden) {
         List<String> lines = new ArrayList<>();
         PhaseHandler ph = g.getPhaseHandler();
         lines.add("TURN " + ph.getTurn() + " " + ph.getPhase() + " active=" + name(ph.getPlayerTurn())
-                + (HIDDEN ? " rng=" + forge.util.MyRandom.callCount() : ""));
+                + (hidden ? " rng=" + forge.util.MyRandom.callCount() : ""));
         for (Player p : g.getPlayers()) {
             lines.add("PLAYER " + p.getName()
                     + " life=" + p.getLife()
@@ -752,7 +778,7 @@ public final class ForkFidelityCheck {
                     + " mana=" + p.getManaPool().totalMana()
                     + " lands=" + p.getLandsPlayedThisTurn()
                     + " maxHand=" + p.getMaxHandSize()
-                    + (HIDDEN ? hiddenString(p) : ""));
+                    + (hidden ? hiddenString(p) : ""));
             // Order-sensitive zones: library order determines future draws; graveyard order matters.
             for (ZoneType z : ORDERED_ZONES) {
                 List<String> cards = new ArrayList<>();
@@ -763,7 +789,7 @@ public final class ForkFidelityCheck {
                         + " " + String.join("|", cards));
             }
             for (ZoneType z : UNORDERED_ZONES) {
-                if (HIDDEN) {
+                if (hidden) {
                     // the order the engine and the AI walk the zone in, which the sorted line below hides
                     StringBuilder order = new StringBuilder();
                     for (Card c : p.getCardsIn(z)) {
@@ -773,7 +799,7 @@ public final class ForkFidelityCheck {
                 }
                 List<String> cards = new ArrayList<>();
                 for (Card c : p.getCardsIn(z)) {
-                    cards.add(cardSig(c, z));
+                    cards.add(cardSig(c, z, hidden));
                 }
                 Collections.sort(cards);
                 lines.add("ZONE " + p.getName() + " " + z + " n=" + cards.size()
@@ -784,7 +810,7 @@ public final class ForkFidelityCheck {
         return lines;
     }
 
-    private static String cardSig(Card c, ZoneType z) {
+    private static String cardSig(Card c, ZoneType z, final boolean hidden) {
         if (z != ZoneType.Battlefield) {
             return c.getName();
         }
@@ -807,7 +833,7 @@ public final class ForkFidelityCheck {
         if (attached != null) {
             sb.append(":on[").append(attached.getName()).append(']');
         }
-        if (HIDDEN) {
+        if (hidden) {
             sb.append(":h{sick=").append(c.hasSickness())
                     .append(",tiz=").append(c.getTurnInZone())
                     .append(",cmd=").append(c.isCommander())
@@ -877,7 +903,7 @@ public final class ForkFidelityCheck {
     // ------------------------------------------------------------------
     // RNG snapshot (java.util.Random is Serializable)
     // ------------------------------------------------------------------
-    private static byte[] snapshotRng() {
+    static byte[] snapshotRng() {
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             try (ObjectOutputStream oos = new ObjectOutputStream(bos)) {
@@ -889,7 +915,7 @@ public final class ForkFidelityCheck {
         }
     }
 
-    private static Random restoreRng(byte[] state) {
+    static Random restoreRng(byte[] state) {
         try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(state))) {
             return (Random) ois.readObject();
         } catch (Exception e) {
@@ -927,6 +953,8 @@ public final class ForkFidelityCheck {
         String chainSample;
         String chainOutcome = "";
         String chainTraceHash = "";
+        /** The undo and copy measurements of this game; null unless one is switched on. */
+        ForkUndoMeasure.PerGame measure;
 
         GameResult(long seed) {
             this.seed = seed;
@@ -964,6 +992,7 @@ public final class ForkFidelityCheck {
                         + ",\"chainSample\":\"" + esc(chainSample) + '"'
                         + ",\"chainTraceHash\":\"" + chainTraceHash + '"')
                     + (mode.isEmpty() ? "" : ",\"mode\":\"" + mode + '"')
+                    + (measure == null ? "" : measure.json())
                     + ",\"notes\":\"" + esc(notes) + "\"}";
         }
 
