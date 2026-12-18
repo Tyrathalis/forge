@@ -74,7 +74,8 @@ public class StaticAbility extends CardTraitBase implements IIdentifiable, Clone
 
     @Override
     public int hashCode() {
-        return Objects.hash(StaticAbility.class, getId());
+        // the class by its name: a class's own hash is an identity hash, which differs at every launch
+        return Objects.hash(StaticAbility.class.getName(), getId());
     }
 
     @Override

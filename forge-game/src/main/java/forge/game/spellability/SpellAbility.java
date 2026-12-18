@@ -232,7 +232,8 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
     public final int getId() {
         return id;
     }
-    private static final int CLASS_HASH = SpellAbility.class.hashCode();
+    // by name: a class's own hash is an identity hash, which differs at every launch
+    private static final int CLASS_HASH = SpellAbility.class.getName().hashCode();
     @Override
     public int hashCode() {
         return 31 * (31 + CLASS_HASH) + getId();

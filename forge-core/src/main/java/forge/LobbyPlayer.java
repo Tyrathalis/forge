@@ -35,7 +35,7 @@ public abstract class LobbyPlayer {
         final int prime = 31;
         int result = 1;
         result = prime * result + name.hashCode();
-        result = prime * result + getClass().hashCode();
+        result = prime * result + getClass().getName().hashCode(); // not the class's identity hash
         return result;
     }
 
