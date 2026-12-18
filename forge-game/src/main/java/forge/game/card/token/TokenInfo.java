@@ -36,6 +36,26 @@ public class TokenInfo {
         return TOKEN_EDITION_PINS.computeIfAbsent(game, g -> new ConcurrentHashMap<>());
     }
 
+    // Anvil (O-095): the pins are state of a game kept outside it, so an undo of an action saves and restores them.
+    /** A copy of the game's pins, in their order; null when the game has none yet. */
+    public static Map<String, String> snapshotPins(Game game) {
+        final Map<String, String> pins = TOKEN_EDITION_PINS.get(game);
+        return pins == null ? null : new java.util.LinkedHashMap<>(pins);
+    }
+
+    /** Puts the game's pins back as {@link #snapshotPins} found them. */
+    public static void restorePins(Game game, Map<String, String> saved) {
+        if (saved == null) {
+            TOKEN_EDITION_PINS.remove(game);
+            return;
+        }
+        final Map<String, String> pins = getPinsFor(game);
+        if (!pins.equals(saved)) {
+            pins.clear();
+            pins.putAll(saved);
+        }
+    }
+
     final String name;
     final String imageName;
     final String manaCost;

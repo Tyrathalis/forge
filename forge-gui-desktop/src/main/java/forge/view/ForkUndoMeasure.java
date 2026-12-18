@@ -141,6 +141,14 @@ final class ForkUndoMeasure {
      * comparison sees each kind; its games are not the baseline's.
      */
     static final String MAIN_DAMAGE = System.getProperty("forkcheck.undo.main.damage", "");
+    /**
+     * {@code -Dforkcheck.undo.main.perturb=on}: the step that is undone plays from another random stream than the
+     * game's, so it is not the play that follows the undo. Without it the replay writes again what the undone
+     * step wrote, and a residue of exactly that is hidden end to end. The replay is then not compared with the
+     * undone play; the comparison at the undo and the mainline's trace hashes are the read. The forkcheck's own
+     * copy can be made inside a perturbed step, so the copy's hashes are not the baseline's in this mode.
+     */
+    static final boolean MAIN_PERTURB = "on".equals(System.getProperty("forkcheck.undo.main.perturb"));
     static final boolean ANY = NOOP || REAL_EVERY > 0 || COPYDIFF || MAIN_EVERY > 0;
     /** The measurements stall the mainline, so its draw clocks are stretched while one is on. */
     static final long CLOCK_SCALE = ANY ? Long.getLong("forkcheck.undo.clockscale", 40L) : 1L;
@@ -178,7 +186,7 @@ final class ForkUndoMeasure {
             }
         }
         System.out.println("[forkcheck] measurements on: undo=" + NOOP + " undo.real=" + REAL_EVERY
-                + " undo.main=" + MAIN_EVERY + " copydiff=" + COPYDIFF + " clockscale=" + CLOCK_SCALE);
+                + " undo.main=" + MAIN_EVERY + (MAIN_PERTURB ? " perturbed" : "") + " copydiff=" + COPYDIFF + " clockscale=" + CLOCK_SCALE);
     }
 
     static void close() {
@@ -241,6 +249,20 @@ final class ForkUndoMeasure {
         return k;
     }
 
+    private static boolean walked(final String n) {
+        for (final String s : SKIP) {
+            if (n.startsWith(s)) {
+                return false;
+            }
+        }
+        for (final String p : WALK) {
+            if (n.startsWith(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static Kind computeKind(final Class<?> c) {
         if (Enum.class.isAssignableFrom(c) || CharSequence.class.isAssignableFrom(c)
                 || Number.class.isAssignableFrom(c) || c == Boolean.class || c == Character.class || c == Class.class) {
@@ -255,6 +277,9 @@ final class ForkUndoMeasure {
         final boolean isTable = Table.class.isAssignableFrom(c);
         final boolean isCol = Collection.class.isAssignableFrom(c);
         if (isMap || isMulti || isTable || isCol) {
+            if (com.google.common.collect.ForwardingObject.class.isAssignableFrom(c) && walked(n)) {
+                return Kind.OBJECT; // a forge container that forwards to a field of its own: its fields are compared
+            }
             if (n.contains("Immutable") || n.contains("Unmodifiable")) {
                 return Kind.LEAF;
             }
@@ -1174,6 +1199,8 @@ final class ForkUndoMeasure {
         private long mDraws1;
         private byte[] mRng1;
         private String mStatics1;
+        private String mIds1;
+        private String mPins1;
         private List<Map<String, Integer>> mLoops1;
         private int mLog1;
         private List<String> mPlayed;
@@ -1205,6 +1232,11 @@ final class ForkUndoMeasure {
             }
             mMarkNs += markNs;
             mStatics1 = AnvilUndo.staticsText(); // after the mark, which is what brings the list of counters up to date
+            mIds1 = idCounters();
+            mPins1 = String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(game));
+            if (MAIN_PERTURB) {
+                MyRandom.setRandom(new java.util.Random(seed * 1000003L + events));
+            }
             mRowHead = "main," + seed + "," + events + "," + ph.getTurn() + ","
                     + (ph.getPhase() == null ? "" : ph.getPhase().name()) + "," + game.getStack().size() + ","
                     + mMark.objectCount() + "," + markNs;
@@ -1241,6 +1273,14 @@ final class ForkUndoMeasure {
             final boolean loopDiff = !mLoops1.equals(RunawayLoop.snapshot(game));
             final boolean logDiff = game.getGameLog().size() != mLog1;
             final List<String> staticDiff = staticsChanged(mStatics1, AnvilUndo.staticsText());
+            for (final String name : staticsChanged(mIds1, idCounters())) {
+                if (!staticDiff.contains(name)) {
+                    staticDiff.add(name);
+                }
+            }
+            if (!mPins1.equals(String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(game)))) {
+                staticDiff.add("TokenInfo.pins");
+            }
             mMeasured++;
             final int[] k = mKinds.computeIfAbsent(mKind, x -> new int[4]);
             k[0]++;
@@ -1304,6 +1344,34 @@ final class ForkUndoMeasure {
             mSeen.clear();
         }
 
+        /**
+         * The engine's id counters by name, read here and not through the undo: a counter the undo does not know
+         * of is then still compared. A class that is renamed upstream reads as "missing", which is a difference
+         * from nothing and so never a silent pass of a counter that moved.
+         */
+        private static final String[] ID_COUNTERS = { "forge.game.Game#maxId", "forge.game.spellability.SpellAbility#maxId",
+                "forge.game.spellability.SpellAbilityStackInstance#maxId", "forge.game.trigger.Trigger#maxId",
+                "forge.game.staticability.StaticAbility#maxId", "forge.game.replacement.ReplacementEffect#maxId",
+                "forge.game.combat.CombatView#nextId" };
+
+        private static String idCounters() {
+            final StringBuilder sb = new StringBuilder();
+            for (final String name : ID_COUNTERS) {
+                final int at = name.indexOf('#');
+                final String shortName = name.substring(name.lastIndexOf('.', at) + 1, at) + "." + name.substring(at + 1);
+                String value;
+                try {
+                    final Field f = Class.forName(name.substring(0, at)).getDeclaredField(name.substring(at + 1));
+                    f.setAccessible(true);
+                    value = String.valueOf(f.get(null));
+                } catch (final ReflectiveOperationException | RuntimeException e) {
+                    value = "missing" + System.nanoTime();
+                }
+                sb.append(sb.length() == 0 ? "" : " ").append(shortName).append('=').append(value);
+            }
+            return sb.toString();
+        }
+
         private static void damage(final Game game) {
             final List<String> kinds = Arrays.asList(MAIN_DAMAGE.split(","));
             if (kinds.contains("rng")) {
@@ -1338,7 +1406,7 @@ final class ForkUndoMeasure {
         }
 
         private void mainReplayed(final Game game, final boolean ended) {
-            final boolean same = !ended && mPlayed.equals(ForkFidelityCheck.digest(game, true));
+            final boolean same = !ended && (MAIN_PERTURB || mPlayed.equals(ForkFidelityCheck.digest(game, true)));
             mReplayed++;
             final int[] k = mKinds.computeIfAbsent(mKind, x -> new int[4]);
             k[2]++;
@@ -1379,6 +1447,8 @@ final class ForkUndoMeasure {
                 mEndedInStep++;
                 mRowHead = null;
                 mainFinish("");
+            } else if (MAIN_PERTURB) {
+                mainReplayed(game, false); // the replay is the game's own play, and the game ended in it
             } else {
                 mEndedInReplay++;
                 mainReplayed(game, true);
@@ -1672,6 +1742,7 @@ final class ForkUndoMeasure {
             }
             if (MAIN_EVERY > 0) {
                 sb.append(",\"main\":{\"every\":").append(MAIN_EVERY)
+                        .append(",\"perturbed\":").append(MAIN_PERTURB)
                         .append(",\"events\":").append(events)
                         .append(",\"attempts\":").append(mAttempts)
                         .append(",\"markFailed\":").append(mMarkFailed)

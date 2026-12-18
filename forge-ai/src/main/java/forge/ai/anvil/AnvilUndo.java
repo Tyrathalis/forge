@@ -21,7 +21,14 @@ import java.util.concurrent.atomic.AtomicLong;
 import forge.ai.PlayerControllerAi;
 import forge.ai.RunawayLoop;
 import forge.game.Game;
+import forge.game.card.token.TokenInfo;
+import forge.game.combat.CombatView;
 import forge.game.player.Player;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.spellability.SpellAbility;
+import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.staticability.StaticAbility;
+import forge.game.trigger.Trigger;
 import forge.game.undo.GameMemento;
 import forge.util.MyRandom;
 
@@ -32,6 +39,7 @@ import forge.util.MyRandom;
  * A mark is upstream's {@link GameMemento} of the game, taken bare, with what the memento leaves out saved beside
  * it: the random stream, the static counters of the walked classes (the ids that abilities, triggers and stack
  * entries are given), the length of the game log, the heuristic's loop counts ({@link RunawayLoop}) and, through
+ * the token art pins of the game ({@code TokenInfo}), and, through
  * the memento's walk of forge.ai, each heuristic controller with its AiController and card memory. The memento
  * puts a hash container's table size back with its contents, so that a set or map iterates after the undo as it
  * did at the mark; an undo is not clean where it could not. The human
@@ -39,8 +47,15 @@ import forge.util.MyRandom;
  * rebuilds every view and drops the human history.
  *
  * Not saved: the event bus's subscribers and whatever they have recorded, the match, the bridge's classes
- * (forge.ai.anvil) and the simulation's (forge.ai.simulation), which the memento keeps by reference, and what a
- * seat has been shown. A caller that records a game says so itself when an action is undone.
+ * (forge.ai.anvil, a bridge controller's own fields among them) and the simulation's (forge.ai.simulation, with
+ * the flat Monte Carlo opponent's static plans), which the memento keeps by reference, and what a seat has been
+ * shown. A caller that records a game says so itself when an action is undone.
+ *
+ * The id counters are the JVM's, so an undo takes back ids that anything made during the undone stretch still
+ * holds: a copy of the game that outlives the undo, or a second game in the JVM, would see them given out again.
+ *
+ * Where the caller stands when it undoes is the caller's matter. The undo restores state and unwinds nothing: the
+ * engine code that runs next sees the marked game.
  *
  * An undo that reports false left the game in a state that is not proved to be the marked one, and the caller
  * voids the game.
@@ -63,11 +78,13 @@ public final class AnvilUndo {
         private final Object[] staticValues;
         private final int logSize;
         private final List<Map<String, Integer>> loops;
+        private final Map<String, String> tokenPins;
         /** Why the last {@link AnvilUndo#undo} to this mark was not clean; empty when it was. */
         public final List<String> problems = new ArrayList<>();
 
         private Mark(final Game game, final GameMemento memento, final byte[] rng, final Field[] staticFields,
-                final Object[] staticValues, final int logSize, final List<Map<String, Integer>> loops) {
+                final Object[] staticValues, final int logSize, final List<Map<String, Integer>> loops,
+                final Map<String, String> tokenPins) {
             this.game = game;
             this.memento = memento;
             this.rng = rng;
@@ -75,6 +92,7 @@ public final class AnvilUndo {
             this.staticValues = staticValues;
             this.logSize = logSize;
             this.loops = loops;
+            this.tokenPins = tokenPins;
         }
 
         /** The objects the memento holds, for a report of the mark's size. */
@@ -99,8 +117,8 @@ public final class AnvilUndo {
             // after the capture, so that the classes of this game's objects are known
             final Field[] fields = staticFields();
             return new Mark(game, m, saveRandom(), fields, readStatics(fields), game.getGameLog().size(),
-                    RunawayLoop.snapshot(game));
-        } catch (final RuntimeException | OutOfMemoryError e) {
+                    RunawayLoop.snapshot(game), TokenInfo.snapshotPins(game));
+        } catch (final Throwable e) {
             MARK_FAILURES.incrementAndGet();
             System.err.println("[anvil-undo] mark failed: " + e);
             return null;
@@ -127,9 +145,15 @@ public final class AnvilUndo {
                 mark.problems.add("game log has " + mark.game.getGameLog().size() + " entries, not " + mark.logSize);
             }
             writeStatics(mark.staticFields, mark.staticValues, mark.problems);
+            // a counter of a class no capture had seen at the mark was not saved, and is not known to be unmoved
+            final Field[] now = staticFields();
+            for (int i = mark.staticFields.length; i < now.length; i++) {
+                mark.problems.add("a counter found after the mark: " + now[i]);
+            }
             RunawayLoop.restore(mark.game, mark.loops);
+            TokenInfo.restorePins(mark.game, mark.tokenPins);
             MyRandom.setRandom(loadRandom(mark.rng));
-        } catch (final RuntimeException | OutOfMemoryError e) {
+        } catch (final Throwable e) {   // whatever it is, the game is not known to be the marked one
             mark.problems.add("undo failed: " + e);
         }
         if (!mark.problems.isEmpty()) {
@@ -189,8 +213,18 @@ public final class AnvilUndo {
     private static final Set<Class<?>> STATIC_DONE = Collections.newSetFromMap(new IdentityHashMap<>());
     private static final List<Field> STATIC_FIELDS = new ArrayList<>();
 
+    /**
+     * The classes that hand out ids from a static counter. They are named, and not only found among the classes a
+     * capture has seen, because the first object of one may be made after a mark: a counter found only then is
+     * not in the mark, and {@link #undo} reports it.
+     */
+    private static final Class<?>[] COUNTERS = { Game.class, SpellAbility.class, SpellAbilityStackInstance.class,
+            Trigger.class, StaticAbility.class, ReplacementEffect.class, CombatView.class };
+
     private static Field[] staticFields() {
-        for (final Class<?> c : GameMemento.classesSeen()) {
+        final List<Class<?>> classes = new ArrayList<>(Arrays.asList(COUNTERS));
+        classes.addAll(GameMemento.classesSeen());
+        for (final Class<?> c : classes) {
             if (!STATIC_DONE.add(c)) {
                 continue;
             }

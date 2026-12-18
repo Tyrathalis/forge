@@ -107,4 +107,87 @@ public class AnvilUndoTest extends AITest {
         AssertJUnit.assertEquals(before, state(game));
         AssertJUnit.assertEquals(first, play(game, 6));
     }
+
+    // ---- what an Opus instance's review of the first proof found the undo to leave (12-17)
+
+    @Test
+    public void theIdCountersAreNamedBeforeAnyObjectOfTheirClassIsSeen() {
+        final String statics = AnvilUndo.staticsText();
+        for (final String name : new String[] { "Game.maxId", "SpellAbility.maxId", "SpellAbilityStackInstance.maxId",
+                "Trigger.maxId", "StaticAbility.maxId", "ReplacementEffect.maxId", "CombatView.nextId" }) {
+            AssertJUnit.assertTrue(name + " in " + statics, statics.contains(name + "="));
+        }
+    }
+
+    @Test
+    public void aStackEntryMadeAfterTheMarkGivesItsIdBack() throws Exception {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCards("Mountain", 2, p);
+        final Card shock = addCardToZone("Shock", p, ZoneType.Hand);
+        final java.lang.reflect.Field maxId =
+                forge.game.spellability.SpellAbilityStackInstance.class.getDeclaredField("maxId");
+        maxId.setAccessible(true);
+        final int before = maxId.getInt(null);
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+        final forge.game.spellability.SpellAbility sa = shock.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        sa.resetTargets();
+        sa.getTargets().add(game.getPlayers().get(0));
+        game.getStack().add(sa);
+        AssertJUnit.assertTrue("a stack entry took an id", maxId.getInt(null) > before);
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        AssertJUnit.assertEquals(before, maxId.getInt(null));
+        AssertJUnit.assertEquals(0, game.getStack().size());
+    }
+
+    @Test
+    public void dividedAmountsAndTargetControllersGoBackWithTheTargets() throws Exception {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        final Card c = addCardToZone("Shock", p, ZoneType.Hand);
+        final Card bear = addCard("Grizzly Bears", opp);
+        final forge.game.spellability.SpellAbility sa = c.getFirstSpellAbility();
+        sa.resetTargets();
+        sa.getTargets().add(opp);
+        sa.getTargets().addDividedAllocation(opp, 2);
+        final java.lang.reflect.Field controllers =
+                forge.game.spellability.TargetChoices.class.getDeclaredField("cardControllers");
+        controllers.setAccessible(true);
+
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+        sa.getTargets().addDividedAllocation(opp, 5);
+        sa.getTargets().add(bear);
+        sa.getTargets().addDividedAllocation(bear, 1);
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+
+        AssertJUnit.assertEquals(1, sa.getTargets().size());
+        AssertJUnit.assertEquals(Integer.valueOf(2), sa.getTargets().getDividedValue(opp));
+        AssertJUnit.assertNull(sa.getTargets().getDividedValue(bear));
+        AssertJUnit.assertEquals(2, sa.getTargets().getTotalDividedValue());
+        AssertJUnit.assertTrue(((java.util.Map<?, ?>) controllers.get(sa.getTargets())).isEmpty());
+    }
+
+    @Test
+    public void aTextChangeHeldAtTheMarkOutlivesTheUndo() {
+        final List<String> ends = new ArrayList<>();
+        for (final boolean undo : new boolean[] { false, true }) {
+            final Game game = initAndCreateGame();
+            final Card c = addCard("Raging Goblin", game.getPlayers().get(1));
+            c.addChangedTextColorWord("Red", "Blue", 1000L, 0);
+            if (undo) {
+                final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+                c.addChangedTextColorWord("Green", "White", 2000L, 0);
+                AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+                AssertJUnit.assertEquals("{Red=Blue}", String.valueOf(c.getChangedTextColorWords()));
+            }
+            // the game goes on: a third change comes, then the first one ends
+            c.addChangedTextColorWord("Black", "Green", 3000L, 0);
+            final String afterAdd = String.valueOf(new java.util.TreeMap<>(c.getChangedTextColorWords()));
+            c.removeChangedTextColorWord(1000L, 0);
+            ends.add(afterAdd + " then " + new java.util.TreeMap<>(c.getChangedTextColorWords()));
+        }
+        AssertJUnit.assertEquals("the undone game goes on as the game never marked", ends.get(0), ends.get(1));
+    }
 }
