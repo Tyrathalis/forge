@@ -692,4 +692,96 @@ public class GameMementoTest {
         assertEquals(GameMemento.hashTableSize(set), size);
         assertTrue(m.inexact.isEmpty(), m.inexact.toString());
     }
+
+    @Test
+    public void anIdentityMapIsPutBackSlotBySlot() {
+        for (final boolean chained : new boolean[] { false, true }) {
+            final Model.Box box = new Model.Box();
+            final IdentityHashMap<Object, Object> map = new IdentityHashMap<>();
+            box.held = map;
+            final List<Object> keys = new ArrayList<>();
+            for (int i = 0; i < 300; i++) {
+                keys.add(new Object());
+                map.put(keys.get(i), "v" + i);
+            }
+            for (int i = 0; i < 300; i += 3) {
+                map.remove(keys.get(i)); // removals close probe runs up, so the layout is not one a refill gives
+            }
+            final List<Object> before = new ArrayList<>(map.keySet());
+            final int size = GameMemento.hashTableSize(map);
+            final GameMemento m = chained ? new GameMemento.Recorder().capture(box) : GameMemento.capture(box);
+            for (int i = 0; i < 300; i += 3) {
+                map.put(keys.get(i), "again");
+            }
+            for (int i = 0; i < 3000; i++) {
+                map.put(new Object(), "more");
+            }
+            assertTrue(m.restore());
+            assertTrue(m.inexact.isEmpty(), m.inexact.toString());
+            assertEquals(map.size(), 200);
+            assertEquals(GameMemento.hashTableSize(map), size);
+            final List<Object> after = new ArrayList<>(map.keySet());
+            assertEquals(after.size(), before.size());
+            for (int i = 0; i < before.size(); i++) {
+                assertTrue(after.get(i) == before.get(i), "slot order at " + i);
+            }
+            assertEquals(map.get(keys.get(1)), "v1");
+        }
+    }
+
+    @Test
+    public void aForwardingContainerOfTheGameIsRestoredFieldByField() {
+        for (final boolean chained : new boolean[] { false, true }) {
+            final Model.Box box = new Model.Box();
+            final Model.Choices choices = new Model.Choices();
+            box.held = choices;
+            choices.add("a");
+            choices.amounts.put("a", 2);
+            final Model.Words words = new Model.Words();
+            choices.words = words;
+            words.change("Red", "Blue");
+            final GameMemento m = chained ? new GameMemento.Recorder().capture(box) : GameMemento.capture(box);
+            choices.add("b");
+            choices.amounts.put("a", 5);
+            choices.amounts.put("b", 1);
+            words.change("Green", "White");
+            assertTrue(m.restore());
+            assertTrue(m.problems.isEmpty(), m.problems.toString());
+            assertEquals(new ArrayList<>(choices), List.of("a"));
+            assertEquals(choices.amounts, Map.of("a", 2));
+            assertEquals(new HashMap<>(words), Map.of("Red", "Blue"));
+            words.change("Black", "Green"); // the table behind the cache must still hold the first change
+            assertEquals(new HashMap<>(words), Map.of("Red", "Blue", "Black", "Green"));
+        }
+    }
+
+    @Test
+    public void anIdentityMapWhoseProbeRunWrappedKeepsItsOrder() {
+        // three keys that hash to the last slot of a table of 32: the second and third wrap to its start, and the
+        // same three put back in iteration order would land in other slots
+        final List<Object> last = new ArrayList<>();
+        while (last.size() < 3) {
+            final Object o = new Object();
+            final int h = System.identityHashCode(o);
+            if ((((h << 1) - (h << 8)) & 63) == 62) {
+                last.add(o);
+            }
+        }
+        final Model.Box box = new Model.Box();
+        final IdentityHashMap<Object, Object> map = new IdentityHashMap<>();
+        box.held = map;
+        for (final Object o : last) {
+            map.put(o, "v");
+        }
+        final List<Object> before = new ArrayList<>(map.keySet());
+        assertTrue(before.get(0) == last.get(1) && before.get(2) == last.get(0), "the run wrapped");
+        final GameMemento m = GameMemento.capture(box);
+        map.put(new Object(), "more");
+        assertTrue(m.restore());
+        assertTrue(m.inexact.isEmpty(), m.inexact.toString());
+        final List<Object> after = new ArrayList<>(map.keySet());
+        for (int i = 0; i < 3; i++) {
+            assertTrue(after.get(i) == before.get(i), "order at " + i);
+        }
+    }
 }

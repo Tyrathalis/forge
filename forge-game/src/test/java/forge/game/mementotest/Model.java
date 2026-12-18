@@ -142,4 +142,43 @@ public final class Model {
     public static class Box {
         public Object held;
     }
+
+    /** A list with amounts beside it, as TargetChoices has its divided amounts beside its targets. */
+    public static class Choices extends com.google.common.collect.ForwardingList<String> {
+        private final java.util.List<String> list = new java.util.ArrayList<>();
+        public final java.util.Map<String, Integer> amounts = new java.util.HashMap<>();
+        public Words words;
+
+        @Override
+        protected java.util.List<String> delegate() {
+            return list;
+        }
+    }
+
+    /** A map that is a cache of a table and is rebuilt from it when dirty, as CardChangedWords is. */
+    public static class Words extends com.google.common.collect.ForwardingMap<String, String> {
+        private final java.util.Map<String, String> table = new java.util.TreeMap<>();
+        private boolean dirty;
+        private java.util.Map<String, String> cache = new java.util.HashMap<>();
+
+        public void change(final String from, final String to) {
+            table.put(from, to);
+            dirty = true;
+        }
+
+        @Override
+        public void clear() {
+            super.clear();
+            table.clear();
+        }
+
+        @Override
+        protected java.util.Map<String, String> delegate() {
+            if (dirty) {
+                cache = new java.util.HashMap<>(table);
+                dirty = false;
+            }
+            return cache;
+        }
+    }
 }

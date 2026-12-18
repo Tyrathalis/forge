@@ -355,6 +355,7 @@ public final class GameMemento {
                     final Map<Object, Object> m = (Map<Object, Object>) c;
                     final Object[] kv = ((SeqSnap) snap).items;
                     final TableSize size = sizeIn(kv);
+                    if (size == LAYOUT) { restoreLayout(c, kv); break; }
                     final int n = size == null ? kv.length : kv.length - 1;
                     final boolean sized = size == null || HashTables.size(m) == size.n;
                     if (sized && sameMap(m, kv, n)) { break; }
@@ -403,6 +404,7 @@ public final class GameMemento {
                     final Collection<Object> col = (Collection<Object>) c;
                     final Object[] items = ((SeqSnap) snap).items;
                     final TableSize size = sizeIn(items);
+                    if (size == LAYOUT) { restoreLayout(c, items); break; }
                     final int n = size == null ? items.length : items.length - 1;
                     final boolean sized = size == null || HashTables.size(col) == size.n;
                     if (sized && sameElements(col, items, n)) { break; }
@@ -447,6 +449,11 @@ public final class GameMemento {
     // recorded and the restore is as it was. Every restore of a container then checks that the container iterates
     // as the capture saw it, and notes one that does not in {@link #inexact}.
 
+    // An IdentityHashMap probes linearly, so the same entries put back in iteration order need not land in the
+    // slots they had (a run that wrapped past the end of the table does not). Its snapshot is therefore its table,
+    // slot by slot, ended by LAYOUT, and a restore gives it a copy of that table.
+    private static final Object LAYOUT = new TableSize(0);
+
     /** The last item of a hash container's snapshot: the length of its table. One instance per length. */
     private static final class TableSize {
         final int n;
@@ -460,6 +467,20 @@ public final class GameMemento {
 
     private static TableSize sizeIn(Object[] items) {
         return items.length > 0 && items[items.length - 1] instanceof TableSize t ? t : null;
+    }
+
+    /** Restores a container whose snapshot is an IdentityHashMap's table; notes it where it could not. */
+    private void restoreLayout(Object c, Object[] items) {
+        final int n = items.length - 1;
+        final Object[] now = HashTables.identityTable(c);
+        if (now != null && now.length == n) {
+            boolean same = true;
+            for (int i = 0; i < n; i++) { if (now[i] != items[i]) { same = false; break; } }
+            if (same) { return; }
+        }
+        if (now == null || !HashTables.setIdentityTable(c, Arrays.copyOf(items, n))) {
+            inexact.add("table of " + c.getClass().getName());
+        }
     }
 
     /** The table size of a hash container as a snapshot item, or null for a container that has none to record. */
@@ -481,10 +502,11 @@ public final class GameMemento {
         private static final Field HS_MAP = field(HashSet.class, "map");
         private static final Field SFM_MAP = field(SET_FROM_MAP, "m");
         private static final Field IHM_TABLE = field(IdentityHashMap.class, "table");
+        private static final Field IHM_SIZE = field(IdentityHashMap.class, "size");
         private static final Field CHM_TABLE = field(ConcurrentHashMap.class, "table");
         private static final Field CHM_SIZECTL = field(ConcurrentHashMap.class, "sizeCtl");
         private static final boolean UTIL = HM_TABLE != null && HM_THRESHOLD != null && HS_MAP != null
-                && SFM_MAP != null && IHM_TABLE != null;
+                && SFM_MAP != null && IHM_TABLE != null && IHM_SIZE != null;
         private static final boolean CONCURRENT = CHM_TABLE != null && CHM_SIZECTL != null;
 
         private static Field field(Class<?> c, String name) {
@@ -497,17 +519,45 @@ public final class GameMemento {
             }
         }
 
+        /** A HashMap or a subclass that keeps HashMap's order: not a LinkedHashMap, which iterates as it was filled. */
+        private static boolean hashed(Object m) {
+            return m instanceof HashMap && !(m instanceof LinkedHashMap);
+        }
+
         /** The map whose table decides the container's order: itself, or the one a set is made of. */
         private static Object tableOwner(Object c) throws IllegalAccessException {
             final Class<?> k = c.getClass();
-            if (k == HashMap.class || k == IdentityHashMap.class) { return UTIL ? c : null; }
+            if (hashed(c) || k == IdentityHashMap.class) { return UTIL ? c : null; }
             if (k == ConcurrentHashMap.class) { return CONCURRENT ? c : null; }
             if (!UTIL) { return null; }
-            final Object m = k == HashSet.class ? HS_MAP.get(c) : k == SET_FROM_MAP ? SFM_MAP.get(c) : null;
+            final Object m = c instanceof HashSet ? HS_MAP.get(c) : k == SET_FROM_MAP ? SFM_MAP.get(c) : null;
             if (m == null) { return null; }
             final Class<?> mk = m.getClass();
-            return mk == HashMap.class || mk == IdentityHashMap.class || (mk == ConcurrentHashMap.class && CONCURRENT)
-                    ? m : null;
+            return hashed(m) || mk == IdentityHashMap.class || (mk == ConcurrentHashMap.class && CONCURRENT) ? m : null;
+        }
+
+        /** The table of an IdentityHashMap, or of a set made of one; null for any other container. */
+        static Object[] identityTable(Object c) {
+            try {
+                final Object m = tableOwner(c);
+                return m instanceof IdentityHashMap ? (Object[]) IHM_TABLE.get(m) : null;
+            } catch (IllegalAccessException | RuntimeException e) {
+                return null;
+            }
+        }
+
+        static boolean setIdentityTable(Object c, Object[] table) {
+            try {
+                final Object m = tableOwner(c);
+                if (!(m instanceof IdentityHashMap)) { return false; }
+                int size = 0;
+                for (int i = 0; i < table.length; i += 2) { if (table[i] != null) { size++; } }
+                IHM_TABLE.set(m, table);
+                IHM_SIZE.setInt(m, size);
+                return true;
+            } catch (IllegalAccessException | RuntimeException e) {
+                return false;
+            }
         }
 
         static int size(Object c) {
@@ -618,6 +668,7 @@ public final class GameMemento {
         final boolean isMap = Map.class.isAssignableFrom(c), isMulti = Multimap.class.isAssignableFrom(c),
                 isTable = Table.class.isAssignableFrom(c), isCol = Collection.class.isAssignableFrom(c);
         if (isMap || isMulti || isTable || isCol) {
+            if (forwardsToItsOwn(c)) { return Kind.OBJECT; }
             if (n.contains("Immutable") || n.contains("Unmodifiable")) { return Kind.LEAF; }
             // JDK/Guava view classes (keySet(), subList(), ...) would write through to their backing store.
             // A nested class that owns its contents is a container like any other.
@@ -635,6 +686,21 @@ public final class GameMemento {
         for (String s : SKIP) { if (n.startsWith(s)) { return Kind.LEAF; } }
         for (String p : WALK) { if (n.startsWith(p)) { return Kind.OBJECT; } }
         return Kind.LEAF;
+    }
+
+    /**
+     * Anvil (O-095): a walked class that is a Guava Forwarding container keeps its contents in a field, and often
+     * more beside it (TargetChoices' divided amounts and controllers, CardChangedWords' table behind its cache,
+     * CardZoneTable's last-known states). Restored through its interface it lost what the interface does not show,
+     * and CardChangedWords.clear() emptied the table the map is made from. Its fields are walked instead, and
+     * the container it forwards to is restored as the container it is.
+     */
+    private static boolean forwardsToItsOwn(Class<?> c) {
+        if (!com.google.common.collect.ForwardingObject.class.isAssignableFrom(c)) { return false; }
+        final String n = c.getName();
+        for (String s : SKIP) { if (n.startsWith(s)) { return false; } }
+        for (String p : WALK) { if (n.startsWith(p)) { return true; } }
+        return false;
     }
 
     /**
@@ -1113,6 +1179,19 @@ public final class GameMemento {
         private Snap snapSequence(Node n, Kind k) {
             final Object o = n.obj;
             sn = 0;
+            final Object[] slots = k == Kind.MAP || k == Kind.COLLECTION ? HashTables.identityTable(o) : null;
+            if (slots != null) {   // Anvil (O-095): an IdentityHashMap, or a set made of one, as its table
+                for (Object x : slots) { putSeq(x); }
+                if (sn == sRefs.length) { sRefs = Arrays.copyOf(sRefs, sn * 2); }
+                sRefs[sn++] = LAYOUT;
+                highWater = Math.max(highWater, sn);
+                if (n.snap instanceof SeqSnap prev && sameItems(prev.items, sRefs, sn)) {
+                    lastReused++;
+                    return prev;
+                }
+                lastAllocated++;
+                return new SeqSnap(Arrays.copyOf(sRefs, sn));
+            }
             switch (k) {
                 case ARRAY:
                     for (Object x : (Object[]) o) { putSeq(x); }
