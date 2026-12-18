@@ -257,7 +257,10 @@ final class V2Know {
         for (ZoneType z : ZONES) {
             for (int o = 0; o < n; o++) {
                 int i = 0;
-                for (Card c : seats.get(o).getCardsIn(z)) {
+                // with the permanents that are phased out: such a card is still where it was, and a seat that
+                // knew it has not lost it. The observation leaves it out while it is phased out, since the frame
+                // at interface version 4 has no word for it (registry O-163).
+                for (Card c : seats.get(o).getCardsIn(z, false)) {
                     now.put(c.getId(), new Object[] {z, o, i, c});
                     if (z == ZoneType.Library) {
                         libs.get(o).add(c.getId());
