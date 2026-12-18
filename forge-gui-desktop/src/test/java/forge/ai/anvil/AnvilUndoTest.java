@@ -170,6 +170,32 @@ public class AnvilUndoTest extends AITest {
     }
 
     @Test
+    public void aDisplayCardBuiltInsideAnUndoneStretchIsDroppedWithTheIdsItDrew() {
+        // Card.getCardForUi keeps the display card of a paper card in a static map, and building one draws
+        // ability ids. A view asks for it the first time a double-faced card moves. Kept across an undo it
+        // would hold ids the rewound counters hand out again, and the game that goes on would not draw them
+        // when it next needs the card (the two arms of the undo point's proof parted on this, 12-18).
+        final Game game = initAndCreateGame();
+        final Card c = addCard("Delver of Secrets", game.getPlayers().get(1));
+        final Card held = addCard("Raging Goblin", game.getPlayers().get(1));
+        final Card before = Card.getCardForUi(held.getPaperCard());
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+        final String statics = AnvilUndo.staticsText();
+        final int built = Card.uiCardCount();
+        Card.getCardForUi(c.getPaperCard());
+        AssertJUnit.assertEquals("the display card was not built here; the case needs a card no test has shown",
+                built + 1, Card.uiCardCount());
+        AssertJUnit.assertFalse("building it drew no id", statics.equals(AnvilUndo.staticsText()));
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        AssertJUnit.assertEquals(statics, AnvilUndo.staticsText());
+        AssertJUnit.assertSame("a display card built before the mark is kept", before,
+                Card.getCardForUi(held.getPaperCard()));
+        // the game that goes on builds it, and draws the ids the game never marked would
+        Card.getCardForUi(c.getPaperCard());
+        AssertJUnit.assertEquals(built + 1, Card.uiCardCount());
+    }
+
+    @Test
     public void aTextChangeHeldAtTheMarkOutlivesTheUndo() {
         final List<String> ends = new ArrayList<>();
         for (final boolean undo : new boolean[] { false, true }) {

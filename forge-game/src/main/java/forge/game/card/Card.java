@@ -7608,6 +7608,23 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
     }
 
     private static final Map<PaperCard, Card> cp2card = Maps.newHashMap();
+
+    /** Which display cards are built, for the undo of an action (forge.ai.anvil.AnvilUndo). Building one draws
+     *  ability ids. One built inside an undone action would keep ids that the rewound counters hand out again,
+     *  and the game would not build it, and draw its ids, when it next needs it. */
+    public static Object uiCardsSnapshot() {
+        return new java.util.HashSet<>(cp2card.keySet());
+    }
+
+    /** Drops the display cards built since the snapshot; those built before it stay as they are. */
+    public static void uiCardsRestore(Object snapshot) {
+        cp2card.keySet().retainAll((java.util.Set<?>) snapshot);
+    }
+
+    public static int uiCardCount() {
+        return cp2card.size();
+    }
+
     public static Card getCardForUi(IPaperCard pc) {
         if (pc instanceof PaperCard) {
             Card res = cp2card.get(pc);

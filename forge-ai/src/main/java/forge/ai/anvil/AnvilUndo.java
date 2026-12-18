@@ -22,6 +22,7 @@ import forge.ai.PlayerControllerAi;
 import forge.ai.AiCache;
 import forge.ai.RunawayLoop;
 import forge.game.Game;
+import forge.game.card.Card;
 import forge.game.card.token.TokenInfo;
 import forge.game.combat.CombatView;
 import forge.game.player.Player;
@@ -41,7 +42,8 @@ import forge.util.MyRandom;
  * it: the random stream, the static counters of the walked classes (the ids that abilities, triggers and stack
  * entries are given), the length of the game log, the heuristic's loop counts ({@link RunawayLoop}), its
  * cache of what it worked out since it last took priority ({@link AiCache}, one for the process),
- * the token art pins of the game ({@code TokenInfo}), and, through
+ * the token art pins of the game ({@code TokenInfo}), which display cards are built ({@code Card.getCardForUi},
+ * a static map whose cards drew ability ids when they were built), and, through
  * the memento's walk of forge.ai, each heuristic controller with its AiController and card memory. The memento
  * puts a hash container's table size back with its contents, so that a set or map iterates after the undo as it
  * did at the mark; an undo is not clean where it could not. The human
@@ -82,12 +84,13 @@ public final class AnvilUndo {
         private final List<Map<String, Integer>> loops;
         private final Map<String, String> tokenPins;
         private final Object aiCache;
+        private final Object uiCards;
         /** Why the last {@link AnvilUndo#undo} to this mark was not clean; empty when it was. */
         public final List<String> problems = new ArrayList<>();
 
         private Mark(final Game game, final GameMemento memento, final byte[] rng, final Field[] staticFields,
                 final Object[] staticValues, final int logSize, final List<Map<String, Integer>> loops,
-                final Map<String, String> tokenPins, final Object aiCache) {
+                final Map<String, String> tokenPins, final Object aiCache, final Object uiCards) {
             this.game = game;
             this.memento = memento;
             this.rng = rng;
@@ -97,6 +100,7 @@ public final class AnvilUndo {
             this.loops = loops;
             this.tokenPins = tokenPins;
             this.aiCache = aiCache;
+            this.uiCards = uiCards;
         }
 
         /** The objects the memento holds, for a report of the mark's size. */
@@ -121,7 +125,8 @@ public final class AnvilUndo {
             // after the capture, so that the classes of this game's objects are known
             final Field[] fields = staticFields();
             return new Mark(game, m, saveRandom(), fields, readStatics(fields), game.getGameLog().size(),
-                    RunawayLoop.snapshot(game), TokenInfo.snapshotPins(game), AiCache.snapshot());
+                    RunawayLoop.snapshot(game), TokenInfo.snapshotPins(game), AiCache.snapshot(),
+                    Card.uiCardsSnapshot());
         } catch (final Throwable e) {
             MARK_FAILURES.incrementAndGet();
             System.err.println("[anvil-undo] mark failed: " + e);
@@ -160,6 +165,10 @@ public final class AnvilUndo {
             // undone action answers a later question about another board, and skips the random draws of the
             // work it stands for
             AiCache.restore(mark.aiCache);
+            // a display card built inside the undone action drew ability ids that the counters, written back
+            // above, will hand out again; without it the game builds the card when it next needs it, as the game
+            // that never played the action does
+            Card.uiCardsRestore(mark.uiCards);
             // into the stream object, not in its place: the thread that started the game's thread holds the same
             // object, and so does any thread the game started before the mark
             MyRandom.restoreInPlace(loadRandom(mark.rng));
@@ -309,6 +318,6 @@ public final class AnvilUndo {
             out[i] = fields[i].getDeclaringClass().getSimpleName() + "." + fields[i].getName() + "=" + v[i];
         }
         Arrays.sort(out);
-        return String.join(" ", out);
+        return String.join(" ", out) + " Card.uiCards=" + Card.uiCardCount();
     }
 }
