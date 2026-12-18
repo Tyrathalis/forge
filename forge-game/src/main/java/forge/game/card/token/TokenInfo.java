@@ -37,10 +37,14 @@ public class TokenInfo {
     }
 
     // Anvil (O-095): the pins are state of a game kept outside it, so an undo of an action saves and restores them.
-    /** A copy of the game's pins, in their order; null when the game has none yet. */
+    /**
+     * A copy of the game's pins, sorted by token; null when the game has none yet. The pins are read and written by
+     * token only and nothing walks them, so their order in the table is not state of the game: a table that grew in
+     * an undone step holds the same pins in another order, and the copy does not show it.
+     */
     public static Map<String, String> snapshotPins(Game game) {
         final Map<String, String> pins = TOKEN_EDITION_PINS.get(game);
-        return pins == null ? null : new java.util.LinkedHashMap<>(pins);
+        return pins == null ? null : new java.util.TreeMap<>(pins);
     }
 
     /** Puts the game's pins back as {@link #snapshotPins} found them. */

@@ -190,4 +190,36 @@ public class AnvilUndoTest extends AITest {
         }
         AssertJUnit.assertEquals("the undone game goes on as the game never marked", ends.get(0), ends.get(1));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void theTokenPinsOfAGameGoBackThoughTheirTableGrew() throws Exception {
+        final Game game = initAndCreateGame();
+        final java.lang.reflect.Field f = forge.game.card.token.TokenInfo.class.getDeclaredField("TOKEN_EDITION_PINS");
+        f.setAccessible(true);
+        final java.util.Map<Game, java.util.Map<String, String>> all =
+                (java.util.Map<Game, java.util.Map<String, String>>) f.get(null);
+        final java.util.Map<String, String> pins = new java.util.concurrent.ConcurrentHashMap<>();
+        all.put(game, pins);
+        for (int i = 0; i < 11; i++) {
+            pins.put("token" + i, "SET" + i);
+        }
+        final String before = String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(game));
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+        for (int i = 11; i < 200; i++) {
+            pins.put("token" + i, "SET" + i); // the table grows, and does not shrink when it is emptied
+        }
+        pins.put("token3", "OTHER");
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        AssertJUnit.assertEquals(11, pins.size());
+        AssertJUnit.assertEquals(before, String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(game)));
+
+        final Game fresh = initAndCreateGame(); // a game with no pins at its mark has none after the undo
+        final AnvilUndo.Mark none = AnvilUndo.mark(fresh);
+        final java.util.Map<String, String> made = new java.util.concurrent.ConcurrentHashMap<>();
+        made.put("token", "SET");
+        all.put(fresh, made);
+        AssertJUnit.assertTrue(none.problems.toString(), AnvilUndo.undo(none));
+        AssertJUnit.assertNull(forge.game.card.token.TokenInfo.snapshotPins(fresh));
+    }
 }
