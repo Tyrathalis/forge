@@ -3,6 +3,7 @@ package forge.game.undo;
 import forge.game.mementotest.Model;
 import forge.game.mementotest.Model.Item;
 import forge.game.mementotest.Model.KeyedItem;
+import forge.game.mementotest.Model.Lazy;
 import forge.game.mementotest.Model.Root;
 import org.testng.AssertJUnit;
 import org.testng.annotations.Test;
@@ -516,5 +517,78 @@ public class GameMementoTest {
         AssertJUnit.assertTrue(mark.restore());                // and it can be used again
         AssertJUnit.assertEquals(before, fp(r));
         AssertJUnit.assertEquals(0, mark.deltaSize());
+    }
+
+    // ---- containers Guava builds: builder multimaps and what a memoizing supplier holds
+
+    private static String lazyFp(Lazy z, boolean tableMade, boolean bandsMade) {
+        final StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Item> e : z.added.entries()) {
+            sb.append("added ").append(e.getKey()).append("->#").append(e.getValue().id).append('=').append(e.getValue().value).append('\n');
+        }
+        for (java.util.Map.Entry<String, Item> e : z.keyed.entries()) {
+            sb.append("keyed ").append(e.getKey()).append("->#").append(e.getValue().id).append('=').append(e.getValue().value).append('\n');
+        }
+        if (tableMade) {
+            for (Item i : z.table.get()) { sb.append("table #").append(i.id).append('=').append(i.value).append('\n'); }
+        }
+        if (bandsMade) {
+            for (java.util.Map.Entry<String, Item> e : z.bands.get().entries()) {
+                sb.append("bands ").append(e.getKey()).append("->#").append(e.getValue().id).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static Object held(Object supplier) throws ReflectiveOperationException {
+        final java.lang.reflect.Field f = supplier.getClass().getDeclaredField("value");
+        f.setAccessible(true);
+        return f.get(supplier);
+    }
+
+    @Test
+    public void builderMultimapsAndWhatTheyAloneReachAreRestored() {
+        final Lazy z = new Lazy();
+        final Item only = new Item(1);                         // reachable through the multimap and nothing else
+        only.value = 10;
+        z.added.put("hand", only);
+        z.keyed.put("k", new Item(2));
+        final String before = lazyFp(z, false, false);
+        for (int pass = 0; pass < 2; pass++) {
+            final GameMemento.Recorder rec = new GameMemento.Recorder();
+            final GameMemento mark = pass == 0 ? GameMemento.capture(z) : rec.capture(z);
+            only.value = 99;
+            z.added.put("hand", new Item(3));
+            z.added.removeAll("hand");
+            z.added.put("graveyard", new Item(4));
+            z.keyed.clear();
+            if (pass == 1) { rec.capture(z); }
+            AssertJUnit.assertTrue(mark.restore());
+            AssertJUnit.assertTrue(mark.problems.toString(), mark.problems.isEmpty());
+            AssertJUnit.assertEquals(before, lazyFp(z, false, false));
+        }
+    }
+
+    @Test
+    public void aMemoizingSupplierGetsBackWhatItHeldAndWhetherItHadMadeAnything() throws ReflectiveOperationException {
+        for (int pass = 0; pass < 2; pass++) {
+            final Lazy z = new Lazy();
+            final Item first = new Item(1);
+            z.table.get().add(first);                          // table has made its list; bands has made nothing
+            final List<Item> made = z.table.get();
+            final String before = lazyFp(z, true, false);
+            final GameMemento.Recorder rec = new GameMemento.Recorder();
+            final GameMemento mark = pass == 0 ? GameMemento.capture(z) : rec.capture(z);
+            first.value = 7;
+            z.table.get().add(new Item(2));
+            z.bands.get().put("band", new Item(3));            // the supplier makes its multimap inside the step
+            if (pass == 1) { rec.capture(z); }
+            AssertJUnit.assertTrue(mark.restore());
+            AssertJUnit.assertTrue(mark.problems.toString(), mark.problems.isEmpty());
+            AssertJUnit.assertSame("the list the supplier had made is the one it holds again", made, held(z.table));
+            AssertJUnit.assertNull("a supplier that had made nothing holds nothing again", held(z.bands));
+            AssertJUnit.assertEquals(before, lazyFp(z, true, false));
+            AssertJUnit.assertTrue("and it makes an empty container when it is next asked", z.bands.get().isEmpty());
+        }
     }
 }

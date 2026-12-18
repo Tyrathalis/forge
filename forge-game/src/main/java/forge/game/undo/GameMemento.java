@@ -204,7 +204,8 @@ public final class GameMemento {
 
         ClassInfo(Class<?> c) {
             final List<Field> out = new ArrayList<>();
-            for (Class<?> t = c; t != null && t.getName().startsWith("forge."); t = t.getSuperclass()) {
+            for (Class<?> t = c; t != null && (t.getName().startsWith("forge.") || isMemoizingSupplier(t));
+                    t = t.getSuperclass()) {
                 for (Field f : t.getDeclaredFields()) {
                     if (Modifier.isStatic(f.getModifiers())) { continue; }
                     f.setAccessible(true);
@@ -470,9 +471,10 @@ public final class GameMemento {
                 isTable = Table.class.isAssignableFrom(c), isCol = Collection.class.isAssignableFrom(c);
         if (isMap || isMulti || isTable || isCol) {
             if (n.contains("Immutable") || n.contains("Unmodifiable")) { return Kind.LEAF; }
-            // JDK/Guava view classes (keySet(), subList(), ...) would write through to their backing store
+            // JDK/Guava view classes (keySet(), subList(), ...) would write through to their backing store.
+            // A nested class that owns its contents is a container like any other.
             if ((n.startsWith("java.util.") || n.startsWith("com.google.common.")) && n.contains("$")
-                    && !n.contains("Synchronized")) {
+                    && !n.contains("Synchronized") && !ownsItsContents(n)) {
                 return Kind.LEAF;
             }
             if (isMap) { return Kind.MAP; }
@@ -480,10 +482,29 @@ public final class GameMemento {
             if (isTable) { return Kind.TABLE; }
             return Kind.COLLECTION;
         }
+        if (isMemoizingSupplier(c)) { return Kind.OBJECT; }
         if (c.isAnonymousClass() || c.isSynthetic() || n.contains("$$")) { return Kind.LEAF; } // closures
         for (String s : SKIP) { if (n.startsWith(s)) { return Kind.LEAF; } }
         for (String p : WALK) { if (n.startsWith(p)) { return Kind.OBJECT; } }
         return Kind.LEAF;
+    }
+
+    /**
+     * Nested JDK/Guava container classes that are no view of another container: a multimap from MultimapBuilder or
+     * Multimaps.newXxxMultimap (Zone.cardsAddedThisTurn, KeywordCollection.map, Phase.untilMap, ...).
+     */
+    private static boolean ownsItsContents(String n) {
+        return n.startsWith("com.google.common.collect.Multimaps$Custom");
+    }
+
+    /**
+     * A Guava memoizing supplier holds the container it made (all of Combat's tables, SpellAbility.pipsToReduce).
+     * It is walked as an object of its own fields, so a restore puts back both what it holds and whether it has
+     * made anything yet.
+     */
+    private static boolean isMemoizingSupplier(Class<?> c) {
+        final String n = c.getName();
+        return n.startsWith("com.google.common.base.Suppliers$") && n.contains("Memoizing");
     }
 
     private static ClassInfo infoOf(Class<?> c) {

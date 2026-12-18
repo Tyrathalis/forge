@@ -1,8 +1,13 @@
 package forge.game.mementotest;
 
 import com.google.common.collect.ArrayListMultimap;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Multimap;
+import com.google.common.collect.MultimapBuilder;
+import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Table;
 
 import java.util.ArrayList;
@@ -51,6 +56,19 @@ public final class Model {
             if (armed) { throw new IllegalStateException("boom"); }
             return super.iterator();
         }
+    }
+
+    /**
+     * The containers the engine builds through Guava: multimaps from MultimapBuilder (Zone.cardsAddedThisTurn,
+     * KeywordCollection.map) and containers behind a memoizing supplier (Combat's tables). An Item can be reachable
+     * through one of them alone.
+     */
+    public static final class Lazy {
+        public final ListMultimap<String, Item> added = MultimapBuilder.treeKeys().arrayListValues().build();
+        public final SetMultimap<String, Item> keyed = MultimapBuilder.hashKeys().linkedHashSetValues().build();
+        public final Supplier<List<Item>> table = Suppliers.memoize(ArrayList::new);
+        public final Supplier<Multimap<String, Item>> bands =
+                Suppliers.memoize(() -> com.google.common.collect.Multimaps.synchronizedMultimap(ArrayListMultimap.create()));
     }
 
     public static final class Root {
