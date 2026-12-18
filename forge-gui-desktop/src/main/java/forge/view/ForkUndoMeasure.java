@@ -39,6 +39,8 @@ import com.google.common.collect.Table;
 import com.google.common.eventbus.Subscribe;
 
 import forge.ai.AiCardMemory;
+import forge.ai.RunawayLoop;
+import forge.ai.anvil.AnvilUndo;
 import forge.ai.simulation.GameCopier;
 import forge.game.CardTraitBase;
 import forge.game.Game;
@@ -76,6 +78,14 @@ import forge.util.MyRandom;
  * stream is saved before the copy and put back after it.</li>
  * <li>{@code -Dforkcheck.copydiff=on}: where the forkcheck makes its copy, the copy is compared with the mainline
  * field by field, walking both games in parallel.</li>
+ * <li>{@code -Dforkcheck.undo.main=N}: the proof of Anvil's undo of an action ({@code AnvilUndo}, O-095), in the
+ * mainline itself. At every Nth priority ask that no step is in flight at, the game is marked, a step of one, two
+ * or three priority asks (by turns) is played by the game's own controllers, and the step is undone. The game is
+ * then compared with the snapshot taken at the mark, and the random stream, the static counters, the log's
+ * length and the heuristic's loop counts with what they were. The step then plays again, as the game's own
+ * play: the state it reaches is compared, by the hidden digest, with the state the undone play reached, and the
+ * mainline goes on from there. With N of 1 every step of the game is played, undone and played again. A game
+ * whose undo is exact plays the game the baseline plays, so its trace hashes are the baseline's.</li>
  * </ul>
  *
  * The snapshot walks what the memento walks, by the memento's own rule, and then goes on into what the memento
@@ -123,7 +133,15 @@ final class ForkUndoMeasure {
      * whether that is what carries a copy's play into the mainline.
      */
     static final boolean UNSHARE = "on".equals(System.getProperty("forkcheck.undo.real.unshare"));
-    static final boolean ANY = NOOP || REAL_EVERY > 0 || COPYDIFF;
+    static final int MAIN_EVERY = Integer.getInteger("forkcheck.undo.main", 0);
+    /**
+     * The control of the mainline proof: {@code -Dforkcheck.undo.main.damage=rng,static,memory,log} changes, after
+     * each undo and before the comparison, the kinds of state it names (a draw from the random stream, an ability
+     * id taken, a card put in a heuristic's memory, a line added to the log). A run with it shows that the
+     * comparison sees each kind; its games are not the baseline's.
+     */
+    static final String MAIN_DAMAGE = System.getProperty("forkcheck.undo.main.damage", "");
+    static final boolean ANY = NOOP || REAL_EVERY > 0 || COPYDIFF || MAIN_EVERY > 0;
     /** The measurements stall the mainline, so its draw clocks are stretched while one is on. */
     static final long CLOCK_SCALE = ANY ? Long.getLong("forkcheck.undo.clockscale", 40L) : 1L;
     private static final long COPY_CLOCK_S = 60;
@@ -146,7 +164,7 @@ final class ForkUndoMeasure {
             return;
         }
         outBase = outPath;
-        if (NOOP || REAL_EVERY > 0) {
+        if (NOOP || REAL_EVERY > 0 || MAIN_EVERY > 0) {
             try {
                 final File f = new File(outPath + ".undo-moments.csv");
                 final boolean fresh = !f.exists() || f.length() == 0;
@@ -160,7 +178,7 @@ final class ForkUndoMeasure {
             }
         }
         System.out.println("[forkcheck] measurements on: undo=" + NOOP + " undo.real=" + REAL_EVERY
-                + " copydiff=" + COPYDIFF + " clockscale=" + CLOCK_SCALE);
+                + " undo.main=" + MAIN_EVERY + " copydiff=" + COPYDIFF + " clockscale=" + CLOCK_SCALE);
     }
 
     static void close() {
@@ -204,10 +222,13 @@ final class ForkUndoMeasure {
     // ------------------------------------------------------------------
     private enum Kind { LEAF, OBJECT, ARRAY, COLLECTION, MAP, MULTIMAP, TABLE }
 
-    private static final String[] WALK = { "forge.game.", "forge.trackable.", "forge.card.CardType" };
+    // forge.ai is walked as the memento walks it since Anvil's undo (O-095), so the heuristic's state is compared.
+    // The memento's two other additions of that work are left out here on purpose: a multimap from MultimapBuilder
+    // and a memoizing supplier are still read as containers beyond the walk, and a difference in one is still named.
+    private static final String[] WALK = { "forge.game.", "forge.trackable.", "forge.card.CardType", "forge.ai." };
     private static final String[] SKIP = { "forge.game.undo.", "forge.game.event.", "forge.game.Match",
             "forge.game.GameRules", "forge.game.GameLog", "forge.game.player.PlayerController",
-            "forge.game.player.RegisteredPlayer" };
+            "forge.game.player.RegisteredPlayer", "forge.ai.anvil.", "forge.ai.simulation." };
     private static final Map<Class<?>, Kind> KINDS = new IdentityHashMap<>();
     private static final Map<Class<?>, Info> INFOS = new IdentityHashMap<>();
 
@@ -469,6 +490,8 @@ final class ForkUndoMeasure {
         /** The atomics and string builders reached, which the memento treats as values: field and text. */
         final IdentityHashMap<Object, String[]> leaves = new IdentityHashMap<>();
         int unreadable;
+        /** The hash table size of each container that has one (GameMemento.hashTableSize). */
+        final IdentityHashMap<Object, Integer> tableSizes = new IdentityHashMap<>();
         /** The objects before this index of {@link #order} are the memento's walk; the rest lie beyond it. */
         int core;
         private final ArrayList<Object> blind = new ArrayList<>();
@@ -504,6 +527,10 @@ final class ForkUndoMeasure {
             for (; i < order.size(); i++) {
                 final Object o = order.get(i);
                 data.put(o, snap(o));
+                final int tableSize = GameMemento.hashTableSize(o);
+                if (tableSize > 0) {
+                    tableSizes.put(o, tableSize);
+                }
             }
             return i;
         }
@@ -756,6 +783,10 @@ final class ForkUndoMeasure {
                     }
                 } else if (!primEquals(a, b)) {
                     add(out, pre + "content " + label(o) + "<" + cls + ">");
+                }
+                final Integer size = tableSizes.get(o);
+                if (size != null && !size.equals(after.tableSizes.get(o))) {
+                    add(out, pre + "table size " + label(o) + "<" + cls + ">");
                 }
             }
             for (final Object o : after.order) {
@@ -1045,7 +1076,8 @@ final class ForkUndoMeasure {
             this.seed = seed;
         }
 
-        void atPriority(final Game game, final ScheduledExecutorService watchdogs) {
+        /** Returns true when a step of the mainline was undone here, so that the event is of a moment no more. */
+        boolean atPriority(final Game game, final ScheduledExecutorService watchdogs) {
             events++;
             if (NOOP) {
                 try {
@@ -1057,6 +1089,299 @@ final class ForkUndoMeasure {
             }
             if (REAL_EVERY > 0 && events % REAL_EVERY == REAL_EVERY / 2) {
                 real(game, watchdogs);
+            }
+            if (MAIN_EVERY > 0 && mStage > 0) {
+                try {
+                    mStage++;
+                    if (mStage == 1 + mSpan) {
+                        mainUndo(game);
+                        return true;
+                    }
+                    if (mStage == 1 + 2 * mSpan) {
+                        mainReplayed(game, false);
+                    }
+                } catch (final Throwable t) {
+                    mainError(t);
+                }
+            }
+            return false;
+        }
+
+        /** After the forkcheck's own work at a priority ask: where a step of the mainline is marked. */
+        void afterPriority(final Game game) {
+            if (MAIN_EVERY <= 0 || mStage > 0 || game.isGameOver()) {
+                return;
+            }
+            mIdle++;
+            if (mIdle % MAIN_EVERY != (MAIN_EVERY / 2) % MAIN_EVERY) {
+                return;
+            }
+            try {
+                mainMark(game);
+            } catch (final Throwable t) {
+                mainError(t);
+            }
+        }
+
+        /** A subscriber of the game's events that notes the kinds seen while a step of the mainline is in flight. */
+        Object eventTap() {
+            return new Object() {
+                @com.google.common.eventbus.Subscribe
+                public void onAnyEvent(final GameEvent ev) {
+                    if (mStage > 0) {
+                        mSeen.add(ev.getClass().getSimpleName());
+                    }
+                }
+            };
+        }
+
+        // ------------------------------------------------------------------
+        // The undo of a played step, in the mainline, by AnvilUndo
+        // ------------------------------------------------------------------
+        int mIdle;
+        int mAttempts;
+        int mMarkFailed;
+        int mMeasured;
+        int mUnclean;
+        int mDiffSteps;
+        int mGameDiffSteps;
+        int mViewDiffSteps;
+        int mTextDiffSteps;
+        int mRngDiffSteps;
+        int mStaticDiffSteps;
+        int mLoopDiffSteps;
+        int mLogDiffSteps;
+        int mDrawSteps;
+        long mDraws;
+        int mReplayed;
+        int mReplayMatch;
+        int mEndedInStep;
+        int mEndedInReplay;
+        int mErrors;
+        String mFirstError = "";
+        long mMarkNs;
+        long mUndoNs;
+        final Map<String, int[]> mFields = new TreeMap<>();
+        /** By kind of step: steps, with a difference outside the views, replayed, replay matched. */
+        final Map<String, int[]> mKinds = new TreeMap<>();
+        final Map<String, Integer> mStaticNames = new TreeMap<>();
+        private int mStage;
+        private int mSpan;
+        private boolean mUndone;
+        private AnvilUndo.Mark mMark;
+        private Shadow mShadow1;
+        private List<String> mText1;
+        private long mDraws1;
+        private byte[] mRng1;
+        private String mStatics1;
+        private List<Map<String, Integer>> mLoops1;
+        private int mLog1;
+        private List<String> mPlayed;
+        private String mKind = "";
+        private String mRowHead;
+        private String mRowTail = "";
+        private final Set<String> mSeen = new TreeSet<>();
+
+        private void mainMark(final Game game) {
+            final PhaseHandler ph = game.getPhaseHandler();
+            mAttempts++;
+            mSpan = 1 + (mAttempts - 1) % 3;
+            mUndone = false;
+            mRowHead = null;
+            mRowTail = "";
+            mText1 = text(game);
+            mDraws1 = MyRandom.callCount();
+            mRng1 = ForkFidelityCheck.snapshotRng();
+            mLoops1 = RunawayLoop.snapshot(game);
+            mLog1 = game.getGameLog().size();
+            mShadow1 = Shadow.of(game, true);
+            final long n0 = System.nanoTime();
+            mMark = AnvilUndo.mark(game);
+            final long markNs = System.nanoTime() - n0;
+            if (mMark == null) {
+                mMarkFailed++;
+                mShadow1 = null;
+                return;
+            }
+            mMarkNs += markNs;
+            mStatics1 = AnvilUndo.staticsText(); // after the mark, which is what brings the list of counters up to date
+            mRowHead = "main," + seed + "," + events + "," + ph.getTurn() + ","
+                    + (ph.getPhase() == null ? "" : ph.getPhase().name()) + "," + game.getStack().size() + ","
+                    + mMark.objectCount() + "," + markNs;
+            mSeen.clear();
+            mStage = 1;
+        }
+
+        private void mainUndo(final Game game) {
+            mUndone = true;
+            mKind = mSpan + ":" + RealProbe.classify(mSeen);
+            final long stepDraws = MyRandom.callCount() - mDraws1;
+            mPlayed = ForkFidelityCheck.digest(game, true);
+            final long n0 = System.nanoTime();
+            final boolean clean = AnvilUndo.undo(mMark);
+            final long undoNs = System.nanoTime() - n0;
+            mUndoNs += undoNs;
+            if (!MAIN_DAMAGE.isEmpty()) {
+                damage(game);
+            }
+            final Shadow after = Shadow.of(game, true);
+            final Map<String, Integer> diff = mShadow1.diff(after);
+            int game0 = 0;
+            int view = 0;
+            for (final String name : diff.keySet()) {
+                if (name.contains(VIEW)) {
+                    view++;
+                } else {
+                    game0++;
+                }
+            }
+            final boolean textDiff = !mText1.equals(text(game));
+            final boolean rngDiff = MyRandom.callCount() != mDraws1
+                    || !Arrays.equals(mRng1, ForkFidelityCheck.snapshotRng());
+            final boolean loopDiff = !mLoops1.equals(RunawayLoop.snapshot(game));
+            final boolean logDiff = game.getGameLog().size() != mLog1;
+            final List<String> staticDiff = staticsChanged(mStatics1, AnvilUndo.staticsText());
+            mMeasured++;
+            final int[] k = mKinds.computeIfAbsent(mKind, x -> new int[4]);
+            k[0]++;
+            if (!clean) {
+                mUnclean++;
+            }
+            if (!diff.isEmpty()) {
+                mDiffSteps++;
+                merge(mFields, diff);
+            }
+            if (game0 > 0) {
+                mGameDiffSteps++;
+                k[1]++;
+            }
+            if (view > 0) {
+                mViewDiffSteps++;
+            }
+            if (textDiff) {
+                mTextDiffSteps++;
+            }
+            if (rngDiff) {
+                mRngDiffSteps++;
+            }
+            if (loopDiff) {
+                mLoopDiffSteps++;
+            }
+            if (logDiff) {
+                mLogDiffSteps++;
+            }
+            if (!staticDiff.isEmpty()) {
+                mStaticDiffSteps++;
+                for (final String name : staticDiff) {
+                    mStaticNames.merge(name, 1, Integer::sum);
+                }
+            }
+            if (stepDraws != 0) {
+                mDrawSteps++;
+                mDraws += stepDraws;
+            }
+            // the columns of the moments file; nraw carries the differences in the view layer, and the names
+            // column every named difference, with what was not put back beside the game: rng, loops, log, statics
+            final List<String> extra = new ArrayList<>();
+            if (rngDiff) {
+                extra.add("side:rng");
+            }
+            if (loopDiff) {
+                extra.add("side:loops");
+            }
+            if (logDiff) {
+                extra.add("side:log");
+            }
+            for (final String name : staticDiff) {
+                extra.add("side:static " + name);
+            }
+            final String names = names(diff);
+            mRowHead += "," + undoNs + ",,," + stepDraws + "," + diff.size() + "," + game0 + "," + beyondWalk(diff)
+                    + "," + view + "," + (textDiff ? 1 : 0) + "," + (clean ? 1 : 0) + "," + mKind;
+            mRowTail = (names + (extra.isEmpty() ? "" : (names.isEmpty() ? "" : "|") + String.join("|", extra)))
+                    .replace(',', ';');
+            mShadow1 = null;
+            mSeen.clear();
+        }
+
+        private static void damage(final Game game) {
+            final List<String> kinds = Arrays.asList(MAIN_DAMAGE.split(","));
+            if (kinds.contains("rng")) {
+                MyRandom.getRandom().nextInt(7);
+            }
+            if (kinds.contains("log")) {
+                game.getGameLog().add(forge.game.GameLogEntryType.INFORMATION, "forkcheck control");
+            }
+            for (final Player p : game.getPlayers()) {
+                for (final Card c : p.getCardsIn(forge.game.zone.ZoneType.Library)) {
+                    if (kinds.contains("static") && c.getFirstSpellAbility() != null) {
+                        c.getFirstSpellAbility().copy(); // takes an ability id and is dropped
+                    }
+                    if (kinds.contains("memory") && p.getController() instanceof forge.ai.PlayerControllerAi) {
+                        AiCardMemory.rememberCard(p, c, AiCardMemory.MemorySet.REVEALED_CARDS);
+                    }
+                    break;
+                }
+            }
+        }
+
+        /** The counters of the first text whose value differs in the second; one the second has gained is no difference. */
+        private static List<String> staticsChanged(final String was, final String now) {
+            final Set<String> have = new HashSet<>(Arrays.asList(now.split(" ")));
+            final List<String> out = new ArrayList<>();
+            for (final String entry : was.split(" ")) {
+                if (!entry.isEmpty() && !have.contains(entry)) {
+                    out.add(entry.substring(0, entry.indexOf('=')));
+                }
+            }
+            return out;
+        }
+
+        private void mainReplayed(final Game game, final boolean ended) {
+            final boolean same = !ended && mPlayed.equals(ForkFidelityCheck.digest(game, true));
+            mReplayed++;
+            final int[] k = mKinds.computeIfAbsent(mKind, x -> new int[4]);
+            k[2]++;
+            if (same) {
+                mReplayMatch++;
+                k[3]++;
+            }
+            mainFinish(same ? "1" : "0");
+        }
+
+        private void mainFinish(final String replay) {
+            if (mRowHead != null && moments != null) {
+                moments.println(mRowHead + "," + replay + "," + mRowTail);
+            }
+            mRowHead = null;
+            mMark = null;
+            mShadow1 = null;
+            mPlayed = null;
+            mStage = 0;
+        }
+
+        private void mainError(final Throwable t) {
+            mErrors++;
+            if (mFirstError.isEmpty()) {
+                final StackTraceElement[] st = t.getStackTrace();
+                mFirstError = t + (st.length > 0 ? " at " + st[0] : "");
+            }
+            mRowHead = null;
+            mainFinish("");
+        }
+
+        /** The mainline is over: a step it ended inside has no undo, and a replay it ended inside did not match. */
+        void gameEnded(final Game game) {
+            if (MAIN_EVERY <= 0 || mStage == 0) {
+                return;
+            }
+            if (!mUndone) {
+                mEndedInStep++;
+                mRowHead = null;
+                mainFinish("");
+            } else {
+                mEndedInReplay++;
+                mainReplayed(game, true);
             }
         }
 
@@ -1344,6 +1669,35 @@ final class ForkUndoMeasure {
                         .append(",\"mainDiffSteps\":").append(rMainDiffSteps)
                         .append(",\"mainFields\":").append(pairs(rMainFields))
                         .append(",\"fields\":").append(pairs(rFields)).append('}');
+            }
+            if (MAIN_EVERY > 0) {
+                sb.append(",\"main\":{\"every\":").append(MAIN_EVERY)
+                        .append(",\"events\":").append(events)
+                        .append(",\"attempts\":").append(mAttempts)
+                        .append(",\"markFailed\":").append(mMarkFailed)
+                        .append(",\"measured\":").append(mMeasured)
+                        .append(",\"unclean\":").append(mUnclean)
+                        .append(",\"diffSteps\":").append(mDiffSteps)
+                        .append(",\"gameDiffSteps\":").append(mGameDiffSteps)
+                        .append(",\"viewDiffSteps\":").append(mViewDiffSteps)
+                        .append(",\"textDiffSteps\":").append(mTextDiffSteps)
+                        .append(",\"rngDiffSteps\":").append(mRngDiffSteps)
+                        .append(",\"staticDiffSteps\":").append(mStaticDiffSteps)
+                        .append(",\"loopDiffSteps\":").append(mLoopDiffSteps)
+                        .append(",\"logDiffSteps\":").append(mLogDiffSteps)
+                        .append(",\"drawSteps\":").append(mDrawSteps)
+                        .append(",\"draws\":").append(mDraws)
+                        .append(",\"replayed\":").append(mReplayed)
+                        .append(",\"replayMatch\":").append(mReplayMatch)
+                        .append(",\"endedInStep\":").append(mEndedInStep)
+                        .append(",\"endedInReplay\":").append(mEndedInReplay)
+                        .append(",\"errors\":").append(mErrors)
+                        .append(",\"firstError\":\"").append(esc(mFirstError)).append('"')
+                        .append(",\"markNs\":").append(mMarkNs)
+                        .append(",\"undoNs\":").append(mUndoNs)
+                        .append(",\"kinds\":").append(pairs(mKinds))
+                        .append(",\"statics\":").append(counts(mStaticNames))
+                        .append(",\"fields\":").append(pairs(mFields)).append('}');
             }
             if (COPYDIFF) {
                 sb.append(",\"copydiff\":{\"done\":").append(cDone)

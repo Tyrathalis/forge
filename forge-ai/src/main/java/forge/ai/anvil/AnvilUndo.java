@@ -1,0 +1,267 @@
+package forge.ai.anvil;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import forge.ai.PlayerControllerAi;
+import forge.ai.RunawayLoop;
+import forge.game.Game;
+import forge.game.player.Player;
+import forge.game.undo.GameMemento;
+import forge.util.MyRandom;
+
+/**
+ * The undo of an action (Anvil contracts 2.2.10, registry O-095): a mark taken before an action's first ask, and an
+ * undo that puts the game back as it was at the mark. Game thread only, one game at a time in the JVM.
+ *
+ * A mark is upstream's {@link GameMemento} of the game, taken bare, with what the memento leaves out saved beside
+ * it: the random stream, the static counters of the walked classes (the ids that abilities, triggers and stack
+ * entries are given), the length of the game log, the heuristic's loop counts ({@link RunawayLoop}) and, through
+ * the memento's walk of forge.ai, each heuristic controller with its AiController and card memory. The memento
+ * puts a hash container's table size back with its contents, so that a set or map iterates after the undo as it
+ * did at the mark; an undo is not clean where it could not. The human
+ * Undo button's entry, {@code UndoManager.markForRollback}, is not used: it can refuse a mark on a heap estimate,
+ * rebuilds every view and drops the human history.
+ *
+ * Not saved: the event bus's subscribers and whatever they have recorded, the match, the bridge's classes
+ * (forge.ai.anvil) and the simulation's (forge.ai.simulation), which the memento keeps by reference, and what a
+ * seat has been shown. A caller that records a game says so itself when an action is undone.
+ *
+ * An undo that reports false left the game in a state that is not proved to be the marked one, and the caller
+ * voids the game.
+ */
+public final class AnvilUndo {
+    private static final AtomicInteger MARKS = new AtomicInteger();
+    private static final AtomicInteger MARK_FAILURES = new AtomicInteger();
+    private static final AtomicInteger UNDOS = new AtomicInteger();
+    private static final AtomicInteger UNDO_FAILURES = new AtomicInteger();
+
+    private AnvilUndo() {
+    }
+
+    /** What {@link #mark} saved. It stays usable until the game has gone on past an {@link #undo} to it. */
+    public static final class Mark {
+        private final Game game;
+        private final GameMemento memento;
+        private final byte[] rng;
+        private final Field[] staticFields;
+        private final Object[] staticValues;
+        private final int logSize;
+        private final List<Map<String, Integer>> loops;
+        /** Why the last {@link AnvilUndo#undo} to this mark was not clean; empty when it was. */
+        public final List<String> problems = new ArrayList<>();
+
+        private Mark(final Game game, final GameMemento memento, final byte[] rng, final Field[] staticFields,
+                final Object[] staticValues, final int logSize, final List<Map<String, Integer>> loops) {
+            this.game = game;
+            this.memento = memento;
+            this.rng = rng;
+            this.staticFields = staticFields;
+            this.staticValues = staticValues;
+            this.logSize = logSize;
+            this.loops = loops;
+        }
+
+        /** The objects the memento holds, for a report of the mark's size. */
+        public int objectCount() {
+            return memento.objectCount();
+        }
+    }
+
+    /**
+     * Saves the game for one {@link #undo}. Returns null when the save failed (out of memory, or a field that
+     * could not be read): the caller then has no undo for this action and counts it.
+     */
+    public static Mark mark(final Game game) {
+        MARKS.incrementAndGet();
+        try {
+            final GameMemento m = GameMemento.capture(roots(game));
+            if (!m.problems.isEmpty()) {
+                MARK_FAILURES.incrementAndGet();
+                System.err.println("[anvil-undo] mark problems: " + m.problems);
+                return null;
+            }
+            // after the capture, so that the classes of this game's objects are known
+            final Field[] fields = staticFields();
+            return new Mark(game, m, saveRandom(), fields, readStatics(fields), game.getGameLog().size(),
+                    RunawayLoop.snapshot(game));
+        } catch (final RuntimeException | OutOfMemoryError e) {
+            MARK_FAILURES.incrementAndGet();
+            System.err.println("[anvil-undo] mark failed: " + e);
+            return null;
+        }
+    }
+
+    /**
+     * Puts the game back as it was at the mark. Returns false when anything could not be written back; the
+     * reasons are in {@link Mark#problems}, and the game is then to be voided.
+     */
+    public static boolean undo(final Mark mark) {
+        UNDOS.incrementAndGet();
+        mark.problems.clear();
+        try {
+            mark.memento.problems.clear();
+            mark.memento.inexact.clear();
+            if (!mark.memento.restore()) {
+                mark.problems.add("the memento did not restore");
+            }
+            mark.problems.addAll(mark.memento.problems);
+            mark.problems.addAll(mark.memento.inexact);
+            mark.game.getGameLog().truncateTo(mark.logSize);
+            if (mark.game.getGameLog().size() != mark.logSize) {
+                mark.problems.add("game log has " + mark.game.getGameLog().size() + " entries, not " + mark.logSize);
+            }
+            writeStatics(mark.staticFields, mark.staticValues, mark.problems);
+            RunawayLoop.restore(mark.game, mark.loops);
+            MyRandom.setRandom(loadRandom(mark.rng));
+        } catch (final RuntimeException | OutOfMemoryError e) {
+            mark.problems.add("undo failed: " + e);
+        }
+        if (!mark.problems.isEmpty()) {
+            UNDO_FAILURES.incrementAndGet();
+            System.err.println("[anvil-undo] undo problems: " + mark.problems);
+            return false;
+        }
+        return true;
+    }
+
+    /** Marks taken, marks that failed, undos made and undos that were not clean, in this JVM. */
+    public static int[] counts() {
+        return new int[] { MARKS.get(), MARK_FAILURES.get(), UNDOS.get(), UNDO_FAILURES.get() };
+    }
+
+    /**
+     * The game, and the AiController of every heuristic controller. A plain PlayerControllerAi is walked from its
+     * player; a controller of the bridge's classes is kept by reference, and its AiController is reached from here.
+     */
+    private static Object[] roots(final Game game) {
+        final List<Object> roots = new ArrayList<>();
+        roots.add(game);
+        for (final Player p : game.getRegisteredPlayers()) {
+            if (p.getController() instanceof PlayerControllerAi) {
+                roots.add(((PlayerControllerAi) p.getController()).getAi());
+            }
+        }
+        return roots.toArray();
+    }
+
+    // ------------------------------------------------------------------
+    // The random stream (java.util.Random is Serializable, and MyRandom's counting wrapper with it)
+    // ------------------------------------------------------------------
+    static byte[] saveRandom() {
+        try {
+            final ByteArrayOutputStream bos = new ByteArrayOutputStream(256);
+            try (ObjectOutputStream oos = new ObjectOutputStream(bos)) {
+                oos.writeObject(MyRandom.getRandom());
+            }
+            return bos.toByteArray();
+        } catch (final Exception e) {
+            throw new IllegalStateException("the random stream cannot be saved", e);
+        }
+    }
+
+    static Random loadRandom(final byte[] state) {
+        try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(state))) {
+            return (Random) ois.readObject();
+        } catch (final Exception e) {
+            throw new IllegalStateException("the random stream cannot be put back", e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Static counters of the walked classes: a primitive that is not final, or an atomic number or flag
+    // ------------------------------------------------------------------
+    private static final Set<Class<?>> STATIC_DONE = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final List<Field> STATIC_FIELDS = new ArrayList<>();
+
+    private static Field[] staticFields() {
+        for (final Class<?> c : GameMemento.classesSeen()) {
+            if (!STATIC_DONE.add(c)) {
+                continue;
+            }
+            for (final Field f : c.getDeclaredFields()) {
+                final int mod = f.getModifiers();
+                if (!Modifier.isStatic(mod)) {
+                    continue;
+                }
+                final Class<?> t = f.getType();
+                final boolean atomic = t == AtomicInteger.class || t == AtomicLong.class || t == AtomicBoolean.class;
+                if (atomic || (t.isPrimitive() && !Modifier.isFinal(mod))) {
+                    f.setAccessible(true);
+                    STATIC_FIELDS.add(f);
+                }
+            }
+        }
+        return STATIC_FIELDS.toArray(new Field[0]);
+    }
+
+    private static Object[] readStatics(final Field[] fields) {
+        final Object[] v = new Object[fields.length];
+        for (int i = 0; i < fields.length; i++) {
+            try {
+                final Object o = fields[i].get(null);
+                if (o instanceof AtomicInteger) {
+                    v[i] = ((AtomicInteger) o).get();
+                } else if (o instanceof AtomicLong) {
+                    v[i] = ((AtomicLong) o).get();
+                } else if (o instanceof AtomicBoolean) {
+                    v[i] = ((AtomicBoolean) o).get();
+                } else {
+                    v[i] = o;
+                }
+            } catch (final IllegalAccessException e) {
+                throw new IllegalStateException("cannot read " + fields[i], e);
+            }
+        }
+        return v;
+    }
+
+    private static void writeStatics(final Field[] fields, final Object[] values, final List<String> problems) {
+        for (int i = 0; i < fields.length; i++) {
+            final Field f = fields[i];
+            try {
+                if (f.getType().isPrimitive()) {
+                    f.set(null, values[i]);
+                    continue;
+                }
+                final Object o = f.get(null);
+                if (o instanceof AtomicInteger && values[i] != null) {
+                    ((AtomicInteger) o).set((Integer) values[i]);
+                } else if (o instanceof AtomicLong && values[i] != null) {
+                    ((AtomicLong) o).set((Long) values[i]);
+                } else if (o instanceof AtomicBoolean && values[i] != null) {
+                    ((AtomicBoolean) o).set((Boolean) values[i]);
+                }
+            } catch (final IllegalAccessException | RuntimeException e) {
+                problems.add("write " + f);
+            }
+        }
+    }
+
+    /** The static counters as text, name and value, for a comparison across an undo. */
+    public static String staticsText() {
+        final Field[] fields = staticFields();
+        final Object[] v = readStatics(fields);
+        final String[] out = new String[fields.length];
+        for (int i = 0; i < fields.length; i++) {
+            out[i] = fields[i].getDeclaringClass().getSimpleName() + "." + fields[i].getName() + "=" + v[i];
+        }
+        Arrays.sort(out);
+        return String.join(" ", out);
+    }
+}

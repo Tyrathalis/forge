@@ -29,10 +29,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * is still in the chain, and refuses (returns false, touches nothing) for anything else.
  */
 public final class GameMemento {
-    private static final String[] WALK = { "forge.game.", "forge.trackable.", "forge.card.CardType" };
+    // Anvil (O-095): forge.ai. is walked, so that a restore puts back what the heuristic knows (its controller, its
+    // AiController and its card memory) with the game. The bridge's classes and the simulation's are kept by reference.
+    private static final String[] WALK = { "forge.game.", "forge.trackable.", "forge.card.CardType", "forge.ai." };
     private static final String[] SKIP = { "forge.game.undo.", "forge.game.event.", "forge.game.Match",
             "forge.game.GameRules", "forge.game.GameLog", "forge.game.player.PlayerController",
-            "forge.game.player.RegisteredPlayer" };
+            "forge.game.player.RegisteredPlayer", "forge.ai.anvil.", "forge.ai.simulation." };
 
     private enum Kind { LEAF, OBJECT, ARRAY, COLLECTION, MAP, MULTIMAP, TABLE }
 
@@ -652,6 +654,18 @@ public final class GameMemento {
     private static boolean isMemoizingSupplier(Class<?> c) {
         final String n = c.getName();
         return n.startsWith("com.google.common.base.Suppliers$") && n.contains("Memoizing");
+    }
+
+    /**
+     * Every class an object of which a capture has saved so far, with its forge superclasses. Anvil's undo reads
+     * the static counters of these (the ids that SpellAbility, Trigger and the like hand out), which no memento saves.
+     */
+    public static Set<Class<?>> classesSeen() {
+        final Set<Class<?>> out = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Class<?> c : INFOS.keySet()) {
+            for (Class<?> t = c; t != null && t.getName().startsWith("forge."); t = t.getSuperclass()) { out.add(t); }
+        }
+        return out;
     }
 
     private static ClassInfo infoOf(Class<?> c) {

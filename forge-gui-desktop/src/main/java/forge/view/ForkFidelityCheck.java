@@ -62,7 +62,7 @@ import forge.util.MyRandom;
  *
  * Off by default, and never for a proof run: -Dforkcheck.hidden=on and -Dforkcheck.aimemory=on (below), and the
  * undo and copy measurements of {@link ForkUndoMeasure} (-Dforkcheck.undo=on, -Dforkcheck.undo.real=N,
- * -Dforkcheck.copydiff=on).
+ * -Dforkcheck.undo.main=N, -Dforkcheck.copydiff=on).
  */
 public final class ForkFidelityCheck {
     /**
@@ -294,6 +294,9 @@ public final class ForkFidelityCheck {
                 + (wire ? (twin || chain ? "+grpc" : "grpc")
                         : bridge ? (twin || chain ? "+bridge" : "bridge") : "");
         game.subscribeToEvents(monitor);
+        if (monitor.measure != null && ForkUndoMeasure.MAIN_EVERY > 0) {
+            game.subscribeToEvents(monitor.measure.eventTap()); // names the kind of each undone step
+        }
         if (wire) {
             Obs.startWireGame(game, monitor.mainId, seed, type.toString(), null);
             runBridge.gameStart(monitor.mainId, seed, Obs.lastHeaderForBridge(game));
@@ -319,6 +322,9 @@ public final class ForkFidelityCheck {
         } finally {
             mainClock.cancel(false);
             watchdogs.shutdownNow();
+            if (monitor.measure != null) {
+                monitor.measure.gameEnded(game);
+            }
             if (wire) {
                 Obs.endWireGame(game);
             }
@@ -488,9 +494,19 @@ public final class ForkFidelityCheck {
 
         @Subscribe
         public void onPriority(GameEventPlayerPriority ev) {
-            if (measure != null) {
-                measure.atPriority(game, watchdogs);
+            if (measure != null && measure.atPriority(game, watchdogs)) {
+                return; // the measurement has just undone a step: this event is of a moment that is no more
             }
+            try {
+                maybeFork(ev);
+            } finally {
+                if (measure != null) {
+                    measure.afterPriority(game);
+                }
+            }
+        }
+
+        private void maybeFork(GameEventPlayerPriority ev) {
             if (forked || ev.phase() != PhaseType.MAIN1) {
                 return;
             }

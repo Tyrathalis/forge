@@ -1,6 +1,9 @@
 package forge.ai;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -31,6 +34,39 @@ public final class RunawayLoop {
     private static final Map<Game, Map<String, Integer>> FREE_EQUIP_COUNTS = new WeakHashMap<>();
 
     private RunawayLoop() {
+    }
+
+    /** The three counts of one game, for Anvil's undo of an action: a copy to hand back to {@link #restore}. */
+    public static List<Map<String, Integer>> snapshot(final Game game) {
+        synchronized (COUNTS) {
+            final List<Map<String, Integer>> out = new ArrayList<>(3);
+            for (final Map<Game, Map<String, Integer>> m : tables()) {
+                final Map<String, Integer> counts = m.get(game);
+                out.add(counts == null ? null : new HashMap<>(counts));
+            }
+            return out;
+        }
+    }
+
+    /** Puts a game's counts back as {@link #snapshot} read them; a table the game had no entry in has none again. */
+    public static void restore(final Game game, final List<Map<String, Integer>> snap) {
+        synchronized (COUNTS) {
+            final List<Map<Game, Map<String, Integer>>> tables = tables();
+            for (int i = 0; i < tables.size(); i++) {
+                final Map<String, Integer> was = snap.get(i);
+                if (was == null) {
+                    tables.get(i).remove(game);
+                } else {
+                    final Map<String, Integer> now = tables.get(i).computeIfAbsent(game, g -> new HashMap<>());
+                    now.clear();
+                    now.putAll(was);
+                }
+            }
+        }
+    }
+
+    private static List<Map<Game, Map<String, Integer>>> tables() {
+        return Arrays.asList(COUNTS, CARD_COUNTS, FREE_EQUIP_COUNTS);
     }
 
     private static String key(final Player ai, final SpellAbility sa) {
