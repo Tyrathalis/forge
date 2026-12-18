@@ -748,6 +748,25 @@ final class ForkUndoMeasure {
             return l == null ? "?" : l;
         }
 
+        /** By the road the walk first took to each card: how many cards it reached that way. For reading what holds
+         *  the cards of a mark that has grown past the cards in the game. */
+        Map<String, Integer> cardRoads(final int depth) {
+            final Map<String, Integer> roads = new TreeMap<>();
+            for (final Object o : order) {
+                if (!(o instanceof forge.game.card.Card)) {
+                    continue;
+                }
+                final StringBuilder sb = new StringBuilder();
+                Object at = o;
+                for (int i = 0; i < depth && at != null; i++) {
+                    sb.insert(0, (i == 0 ? "" : " > ") .length() == 0 ? label(at) : label(at) + " > ");
+                    at = parent(at);
+                }
+                roads.merge(sb.toString(), 1, Integer::sum);
+            }
+            return roads;
+        }
+
         /** The object through which the walk first reached this one. */
         private Object parent(final Object o) {
             label(o);
@@ -1030,14 +1049,7 @@ final class ForkUndoMeasure {
     /** Runs `body` between two walks of the game and its heuristics, and reports any difference by field. */
     public static synchronized <T> T v2Around(final Game game, final String part,
             final java.util.function.Supplier<T> body) {
-        final List<Object> roots = new ArrayList<>();
-        roots.add(game);
-        for (final Player p : game.getRegisteredPlayers()) {
-            if (p.getController() instanceof forge.ai.PlayerControllerAi) {
-                roots.add(((forge.ai.PlayerControllerAi) p.getController()).getAi());
-            }
-        }
-        final Object[] root = roots.toArray();
+        final Object[] root = AnvilUndo.roots(game);
         final Shadow before = Shadow.of(root, false);
         final String statics = AnvilUndo.staticsText();
         final long draws = MyRandom.callCount();
@@ -1088,6 +1100,369 @@ final class ForkUndoMeasure {
         }
         for (final Map.Entry<String, Integer> e : V2_NAMES.entrySet()) {
             System.err.println("[v2-audit] field " + e.getValue() + " " + e.getKey());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The proof of v2's undo point (-Danvil.v2.proof=digest|inject, AnvilRun with -v2seat): a refused action is
+    // undone in the callback that took the mark, and the engine's loop asks the seat again.
+    //
+    // Two readings. Direct: the whole state at the mark (the undo proof's walk, the same roots as the mark)
+    // against the state right after the undo and against the state when the seat is next asked, which is after
+    // the tail and the head of the engine's priority loop have run on the restored game. Indirect: under
+    // `inject` an action in every `every` is refused at a callback inside it, by a throw or by the value the
+    // engine reads as a cancel, in turn and at a depth that walks 1..`depth`; the refused option stays open, so
+    // the answerer, put back with the undo, picks it again and it commits. A game's digest is the fold of the
+    // hidden-state digest at each ask of the seat that is not such a second ask, so a run with injections and a
+    // run without (`digest`) give the same digest for a game exactly when no injection moved it.
+    // ------------------------------------------------------------------
+    private static final String V2_PROOF = System.getProperty("anvil.v2.proof", "");
+    private static final int V2_EVERY = Integer.getInteger("anvil.v2.proof.every", 3);
+    private static final int V2_DEPTH = Integer.getInteger("anvil.v2.proof.depth", 12);
+    /** The whole state is walked at every Nth marked action. The walk is the slow part of the instrument, and a
+     *  late game's state is ten times an early one's; the cheap readings are taken at every marked action. */
+    private static final int V2_WALK = Math.max(1, Integer.getInteger("anvil.v2.proof.walk", 1));
+    /** Prints each folded ask's digest hash, and the whole digest of the ask numbered `dump`, to find where two
+     *  arms part. */
+    private static final boolean V2_ASKS = Boolean.getBoolean("anvil.v2.proof.asks");
+    /** In an oracle run: the first `upto` attempts the followed run saw refused, and the one numbered `only`, are
+     *  played under a mark and undone instead of skipped, to find which undone attempt parts two arms. */
+    private static final int V2_UPTO = Integer.getInteger("anvil.v2.proof.upto", 0);
+    private static final int V2_ONLY = Integer.getInteger("anvil.v2.proof.only", 0);
+    /** With them: the attempt is marked and undone with nothing played between. */
+    private static final boolean V2_BARE = Boolean.getBoolean("anvil.v2.proof.markundo");
+    private static final int V2_DUMP = Integer.getInteger("anvil.v2.proof.dump", -1);
+    /** At every nth marked action: the roads by which the walk reaches the cards a mark holds. */
+    private static final int V2_ROADS = Integer.getInteger("anvil.v2.proof.roads", 0);
+    /** Where a run writes, for each game, the continuations it saw refused, and where an oracle run reads them. */
+    private static final String V2_DIR = System.getProperty("anvil.v2.proof.dir", "");
+    private static final Map<String, int[]> V2P_FIELDS = new TreeMap<>();
+    private static final Map<String, Integer> V2P_WHY = new TreeMap<>();
+    private static final Map<String, Integer> V2P_AT = new TreeMap<>();
+    private static final long[] V2P_TOTAL = new long[12];
+
+    private static final class V2Proof implements forge.ai.anvil.V2Controller.Proof {
+        final int idx;
+        final long seed;
+        long digest = 1469598103934665603L;
+        int asks;
+        int marked;
+        int committed;
+        int natural;
+        int throwsIn;
+        int cancels;
+        int unclean;
+        int diffUndo;
+        int diffAsk;
+        int otherDiff;
+        int fresh;
+        int candidates;
+        int walked;
+        int skipped;
+        int reaskDiff;
+        int oracleMissing;
+        int atFresh;
+        /** The priority ask's ordinal among those that follow no undone action, to the continuations refused there. */
+        final Map<Integer, java.util.Set<String>> refused = new TreeMap<>();
+        int planK;
+        int planMode;
+        String planAt;
+        Shadow s0;
+        Object[] roots0;
+        List<String> text0;
+        long draws0;
+        byte[] rng0;
+        String statics0;
+        String ids0;
+        String pins0;
+        List<Map<String, Integer>> loops0;
+        int log0;
+
+        V2Proof(final int idx, final long seed) {
+            this.idx = idx;
+            this.seed = seed;
+        }
+
+        private int compare(final Game g, final String where) {
+            int n = 0;
+            if (s0 != null) {
+                walked++;
+                final Map<String, Integer> diff = s0.diff(Shadow.of(roots0, false));
+                for (final String name : diff.keySet()) {
+                    if (!name.contains(VIEW)) {
+                        n++;
+                        synchronized (V2P_FIELDS) {
+                            V2P_FIELDS.computeIfAbsent(where + " " + name, x -> new int[1])[0]++;
+                        }
+                    } else if (V2_ASKS) {
+                        // the view layer, which no mark saves: named apart, and no part of the count
+                        synchronized (V2P_FIELDS) {
+                            V2P_FIELDS.computeIfAbsent(where + "_view " + name, x -> new int[1])[0]++;
+                        }
+                    }
+                }
+            }
+            final List<String> other = new ArrayList<>();
+            if (!text0.equals(text(g))) {
+                other.add("text");
+            }
+            if (MyRandom.callCount() != draws0 || !Arrays.equals(rng0, ForkFidelityCheck.snapshotRng())) {
+                other.add("rng");
+            }
+            if (!loops0.equals(RunawayLoop.snapshot(g))) {
+                other.add("loops");
+            }
+            if (g.getGameLog().size() != log0) {
+                other.add("log");
+            }
+            for (final String name : PerGame.staticsChanged(statics0, AnvilUndo.staticsText())) {
+                other.add("static " + name);
+            }
+            for (final String name : PerGame.staticsChanged(ids0, PerGame.idCounters())) {
+                other.add("id " + name);
+            }
+            if (!pins0.equals(String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(g)))) {
+                other.add("pins");
+            }
+            for (final String name : other) {
+                synchronized (V2P_FIELDS) {
+                    V2P_FIELDS.computeIfAbsent(where + " other:" + name, x -> new int[1])[0]++;
+                }
+            }
+            otherDiff += other.isEmpty() ? 0 : 1;
+            return n + other.size();
+        }
+
+        @Override
+        public void asked(final Game g, final Player p, final boolean again) {
+            if (again && text0 != null && s0 != null && compare(g, "at_ask") > 0) {
+                diffAsk++;
+            }
+            s0 = null;
+            text0 = null;
+            asks++;
+            final int now = ForkFidelityCheck.digest(g, true).hashCode();
+            if (again) {
+                // the ask that follows an undone action: a run that never attempted the action has no such ask,
+                // so it is not folded, and the game it shows is the game the ask before it showed
+                if (now != atFresh) {
+                    reaskDiff++;
+                }
+                return;
+            }
+            fresh++;
+            atFresh = now;
+            if (V2_ASKS) {
+                System.err.println("[v2-ask] " + idx + " " + fresh + " " + Integer.toHexString(now));
+            }
+            if (V2_DUMP >= 0) {
+                // with -Dforge.undo.debug=true: who drew from the random stream since the ask before
+                final String draws = MyRandom.drainTrace(40);
+                if (V2_DUMP == fresh) {
+                    System.err.println("[v2-draws] since the ask before:" + draws);
+                }
+            }
+            if (V2_DUMP == fresh) {
+                for (final String line : ForkFidelityCheck.digest(g, true)) {
+                    System.err.println("[v2-dump] " + line);
+                }
+            }
+            digest = (digest ^ now) * 1099511628211L;
+        }
+
+        @Override
+        public int marking(final Game g, final Player p, final forge.game.spellability.SpellAbility sa,
+                final String option) {
+            if (V2_PROOF.equals("oracle")) {
+                final java.util.Set<String> seen = refused.get(fresh);
+                if (seen == null || !seen.contains(option)) {
+                    marked++;
+                    return BARE;
+                }
+                if (++candidates > V2_UPTO && candidates != V2_ONLY) {
+                    skipped++;
+                    return SKIP;
+                }
+                // a bisection: this one attempt is played under a mark and undone, as the run it follows did
+                if (V2_ASKS) {
+                    System.err.println("[v2-attempt] " + idx + " candidate " + candidates + " at ask " + fresh + " "
+                            + option + " " + sa.getHostCard() + " | " + sa);
+                }
+            }
+            marked++;
+            planMode = NONE;
+            planAt = null;
+            if (V2_PROOF.equals("inject") && marked % V2_EVERY == 0) {
+                final int n = marked / V2_EVERY;
+                planMode = n % 2 == 0 ? THROW : CANCEL;
+                planK = 1 + (n / 2) % V2_DEPTH;
+            }
+            text0 = text(g);
+            draws0 = MyRandom.callCount();
+            rng0 = ForkFidelityCheck.snapshotRng();
+            loops0 = RunawayLoop.snapshot(g);
+            log0 = g.getGameLog().size();
+            // one array for the walks that are compared: it is their root. The heuristic's cache is walked beside
+            // the undo's own roots: it is static, so no root of the game reaches it
+            final Object[] own = AnvilUndo.roots(g);
+            roots0 = Arrays.copyOf(own, own.length + 1);
+            roots0[own.length] = forge.ai.AiCache.contents();
+            s0 = marked % V2_WALK == 0 ? Shadow.of(roots0, false) : null;
+            if (V2_ROADS > 0 && marked % V2_ROADS == 0) {
+                final Shadow sh = s0 != null ? s0 : Shadow.of(roots0, false);
+                final List<Map.Entry<String, Integer>> roads = new ArrayList<>(sh.cardRoads(5).entrySet());
+                roads.sort((a, b) -> b.getValue() - a.getValue());
+                int cards = 0;
+                for (final Map.Entry<String, Integer> e : roads) {
+                    cards += e.getValue();
+                }
+                System.err.println("[v2-roads] game " + idx + " mark " + marked + " turn " + g.getPhaseHandler().getTurn()
+                        + " objects " + sh.order.size() + " cards " + cards + " in game " + g.getCardsInGame().size());
+                for (int i = 0; i < Math.min(25, roads.size()); i++) {
+                    System.err.println("[v2-roads]   " + roads.get(i).getValue() + " " + roads.get(i).getKey());
+                }
+            }
+            return V2_PROOF.equals("oracle") && V2_BARE ? MARK_UNDO : MARK;
+        }
+
+        @Override
+        public void marked(final Game g) {
+            // after the mark, which is what brings the list of counters up to date
+            statics0 = AnvilUndo.staticsText();
+            ids0 = PerGame.idCounters();
+            pins0 = String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(g));
+        }
+
+        @Override
+        public int inject(final Game g, final int ordinal, final String callback, final boolean cancellable) {
+            if (planMode == NONE || ordinal < planK || (planMode == CANCEL && !cancellable)) {
+                return NONE;
+            }
+            planAt = (planMode == THROW ? "throw " : "cancel ") + "depth " + ordinal + " " + callback;
+            return planMode;
+        }
+
+        @Override
+        public void undone(final Game g, final Player p, final String option, final String why,
+                final boolean injected, final boolean clean) {
+            if (!clean) {
+                unclean++;
+            }
+            if (compare(g, "after_undo") > 0) {
+                diffUndo++;
+            }
+            synchronized (V2P_FIELDS) {
+                V2P_WHY.merge(injected ? "injected" : String.valueOf(why), 1, Integer::sum);
+                if (injected && planAt != null) {
+                    V2P_AT.merge(planAt.replaceAll("depth \\d+ ", ""), 1, Integer::sum);
+                    V2P_AT.merge("depth " + planAt.replaceAll(".*depth (\\d+) .*", "$1"), 1, Integer::sum);
+                }
+            }
+            if (injected) {
+                if (planMode == THROW) {
+                    throwsIn++;
+                } else {
+                    cancels++;
+                }
+            } else {
+                natural++;
+            }
+            refused.computeIfAbsent(fresh, x -> new java.util.TreeSet<>()).add(option);
+        }
+
+        @Override
+        public void committed(final Game g, final Player p) {
+            committed++;
+            s0 = null;
+            text0 = null;
+        }
+    }
+
+    private static V2Proof v2Proof;
+
+    public static void v2ProofStart(final int idx, final long seed, final Game game) {
+        if (V2_PROOF.isEmpty()) {
+            return;
+        }
+        v2Proof = new V2Proof(idx, seed);
+        if (V2_PROOF.equals("oracle")) {
+            final java.io.File f = new java.io.File(V2_DIR, "g" + idx + ".txt");
+            try {
+                for (final String line : java.nio.file.Files.readAllLines(f.toPath())) {
+                    final int tab = line.indexOf('\t');
+                    v2Proof.refused.computeIfAbsent(Integer.parseInt(line.substring(0, tab)),
+                            x -> new java.util.TreeSet<>()).add(line.substring(tab + 1));
+                }
+            } catch (final java.io.IOException | RuntimeException e) {
+                v2Proof.oracleMissing = 1;
+                System.err.println("[v2-proof] game " + idx + " has no list of refused continuations: " + e);
+            }
+        }
+        forge.ai.anvil.V2Controller.proof = v2Proof;
+    }
+
+    public static void v2ProofEnd(final Game game, final String status) {
+        final V2Proof v = v2Proof;
+        if (v == null) {
+            return;
+        }
+        v2Proof = null;
+        forge.ai.anvil.V2Controller.proof = null;
+        if (V2_ASKS) {
+            System.err.println("[v2-ask] " + v.idx + " folded " + Long.toHexString(v.digest));
+            for (final String line : ForkFidelityCheck.digest(game, true)) {
+                System.err.println("[v2-end] " + line);
+            }
+        }
+        final long end = (v.digest ^ ForkFidelityCheck.digest(game, true).hashCode()) * 1099511628211L;
+        System.err.println("[v2-proof] game " + v.idx + " seed " + v.seed + " digest " + Long.toHexString(end)
+                + " status " + status + " asks " + v.asks + " marked " + v.marked + " committed " + v.committed
+                + " natural " + v.natural + " throws " + v.throwsIn + " cancels " + v.cancels + " unclean "
+                + v.unclean + " diff_after_undo " + v.diffUndo + " diff_at_ask " + v.diffAsk + " fresh " + v.fresh
+                + " reask_digest_diff " + v.reaskDiff + " turn " + game.getPhaseHandler().getTurn() + " walked " + v.walked + " skipped " + v.skipped);
+        if (!V2_DIR.isEmpty() && !V2_PROOF.equals("oracle")) {
+            final StringBuilder sb = new StringBuilder();
+            for (final Map.Entry<Integer, java.util.Set<String>> e : v.refused.entrySet()) {
+                for (final String option : e.getValue()) {
+                    sb.append(e.getKey()).append('\t').append(option).append('\n');
+                }
+            }
+            try {
+                new java.io.File(V2_DIR).mkdirs();
+                java.nio.file.Files.write(new java.io.File(V2_DIR, "g" + v.idx + ".txt").toPath(),
+                        sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (final java.io.IOException e) {
+                System.err.println("[v2-proof] game " + v.idx + ": the refused continuations were not written: " + e);
+            }
+        }
+        synchronized (V2P_FIELDS) {
+            final long[] t = {1, v.asks, v.marked, v.committed, v.natural, v.throwsIn, v.cancels, v.unclean,
+                    v.diffUndo, v.diffAsk, v.otherDiff, v.reaskDiff};
+            for (int i = 0; i < t.length; i++) {
+                V2P_TOTAL[i] += t[i];
+            }
+        }
+    }
+
+    public static void v2ProofReport() {
+        if (V2_PROOF.isEmpty()) {
+            return;
+        }
+        synchronized (V2P_FIELDS) {
+            System.err.println("[v2-proof] total games " + V2P_TOTAL[0] + " asks " + V2P_TOTAL[1] + " marked "
+                    + V2P_TOTAL[2] + " committed " + V2P_TOTAL[3] + " natural " + V2P_TOTAL[4] + " throws "
+                    + V2P_TOTAL[5] + " cancels " + V2P_TOTAL[6] + " unclean " + V2P_TOTAL[7] + " diff_after_undo "
+                    + V2P_TOTAL[8] + " diff_at_ask " + V2P_TOTAL[9] + " other_diff " + V2P_TOTAL[10]
+                    + " reask_digest_diff " + V2P_TOTAL[11]);
+            for (final Map.Entry<String, Integer> e : V2P_WHY.entrySet()) {
+                System.err.println("[v2-proof] why " + e.getValue() + " " + e.getKey());
+            }
+            for (final Map.Entry<String, Integer> e : V2P_AT.entrySet()) {
+                System.err.println("[v2-proof] at " + e.getValue() + " " + e.getKey());
+            }
+            for (final Map.Entry<String, int[]> e : V2P_FIELDS.entrySet()) {
+                System.err.println("[v2-proof] field " + e.getValue()[0] + " " + e.getKey());
+            }
         }
     }
 
@@ -1274,6 +1649,7 @@ final class ForkUndoMeasure {
         private String mStatics1;
         private String mIds1;
         private String mPins1;
+        private Object mCache1;
         private List<Map<String, Integer>> mLoops1;
         private int mLog1;
         private List<String> mPlayed;
@@ -1295,6 +1671,7 @@ final class ForkUndoMeasure {
             mLoops1 = RunawayLoop.snapshot(game);
             mLog1 = game.getGameLog().size();
             mShadow1 = Shadow.of(game, true);
+            mCache1 = forge.ai.AiCache.snapshot(); // static, so the walk from the game does not reach it
             final long n0 = System.nanoTime();
             mMark = AnvilUndo.mark(game);
             final long markNs = System.nanoTime() - n0;
@@ -1350,6 +1727,9 @@ final class ForkUndoMeasure {
                 if (!staticDiff.contains(name)) {
                     staticDiff.add(name);
                 }
+            }
+            if (!mCache1.equals(forge.ai.AiCache.snapshot())) {
+                staticDiff.add("AiCache");
             }
             if (!mPins1.equals(String.valueOf(forge.game.card.token.TokenInfo.snapshotPins(game)))) {
                 staticDiff.add("TokenInfo.pins");

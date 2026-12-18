@@ -39,7 +39,8 @@ public class MyRandom {
      * The draw counter lives on the stream, so a game's undo detection only sees its own draws.
      */
     private static final class CountingRandom extends Random {
-        private final Random delegate;
+        // not final: Anvil's undo puts a saved stream back into the object, which other threads may share
+        private volatile Random delegate;
         private final AtomicLong calls = new AtomicLong();
         CountingRandom(Random delegate) { super(0); this.delegate = delegate; }
         @Override protected int next(int bits) {
@@ -119,6 +120,21 @@ public class MyRandom {
      */
     public static void setRandom(Random random) {
         MyRandom.random.set(random instanceof CountingRandom ? (CountingRandom) random : new CountingRandom(random));
+    }
+
+    /**
+     * Anvil: puts a saved stream back into the current thread's stream object, state and draw count. The stream is
+     * inherited by reference, so a thread that started the game's thread holds the same object, and
+     * {@link #setRandom(Random)} on the game's thread would leave it with the stream the game no longer draws from.
+     * @param saved a stream read back from a save of {@link #getRandom()}
+     */
+    public static void restoreInPlace(Random saved) {
+        final CountingRandom current = random.get();
+        final CountingRandom from = saved instanceof CountingRandom ? (CountingRandom) saved : new CountingRandom(saved);
+        if (current != from) {
+            current.delegate = from.delegate;
+            current.calls.set(from.calls.get());
+        }
     }
 
     public static int[] splitIntoRandomGroups(final int value, final int numGroups) {

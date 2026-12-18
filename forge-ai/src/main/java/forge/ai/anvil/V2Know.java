@@ -127,6 +127,85 @@ final class V2Know {
         }
     }
 
+    /** What the tracker holds, copied: taken with a mark of the game, when nothing is queued. */
+    static final class Saved {
+        final Map<Integer, K> cards = new HashMap<>();
+        final List<List<Integer>> libMirror = new ArrayList<>();
+        final List<List<Map<String, Integer>>> most = new ArrayList<>();
+        final List<Map<String, Integer>> deck = new ArrayList<>();
+        int[] deckSize;
+        boolean deckRead;
+        int arranger;
+    }
+
+    private static K copy(K k) {
+        K c = new K(k.id, k.sg.length);
+        c.name = k.name;
+        c.owner = k.owner;
+        c.deck = k.deck;
+        c.seen = k.seen;
+        c.tracked = k.tracked;
+        c.knows = k.knows;
+        System.arraycopy(k.sg, 0, c.sg, 0, k.sg.length);
+        c.zone = k.zone;
+        c.zowner = k.zowner;
+        c.index = k.index;
+        c.ctrl = k.ctrl;
+        c.fd = k.fd;
+        c.card = k.card;
+        c.rzone = k.rzone;
+        c.rzowner = k.rzowner;
+        return c;
+    }
+
+    private static void copy(Map<Integer, K> from, List<List<Integer>> lib, List<List<Map<String, Integer>>> most,
+            List<Map<String, Integer>> deck, Map<Integer, K> toCards, List<List<Integer>> toLib,
+            List<List<Map<String, Integer>>> toMost, List<Map<String, Integer>> toDeck) {
+        toCards.clear();
+        for (Map.Entry<Integer, K> e : from.entrySet()) {
+            toCards.put(e.getKey(), copy(e.getValue()));
+        }
+        toLib.clear();
+        for (List<Integer> l : lib) {
+            toLib.add(new ArrayList<>(l));
+        }
+        toMost.clear();
+        for (List<Map<String, Integer>> row : most) {
+            List<Map<String, Integer>> r = new ArrayList<>();
+            for (Map<String, Integer> m : row) {
+                r.add(new HashMap<>(m));
+            }
+            toMost.add(r);
+        }
+        toDeck.clear();
+        for (Map<String, Integer> m : deck) {
+            toDeck.add(new TreeMap<>(m));
+        }
+    }
+
+    /** Null when something is queued: the caller flushes first. */
+    Saved save() {
+        if (!queue.isEmpty()) {
+            return null;
+        }
+        Saved sv = new Saved();
+        copy(cards, libMirror, most, deck, sv.cards, sv.libMirror, sv.most, sv.deck);
+        sv.deckSize = deckSize.clone();
+        sv.deckRead = deckRead;
+        sv.arranger = arranger;
+        return sv;
+    }
+
+    /** Puts the tracker back as it was saved: the game has been put back to the same moment, and what the
+     *  seats saw since has not happened. */
+    void restore(Saved sv) {
+        queue.clear();
+        copy(sv.cards, sv.libMirror, sv.most, sv.deck, cards, libMirror, most, deck);
+        System.arraycopy(sv.deckSize, 0, deckSize, 0, deckSize.length);
+        deckRead = sv.deckRead;
+        arranger = sv.arranger;
+    }
+
     int seatOf(Player p) {
         return p == null ? -1 : seats.indexOf(p);
     }

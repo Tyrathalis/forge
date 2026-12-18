@@ -4,16 +4,25 @@ import forge.ai.LobbyPlayerAi;
 import forge.game.Game;
 import forge.game.player.Player;
 
-/** A seat the stock heuristic plays through the recording controller of the v2 frame writer. */
+/** A seat of a game written in v2's frames: the heuristic's through the recording controller, or the model's
+ *  through v2's controller when the seat has an answerer. */
 public class V2LobbyPlayer extends LobbyPlayerAi {
+    private final V2Answerer answerer;
+
     public V2LobbyPlayer(String name) {
+        this(name, null);
+    }
+
+    public V2LobbyPlayer(String name, V2Answerer answerer) {
         super(name, null);
+        this.answerer = answerer;
     }
 
     @Override
     public Player createIngamePlayer(Game game, final int id) {
         Player p = new Player(getName(), game, id);
-        p.setFirstController(new V2Recorder(game, p, this));
+        p.setFirstController(answerer == null ? new V2Recorder(game, p, this)
+                : new V2Controller(game, p, this, answerer));
         return p;
     }
 }

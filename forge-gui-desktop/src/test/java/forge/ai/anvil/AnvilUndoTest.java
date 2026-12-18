@@ -222,4 +222,27 @@ public class AnvilUndoTest extends AITest {
         AssertJUnit.assertTrue(none.problems.toString(), AnvilUndo.undo(none));
         AssertJUnit.assertNull(forge.game.card.token.TokenInfo.snapshotPins(fresh));
     }
+
+    @Test
+    public void whatTheHeuristicCachedAfterTheMarkIsForgottenAndWhatItHeldAtTheMarkIsKept() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        final int[] worked = new int[1];
+        final java.util.function.Supplier<Integer> work = () -> ++worked[0];
+        forge.ai.AiCache.clear();
+        AssertJUnit.assertEquals(Integer.valueOf(1), forge.ai.AiCache.getCached("anvilTest", work, null, p, "held"));
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+        AssertJUnit.assertEquals(Integer.valueOf(2), forge.ai.AiCache.getCached("anvilTest", work, null, p, "after"));
+        AssertJUnit.assertEquals(Integer.valueOf(2), forge.ai.AiCache.getCached("anvilTest", work, null, p, "after"));
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        // the entry of the undone stretch is gone, so the work is done again; the entry held at the mark answers
+        AssertJUnit.assertEquals(Integer.valueOf(3), forge.ai.AiCache.getCached("anvilTest", work, null, p, "after"));
+        AssertJUnit.assertEquals(Integer.valueOf(1), forge.ai.AiCache.getCached("anvilTest", work, null, p, "held"));
+        // and a cache the heuristic cleared after the mark is the mark's again
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        forge.ai.AiCache.clear();
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        AssertJUnit.assertEquals(Integer.valueOf(1), forge.ai.AiCache.getCached("anvilTest", work, null, p, "held"));
+        forge.ai.AiCache.clear();
+    }
 }

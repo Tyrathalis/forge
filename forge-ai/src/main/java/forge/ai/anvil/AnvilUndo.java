@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import forge.ai.PlayerControllerAi;
+import forge.ai.AiCache;
 import forge.ai.RunawayLoop;
 import forge.game.Game;
 import forge.game.card.token.TokenInfo;
@@ -38,7 +39,8 @@ import forge.util.MyRandom;
  *
  * A mark is upstream's {@link GameMemento} of the game, taken bare, with what the memento leaves out saved beside
  * it: the random stream, the static counters of the walked classes (the ids that abilities, triggers and stack
- * entries are given), the length of the game log, the heuristic's loop counts ({@link RunawayLoop}) and, through
+ * entries are given), the length of the game log, the heuristic's loop counts ({@link RunawayLoop}), its
+ * cache of what it worked out since it last took priority ({@link AiCache}, one for the process),
  * the token art pins of the game ({@code TokenInfo}), and, through
  * the memento's walk of forge.ai, each heuristic controller with its AiController and card memory. The memento
  * puts a hash container's table size back with its contents, so that a set or map iterates after the undo as it
@@ -79,12 +81,13 @@ public final class AnvilUndo {
         private final int logSize;
         private final List<Map<String, Integer>> loops;
         private final Map<String, String> tokenPins;
+        private final Object aiCache;
         /** Why the last {@link AnvilUndo#undo} to this mark was not clean; empty when it was. */
         public final List<String> problems = new ArrayList<>();
 
         private Mark(final Game game, final GameMemento memento, final byte[] rng, final Field[] staticFields,
                 final Object[] staticValues, final int logSize, final List<Map<String, Integer>> loops,
-                final Map<String, String> tokenPins) {
+                final Map<String, String> tokenPins, final Object aiCache) {
             this.game = game;
             this.memento = memento;
             this.rng = rng;
@@ -93,6 +96,7 @@ public final class AnvilUndo {
             this.logSize = logSize;
             this.loops = loops;
             this.tokenPins = tokenPins;
+            this.aiCache = aiCache;
         }
 
         /** The objects the memento holds, for a report of the mark's size. */
@@ -117,7 +121,7 @@ public final class AnvilUndo {
             // after the capture, so that the classes of this game's objects are known
             final Field[] fields = staticFields();
             return new Mark(game, m, saveRandom(), fields, readStatics(fields), game.getGameLog().size(),
-                    RunawayLoop.snapshot(game), TokenInfo.snapshotPins(game));
+                    RunawayLoop.snapshot(game), TokenInfo.snapshotPins(game), AiCache.snapshot());
         } catch (final Throwable e) {
             MARK_FAILURES.incrementAndGet();
             System.err.println("[anvil-undo] mark failed: " + e);
@@ -152,7 +156,13 @@ public final class AnvilUndo {
             }
             RunawayLoop.restore(mark.game, mark.loops);
             TokenInfo.restorePins(mark.game, mark.tokenPins);
-            MyRandom.setRandom(loadRandom(mark.rng));
+            // the heuristic's cache of what it worked out since it last took priority: an entry made inside the
+            // undone action answers a later question about another board, and skips the random draws of the
+            // work it stands for
+            AiCache.restore(mark.aiCache);
+            // into the stream object, not in its place: the thread that started the game's thread holds the same
+            // object, and so does any thread the game started before the mark
+            MyRandom.restoreInPlace(loadRandom(mark.rng));
         } catch (final Throwable e) {   // whatever it is, the game is not known to be the marked one
             mark.problems.add("undo failed: " + e);
         }
@@ -173,12 +183,15 @@ public final class AnvilUndo {
      * The game, and the AiController of every heuristic controller. A plain PlayerControllerAi is walked from its
      * player; a controller of the bridge's classes is kept by reference, and its AiController is reached from here.
      */
-    private static Object[] roots(final Game game) {
+    public static Object[] roots(final Game game) {
         final List<Object> roots = new ArrayList<>();
         roots.add(game);
         for (final Player p : game.getRegisteredPlayers()) {
             if (p.getController() instanceof PlayerControllerAi) {
                 roots.add(((PlayerControllerAi) p.getController()).getAi());
+            } else if (p.getController() instanceof V2Controller) {
+                // the heuristic that answers what v2's controller does not answer yet
+                roots.add(((V2Controller) p.getController()).heuristic());
             }
         }
         return roots.toArray();

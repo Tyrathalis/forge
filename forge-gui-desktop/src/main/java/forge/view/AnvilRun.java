@@ -1140,10 +1140,20 @@ public final class AnvilRun {
                     boolean seatBridged = bridgeSeats == null || bridgeSeats.contains(j);
                     final String seatName = (seatBridged ? "Anvil(" : "Heur(") + (j + 1) + ")-" + d.getName();
                     final forge.ai.LobbyPlayerAi lp;
-                    if (forge.ai.anvil.V2Frame.isOpen()) {
+                    final boolean v2Seat = seatBridged && params.containsKey("v2seat");
+                    if (v2Seat) {
+                        // v2's controller with an answerer of its own (-v2seat random): the proofs' stand-in
+                        if (!"random".equals(params.get("v2seat").get(0))) {
+                            System.err.println("FATAL: -v2seat " + params.get("v2seat").get(0) + " is not built");
+                            System.exit(2);
+                        }
+                        lp = new forge.ai.anvil.V2LobbyPlayer(seatName, new forge.ai.anvil.V2Answerer.Random(
+                                splitmix64(seed + (j + 1) * 0xD1B54A32D192ED03L)));
+                    } else if (forge.ai.anvil.V2Frame.isOpen()) {
                         if (seatBridged) {
-                            System.err.println("FATAL: -v2frame with a bridged seat needs v2's controller; "
-                                    + "give -bridgeseats a seat that does not exist for heuristic seats");
+                            System.err.println("FATAL: -v2frame with a bridged seat needs v2's controller "
+                                    + "(-v2seat random); give -bridgeseats a seat that does not exist for "
+                                    + "heuristic seats");
                             System.exit(2);
                         }
                         lp = new forge.ai.anvil.V2LobbyPlayer(seatName);
@@ -1177,6 +1187,7 @@ public final class AnvilRun {
                 Census.startGame(idx, seed);
                 Obs.startGame(idx, seed, game, type.toString());
                 forge.ai.anvil.V2Frame.startGame(idx, seed, game, type.toString());
+                ForkUndoMeasure.v2ProofStart(idx, seed, game); // -Danvil.v2.proof: the undo point's proof
                 if (tapeRec) {
                     Obs.tape("tags\t" + String.join(",", new java.util.TreeSet<>(tags)));
                 }
@@ -1290,6 +1301,11 @@ public final class AnvilRun {
                     }
                 }
                 final String capReason = game.getAnvilCapReason();
+                if ("undo_void".equals(capReason)) {
+                    // v2's controller ended the game because an undo did not write everything back: the game
+                    // is void and has no score (the outcome contract), whatever the engine's draw says
+                    status = "undo_void";
+                }
                 Obs.endGame(status, winnerIdx, turns, wallMs, drawClockHit[0], capReason);
                 if (forge.ai.anvil.V2Frame.isOpen()) {
                     final java.util.List<Integer> marked = new java.util.ArrayList<>();
@@ -1299,13 +1315,15 @@ public final class AnvilRun {
                             marked.add(wi);
                         }
                     }
-                    final boolean crashed = status.startsWith("crash_or_hang") || status.equals("no_outcome");
+                    final boolean crashed = status.startsWith("crash_or_hang") || status.equals("no_outcome")
+                            || status.equals("undo_void");
                     final String cause = crashed ? "crash" : capReason != null ? "cap"
                             : drawClockHit[0] ? "crash" : status.equals("won") ? "win" : "rules_draw";
                     final String reason = crashed ? status : capReason != null ? capReason
                             : drawClockHit[0] ? "draw_clock" : null;
                     forge.ai.anvil.V2Frame.endGame(game, cause, reason, marked, winnerIdx, turns, wallMs);
                 }
+                ForkUndoMeasure.v2ProofEnd(game, status);
                 bridge.gameEnd("g" + idx, winner, turns, wallMs);
                 // Between mainline games, same rationale as the sched-mode
                 // per-completion clear above: bridged seats never run the
@@ -1347,6 +1365,7 @@ public final class AnvilRun {
             if (forge.ai.anvil.V2Frame.audit != null) {
                 ForkUndoMeasure.v2Report();
             }
+            ForkUndoMeasure.v2ProofReport();
             bridge.close();
             watchdogs.shutdownNow();
             if (mcMode != null) {

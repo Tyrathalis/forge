@@ -49,4 +49,26 @@ public class AiCache {
         dataMap.clear();
     }
 
+    /** Anvil: the cache's entries, for an undo that puts them back ({@code AnvilUndo}). An entry is never written
+     *  after it is put, so a copy of the map is enough. The cache is one for the process, so this is exact only
+     *  where one game plays at a time. */
+    public static Object snapshot() {
+        synchronized (dataMap) {
+            return ArrayListMultimap.create(dataMap);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void restore(final Object snapshot) {
+        synchronized (dataMap) {
+            dataMap.clear();
+            dataMap.putAll((Multimap<String, List<Object>>) snapshot);
+        }
+    }
+
+    /** Anvil: the live map, for a proof that walks it. Not for play. */
+    public static Object contents() {
+        return dataMap;
+    }
+
 }

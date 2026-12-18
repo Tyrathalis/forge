@@ -26,6 +26,10 @@ final class V2Ask {
     String obs;
     /** Set when written: the ask had one legal answer or was a pass-only priority ask. */
     boolean forced;
+    /** Who answers, as the store names an answerer; null is the heuristic ("stock"). */
+    String by;
+    /** A model's answer: the log probability of each step of its decoder. */
+    double[] logp;
 
     V2Ask(String cb, String form) {
         this.cb = cb;

@@ -118,8 +118,19 @@ final class V2Opt {
     // ------------------------------------------------------------------
     // an ability as an option
 
+    /** How an option of a priority listing is played through the engine's cast procedure, which asks for the
+     *  choice of an alternative additional cost and for the optional costs itself: the ability the procedure is
+     *  given, the place of the chosen ability in the list it will offer, and the optional costs to answer with. */
+    static final class Way {
+        SpellAbility base;
+        int add = -1;
+        int adds;
+        List<OptionalCost> optional = new ArrayList<>();
+    }
+
     static final class Built {
         SpellAbility sa;
+        Way way;
         String id;          // {"ak":..,"e":..}
         String occ;         // the inside of occ's braces, without cost; may be empty
         String cost;        // the whole cost, every part named
@@ -487,34 +498,42 @@ final class V2Opt {
 
     /** Every way the seat may play `base`, an ability of {@code getAllPossibleAbilities}: itself, or with a choice
      *  of an alternative additional cost, each with every combination of its optional costs. */
-    static List<SpellAbility> variants(Game g, Player p, SpellAbility base) {
-        List<SpellAbility> out = new ArrayList<>();
+    static List<Map.Entry<SpellAbility, Way>> variants(Game g, Player p, SpellAbility base) {
+        List<Map.Entry<SpellAbility, Way>> out = new ArrayList<>();
         base.setActivatingPlayer(p);
         if (base.isLandAbility()) {
-            out.add(base);
+            Way w = new Way();
+            w.base = base;
+            out.add(new java.util.AbstractMap.SimpleEntry<>(base, w));
             return out;
         }
-        for (SpellAbility withAdd : GameActionUtil.getAdditionalCostSpell(base)) {
+        List<SpellAbility> adds = GameActionUtil.getAdditionalCostSpell(base);
+        for (int at = 0; at < adds.size(); at++) {
+            SpellAbility withAdd = adds.get(at);
             withAdd.setActivatingPlayer(p);
-            out.add(withAdd);
             List<OptionalCostValue> costs = GameActionUtil.getOptionalCostValues(withAdd);
             int n = costs.size();
-            if (n == 0) {
-                continue;
-            }
+            int from = 0;
+            int to = 1 << n;
             if (n > MAX_OPTIONAL) {
                 V2Frame.count(g, "optional_costs_capped");
-                out.add(GameActionUtil.addOptionalCosts(withAdd, costs));
-                continue;
+                from = (1 << n) - 1;       // none, and all
             }
-            for (int mask = 1; mask < (1 << n); mask++) {
+            for (int mask = 0; mask < to; mask = mask == 0 && from > 0 ? from : mask + 1) {
+                Way w = new Way();
+                w.base = base;
+                w.add = at;
+                w.adds = adds.size();
                 List<OptionalCostValue> pick = new ArrayList<>();
                 for (int i = 0; i < n; i++) {
                     if ((mask & (1 << i)) != 0) {
                         pick.add(costs.get(i));
+                        w.optional.add(costs.get(i).getType());
                     }
                 }
-                out.add(GameActionUtil.addOptionalCosts(withAdd, pick));
+                SpellAbility v = GameActionUtil.addOptionalCosts(withAdd, pick);
+                v.setActivatingPlayer(p);
+                out.add(new java.util.AbstractMap.SimpleEntry<>(v, w));
             }
         }
         return out;
@@ -530,7 +549,7 @@ final class V2Opt {
     }
 
     private static List<Built> listing0(Game g, Player p) {
-        List<SpellAbility> found = new ArrayList<>();
+        List<Map.Entry<SpellAbility, Way>> found = new ArrayList<>();
         for (Card c : sources(g, p)) {
             List<SpellAbility> bases;
             try {
@@ -544,8 +563,8 @@ final class V2Opt {
                     continue;
                 }
                 try {
-                    for (SpellAbility v : variants(g, p, base)) {
-                        if (playable(g, p, v)) {
+                    for (Map.Entry<SpellAbility, Way> v : variants(g, p, base)) {
+                        if (playable(g, p, v.getKey())) {
                             found.add(v);
                         }
                     }
@@ -555,8 +574,10 @@ final class V2Opt {
             }
         }
         List<Built> built = new ArrayList<>();
-        for (SpellAbility sa : found) {
-            built.add(build(g, p, sa, true));
+        for (Map.Entry<SpellAbility, Way> v : found) {
+            Built b = build(g, p, v.getKey(), true);
+            b.way = v.getValue();
+            built.add(b);
         }
         return merge(g, built, false);
     }

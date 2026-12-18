@@ -2102,7 +2102,12 @@ public class AiController {
         return heuristicAbilities;
     }
 
-    private List<SpellAbility> chooseSpellAbilityToPlayImpl() {
+    /**
+     * What the AI forgets each time it takes priority. Anvil: a controller that answers priority itself and asks
+     * this AI for its other answers ({@code V2Controller}) calls it at its own priority ask, so that those answers
+     * read caches no older than they would in a game of two AIs.
+     */
+    public void forgetAtPriority() {
         AiCache.clear();
         // Reset cached predicted combat, as it may be stale. It will be
         // re-created if needed and used for any AI logic that needs it.
@@ -2112,6 +2117,10 @@ public class AiController {
 
         // Reset priority mana reservation that's meant to work for one spell only
         memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL);
+    }
+
+    private List<SpellAbility> chooseSpellAbilityToPlayImpl() {
+        forgetAtPriority();
 
         if (waitsForMainPhase()) {
             return null; // nothing to do before the first main phase

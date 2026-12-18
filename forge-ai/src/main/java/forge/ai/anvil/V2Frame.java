@@ -87,6 +87,8 @@ public final class V2Frame {
     private static final Set<String> abilSeen = new HashSet<>();
     private static final List<String> pendingAbil = new ArrayList<>();
     private static int nAsks, nForced, nSkipped;
+    private static String loopCb;
+    private static int loopStreak;
 
     private V2Frame() {
     }
@@ -141,6 +143,8 @@ public final class V2Frame {
         seq = 0;
         evCount = 0;
         nextAct = 1;
+        loopCb = null;
+        loopStreak = 0;
         nAsks = 0;
         nForced = 0;
         nSkipped = 0;
@@ -189,7 +193,12 @@ public final class V2Frame {
                     && !((LobbyPlayerAi) lp).getAiProfile().isEmpty()) {
                 sb.append(",\"profile\":").append(Obs.q(((LobbyPlayerAi) lp).getAiProfile()));
             }
-            sb.append(",\"ans\":\"stock\",\"knows_list\":true}");
+            if (p.getController() instanceof V2Controller) {
+                sb.append(",\"ans\":\"model\",\"ckpt\":").append(Obs.q(((V2Controller) p.getController()).answererName()))
+                        .append(",\"knows_list\":true}");
+            } else {
+                sb.append(",\"ans\":\"stock\",\"knows_list\":true}");
+            }
         }
         sb.append("],\"caps\":{\"turn\":").append(g.getRules().getAnvilTurnCap())
                 .append(",\"windows\":").append(g.getRules().getAnvilWindowCap())
@@ -214,7 +223,8 @@ public final class V2Frame {
         }
         sb.append(",\"marked\":").append(marked).append(",\"winner\":").append(winner)
                 .append(",\"turns\":").append(turns).append(",\"grants\":").append(g.getAnvilPriorityGrants())
-                .append(",\"loop\":{\"cb\":null,\"streak\":0},\"ms\":").append(ms)
+                .append(",\"loop\":{\"cb\":").append(loopCb == null ? "null" : Obs.q(loopCb)).append(",\"streak\":")
+                .append(loopStreak).append("},\"ms\":").append(ms)
                 .append(",\"n\":{\"asks\":").append(nAsks).append(",\"forced\":").append(nForced)
                 .append(",\"skipped\":").append(nSkipped).append(",\"events\":").append(evCount);
         for (Map.Entry<String, Integer> e : know.counters().entrySet()) {
@@ -226,6 +236,14 @@ public final class V2Frame {
         sb.append("},\"faults\":[]}");
         write(sb);
         endFrame();
+    }
+
+    /** A seat's controller capped the game for a runaway loop: the callback it looped in and how long. */
+    static synchronized void loop(Game g, String cb, int streak) {
+        if (on(g)) {
+            loopCb = cb;
+            loopStreak = streak;
+        }
     }
 
     static synchronized void count(Game g, String key) {
@@ -397,12 +415,16 @@ public final class V2Frame {
         }
         flush();
         StringBuilder sb = new StringBuilder(96);
-        sb.append("{\"k\":\"ret\",\"s\":").append(s).append(",\"by\":\"").append(a.forced ? "forced" : "stock")
+        sb.append("{\"k\":\"ret\",\"s\":").append(s).append(",\"by\":\"").append(a.forced ? "forced" : a.by != null ? a.by : "stock")
                 .append("\",\"ans\":");
         if (picks != null) {
             sb.append("{\"picks\":").append(picks.toString().replace(" ", "")).append('}');
         } else {
             sb.append("{\"num\":").append(num).append('}');
+        }
+        if (!a.forced && "model".equals(a.by) && a.logp != null) {
+            sb.append(",\"mdl\":{\"logp\":").append(java.util.Arrays.toString(a.logp).replace(" ", ""))
+                    .append(",\"temp\":1.0}");
         }
         sb.append('}');
         write(sb);
@@ -410,6 +432,34 @@ public final class V2Frame {
 
     // ------------------------------------------------------------------
     // actions
+
+    /** The tracker as it stands, for the holder of a mark of the game; null when no frame is written. */
+    static synchronized Object mark(Game g) {
+        if (!on(g)) {
+            return null;
+        }
+        flush();
+        V2Know.Saved sv = know.save();
+        if (sv == null) {
+            counts.merge("tracker_mark_failed", 1, Integer::sum);
+        }
+        return sv;
+    }
+
+    /** Before the game is put back to a mark: what the refused action posted is written while the game still
+     *  stands as the action left it. */
+    static synchronized void beforeUndo(Game g) {
+        if (on(g)) {
+            flush();
+        }
+    }
+
+    /** After the game is put back to the mark: the tracker is put back with it. */
+    static synchronized void afterUndo(Game g, Object saved) {
+        if (on(g) && saved != null) {
+            know.restore((V2Know.Saved) saved);
+        }
+    }
 
     /** A priority ask was answered with a play: its action is the next id. */
     static synchronized int openAction(Game g, Player p, boolean fromAsk) {
