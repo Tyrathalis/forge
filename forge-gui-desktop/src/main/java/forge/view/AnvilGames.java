@@ -25,4 +25,14 @@ final class AnvilGames {
             game.setNoGUIUser();
         }
     }
+
+    /** Anvil O-124: the AI's own time limit is wall time, five seconds by default, and it cuts a main
+     *  phase's, an attack's or a block's thinking short, so on a slow position one seed is two games
+     *  (a main-phase cut in one heuristic game of 240, in five launches of eight, 12-17). A research
+     *  game is given a day instead: the game's draw clock and hard cap, which end a game as a counted
+     *  draw or a void, are what bound a position the AI cannot think through.
+     *  {@code -Danvil.aitimeout=<seconds>} restores a limit. Rollouts set their own. */
+    static void noAiClock(Game game) {
+        game.AI_TIMEOUT = Integer.getInteger("anvil.aitimeout", 86400);
+    }
 }

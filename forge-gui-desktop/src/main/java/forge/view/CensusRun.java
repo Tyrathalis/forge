@@ -101,6 +101,7 @@ public final class CensusRun {
                 Match mc = new Match(rules, pp, "Census");
                 Game game = mc.createGame();
                 AnvilGames.noGui(game); // -Danvil.nogui=on: upstream #11780 DummyCardView (ADR-0110)
+                AnvilGames.noAiClock(game); // -Danvil.aitimeout=<s> restores the AI's wall-time limit (O-124)
                 Census.startGame(i, seed);
                 ScheduledFuture<?> drawClock = watchdogs.schedule(
                         () -> game.setGameOver(GameEndReason.Draw), DRAW_CLOCK_S, TimeUnit.SECONDS);
