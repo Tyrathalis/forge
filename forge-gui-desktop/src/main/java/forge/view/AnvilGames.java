@@ -1,6 +1,9 @@
 package forge.view;
 
+import forge.MulliganDefs;
+import forge.StaticData;
 import forge.game.Game;
+import forge.game.spellability.Spell;
 
 /**
  * Anvil (ADR-0110, the 2026-09-16 upstream merge): harness-side game setup
@@ -32,6 +35,16 @@ final class AnvilGames {
      *  game is given a day instead: the game's draw clock and hard cap, which end a game as a counted
      *  draw or a void, are what bound a position the AI cannot think through.
      *  {@code -Danvil.aitimeout=<seconds>} restores a limit. Rollouts set their own. */
+    /** Anvil O-123: three of the user's desktop preferences reach play through FModel.initialize, and
+     *  the playable build's GUI writes the same file. A research game sets them itself, to the values
+     *  every baseline was played on: no filtered opening hands, the London mulligan, and replacement
+     *  handling without the performance shortcut. */
+    static void ownRules() {
+        StaticData.instance().setFilteredHandsEnabled(false);
+        StaticData.instance().setMulliganRule(MulliganDefs.MulliganRule.London);
+        Spell.setPerformanceMode(false);
+    }
+
     static void noAiClock(Game game) {
         game.AI_TIMEOUT = Integer.getInteger("anvil.aitimeout", 86400);
     }
