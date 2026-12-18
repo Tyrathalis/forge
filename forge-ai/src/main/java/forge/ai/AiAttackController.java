@@ -1353,8 +1353,11 @@ public class AiAttackController {
             // nextTurn is now only used by effect from Oracle en-Vec, which can skip check must attack,
             // because creatures not chosen can't attack.
             if (!nextTurn) {
+                // Anvil O-124: one thread, so the tasks run in the attackers' order. With a thread for each
+                // processor the forced attackers were added to combat in the order their threads finished,
+                // and one seed was two games: other blocks, another order of attack triggers.
                 ExecutorService executor = Executors.newFixedThreadPool(
-                    Runtime.getRuntime().availableProcessors(), r -> {
+                    1, r -> {
                         Thread t = Executors.defaultThreadFactory().newThread(r);
                         t.setDaemon(true);
                         return t;
