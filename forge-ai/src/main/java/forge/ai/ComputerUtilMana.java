@@ -874,31 +874,20 @@ public class ComputerUtilMana {
                 reservedTappedCards, reservedSacrificedCards, reservedLife);
     }
 
-    // Anvil v2 (v2-interface.md, point 11): a test payment or a trial is a probe, and what the engine posts and
-    // asks inside it is no part of the game. The mark is a thread-local count and is read only by v2's writer.
     private static List<SpellAbility> payManaCost(final ManaCostBeingPaid cost, final SpellAbility sa, final Player ai, final boolean test,
             boolean checkPlayable, boolean effect, final Map<Card, Integer> counterXCaps, final boolean trial,
             final Collection<Card> unavailableSources, final List<Mana> floatingManaSpent,
             final Collection<Card> reservedTappedCards, final Collection<Card> reservedSacrificedCards,
             final int reservedLife) {
-        if (!test && !trial) {
-            return payManaCost0(cost, sa, ai, test, checkPlayable, effect, counterXCaps, trial, unavailableSources,
-                    floatingManaSpent, reservedTappedCards, reservedSacrificedCards, reservedLife);
+        // Anvil v2 (v2-interface.md, point 11): a test payment or a trial is a probe, and what the engine posts and
+        // asks inside it is no part of the game. The mark is a thread-local count that v2's writer alone reads. It
+        // is set here and not in a method around this one: the first model's frames record the depth of the call
+        // stack at each decision, and a frame more would change every one of them below.
+        final boolean v2Probe = test || trial;
+        if (v2Probe) {
+            forge.ai.anvil.V2Probe.enter();
         }
-        forge.ai.anvil.V2Probe.enter();
         try {
-            return payManaCost0(cost, sa, ai, test, checkPlayable, effect, counterXCaps, trial, unavailableSources,
-                    floatingManaSpent, reservedTappedCards, reservedSacrificedCards, reservedLife);
-        } finally {
-            forge.ai.anvil.V2Probe.exit();
-        }
-    }
-
-    private static List<SpellAbility> payManaCost0(final ManaCostBeingPaid cost, final SpellAbility sa, final Player ai, final boolean test,
-            boolean checkPlayable, boolean effect, final Map<Card, Integer> counterXCaps, final boolean trial,
-            final Collection<Card> unavailableSources, final List<Mana> floatingManaSpent,
-            final Collection<Card> reservedTappedCards, final Collection<Card> reservedSacrificedCards,
-            final int reservedLife) {
         if ((sa.isOffering() && sa.getSacrificedAsOffering() == null) || (sa.isEmerge() && sa.getSacrificedAsEmerge() == null)) {
             // nothing was chosen
             return null;
@@ -1235,6 +1224,11 @@ public class ComputerUtilMana {
         }
 
         return paymentList;
+        } finally {
+            if (v2Probe) {
+                forge.ai.anvil.V2Probe.exit();
+            }
+        }
     }
 
     // a source adding several mana that is needed either way goes first, so nothing else is tapped beside it for no reason
@@ -2051,19 +2045,12 @@ public class ComputerUtilMana {
      * @return ManaCost
      */
     public static ManaCostBeingPaid calculateManaCost(final Cost cost, final SpellAbility sa, final Player payer, final boolean test, final int extraMana, final boolean effect) {
-        if (!test) {
-            return calculateManaCost0(cost, sa, payer, false, extraMana, effect);
-        }
         // Anvil v2: a cost that is only tested asks nothing, so a controller callback reached below is a probe
-        forge.ai.anvil.V2Probe.enter();
-        try {
-            return calculateManaCost0(cost, sa, payer, true, extraMana, effect);
-        } finally {
-            forge.ai.anvil.V2Probe.exit();
+        // (set here and not in a method around this one, for the reason given at payManaCost)
+        if (test) {
+            forge.ai.anvil.V2Probe.enter();
         }
-    }
-
-    private static ManaCostBeingPaid calculateManaCost0(final Cost cost, final SpellAbility sa, final Player payer, final boolean test, final int extraMana, final boolean effect) {
+        try {
         Card host = sa.getHostCard();
         Zone castFromBackup = null;
         if (test && sa.isSpell() && !host.isInZone(ZoneType.Stack)) {
@@ -2141,6 +2128,11 @@ public class ComputerUtilMana {
         }
 
         return manaCost;
+        } finally {
+            if (test) {
+                forge.ai.anvil.V2Probe.exit();
+            }
+        }
     }
 
     // This method can be used to estimate the total amount of mana available to the player,
