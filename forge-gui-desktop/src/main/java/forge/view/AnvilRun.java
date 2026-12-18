@@ -1017,6 +1017,25 @@ public final class AnvilRun {
                 System.err.println("FATAL: -rollout requires -labels <out.jsonl>");
                 System.exit(2);
             }
+            if (params.containsKey("v2frame")) {
+                // v2's frame writer (Anvil docs/design/v2-interface.md): a frame of the game in v2's store schema,
+                // beside the old store. A seat the heuristic plays is recorded through V2Recorder.
+                try {
+                    String v2path = params.get("v2frame").get(0);
+                    if (v2path.equals("beside-results") && params.containsKey("results")) {
+                        // one file a worker, beside its results (the harness passes one -v2frame to every worker)
+                        final java.io.File res = new java.io.File(params.get("results").get(0)).getAbsoluteFile();
+                        v2path = new java.io.File(res.getParentFile(), "v2.zst").getPath();
+                    }
+                    forge.ai.anvil.V2Frame.open(v2path);
+                    if (System.getProperty("anvil.v2.audit") != null) {
+                        forge.ai.anvil.V2Frame.audit = ForkUndoMeasure::v2Around;
+                    }
+                } catch (java.io.IOException e) {
+                    System.err.println("FATAL: cannot open -v2frame " + params.get("v2frame").get(0) + ": " + e);
+                    System.exit(2);
+                }
+            }
             if (search && labels == null) {
                 System.err.println("FATAL: -search requires -labels <out.jsonl>");
                 System.exit(2);
@@ -1119,9 +1138,19 @@ public final class AnvilRun {
                     // inherited heuristic (provenance rule intact), and the name
                     // prefix makes games.jsonl winners parseable per arm.
                     boolean seatBridged = bridgeSeats == null || bridgeSeats.contains(j);
-                    AnvilLobbyPlayer lp = new AnvilLobbyPlayer(
-                            (seatBridged ? "Anvil(" : "Heur(") + (j + 1) + ")-" + d.getName(),
-                            bridge, seatBridged ? tags : java.util.Collections.emptySet());
+                    final String seatName = (seatBridged ? "Anvil(" : "Heur(") + (j + 1) + ")-" + d.getName();
+                    final forge.ai.LobbyPlayerAi lp;
+                    if (forge.ai.anvil.V2Frame.isOpen()) {
+                        if (seatBridged) {
+                            System.err.println("FATAL: -v2frame with a bridged seat needs v2's controller; "
+                                    + "give -bridgeseats a seat that does not exist for heuristic seats");
+                            System.exit(2);
+                        }
+                        lp = new forge.ai.anvil.V2LobbyPlayer(seatName);
+                    } else {
+                        lp = new AnvilLobbyPlayer(seatName, bridge,
+                                seatBridged ? tags : java.util.Collections.emptySet());
+                    }
                     lp.setAiProfile(mcMode != null && mcSeats.contains(j) ? seatProfiles[j] + "+mc" : seatProfiles[j]);
                     rp.setPlayer(lp);
                     pp.add(rp);
@@ -1147,6 +1176,7 @@ public final class AnvilRun {
                 }
                 Census.startGame(idx, seed);
                 Obs.startGame(idx, seed, game, type.toString());
+                forge.ai.anvil.V2Frame.startGame(idx, seed, game, type.toString());
                 if (tapeRec) {
                     Obs.tape("tags\t" + String.join(",", new java.util.TreeSet<>(tags)));
                 }
@@ -1204,6 +1234,7 @@ public final class AnvilRun {
                     // A Monte Carlo seat on the count budget must not be cut by a clock, or the game stops reproducing.
                     extraS += mcClock;
                 }
+                extraS += Integer.getInteger("anvil.v2.audit.clock", 0); // v2's writer audit stalls the game it reads
                 final boolean[] drawClockHit = {false};
                 ScheduledFuture<?> drawClock = watchdogs.schedule(() -> {
                     drawClockHit[0] = true;
@@ -1260,6 +1291,21 @@ public final class AnvilRun {
                 }
                 final String capReason = game.getAnvilCapReason();
                 Obs.endGame(status, winnerIdx, turns, wallMs, drawClockHit[0], capReason);
+                if (forge.ai.anvil.V2Frame.isOpen()) {
+                    final java.util.List<Integer> marked = new java.util.ArrayList<>();
+                    for (int wi = 0; wi < game.getRegisteredPlayers().size(); wi++) {
+                        final forge.game.player.PlayerOutcome po = game.getRegisteredPlayers().get(wi).getOutcome();
+                        if (po != null && po.hasWon()) {
+                            marked.add(wi);
+                        }
+                    }
+                    final boolean crashed = status.startsWith("crash_or_hang") || status.equals("no_outcome");
+                    final String cause = crashed ? "crash" : capReason != null ? "cap"
+                            : drawClockHit[0] ? "crash" : status.equals("won") ? "win" : "rules_draw";
+                    final String reason = crashed ? status : capReason != null ? capReason
+                            : drawClockHit[0] ? "draw_clock" : null;
+                    forge.ai.anvil.V2Frame.endGame(game, cause, reason, marked, winnerIdx, turns, wallMs);
+                }
                 bridge.gameEnd("g" + idx, winner, turns, wallMs);
                 // Between mainline games, same rationale as the sched-mode
                 // per-completion clear above: bridged seats never run the
@@ -1297,6 +1343,10 @@ public final class AnvilRun {
             }
             Census.close();
             Obs.close();
+            forge.ai.anvil.V2Frame.close();
+            if (forge.ai.anvil.V2Frame.audit != null) {
+                ForkUndoMeasure.v2Report();
+            }
             bridge.close();
             watchdogs.shutdownNow();
             if (mcMode != null) {

@@ -1,0 +1,800 @@
+package forge.ai.anvil;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import forge.game.Game;
+import forge.game.ability.ApiType;
+import forge.game.card.Card;
+import forge.game.player.Player;
+import forge.game.spellability.SpellAbility;
+import forge.game.zone.ZoneType;
+
+/**
+ * The hidden-card tracker of the v2 frame writer (Anvil's
+ * docs/design/v2-interface.md, "What a seat knows of hidden cards"). For each
+ * card and each seat it holds whether the seat can point at the card now
+ * (tracked), whether it knows which card it is (knows), and how often it has
+ * lost sight of it (sg). It only reads the game.
+ *
+ * <p>It does not trust the event bus for moves: it keeps a mirror of every
+ * walked zone and finds the moves by comparing the mirror with the game, at
+ * every bus event but the zone's own (which the engine posts with the card in
+ * no zone) and at every record (detect). What a move does to a seat's
+ * knowledge is worked out when the next record is written (resolve), because
+ * the engine exiles a card and only then turns it face down: read at the
+ * move's own event, the card would look public.
+ *
+ * <p>A library's shape is public: every seat sees a card leave or arrive at
+ * its top or its bottom, so a seat that knows a library card's place keeps it
+ * through such moves. It loses the place at a shuffle, at an arrangement
+ * another seat made, at a random order, and at a move in the middle of the
+ * library that it cannot name.
+ *
+ * <p>Where the tracker cannot tell, it drops knowledge. A seat is never given
+ * a card it could not have followed; it may lose one a player would keep.
+ */
+final class V2Know {
+    static final ZoneType[] ZONES = {
+            ZoneType.Library, ZoneType.Hand, ZoneType.Battlefield, ZoneType.Graveyard,
+            ZoneType.Exile, ZoneType.Command,
+    };
+    private static final int TOP = 0, BOTTOM = 1, MIDDLE = 2;
+
+    static final class K {
+        final int id;
+        String name;
+        int owner = -1;
+        boolean deck;          // a card of its owner's deck (never a token or a copy)
+        boolean seen;          // it has stood in a walked zone
+        int tracked;           // bit s: seat s can point at this card now
+        int knows;             // bit s: and knows which card it is
+        final int[] sg;        // seat s lost sight of it this many times
+        // the mirror: where detect last saw it
+        ZoneType zone;
+        int zowner = -1;
+        int index = -1;
+        int ctrl = -1;
+        boolean fd;
+        Card card;
+        // where resolve has brought it
+        ZoneType rzone;
+        int rzowner = -1;
+
+        K(int id, int seats) {
+            this.id = id;
+            this.sg = new int[seats];
+        }
+    }
+
+    private static final class Item {
+        // a move
+        K k;
+        ZoneType fromZone, toZone;
+        int fromOwner, toOwner;
+        boolean fromFd;
+        int outClass, inClass;      // TOP / BOTTOM / MIDDLE for a library end
+        boolean random;             // the effect puts its cards in a random order
+        int arranger = -1;          // the seat that chose the place, if one did
+        // cards of one library that changed places among themselves
+        List<K> window;
+        // a shuffle
+        int shuffled = -1;
+        // a showing
+        int viewer = -1;
+        List<K> shown;
+        boolean place;              // the viewer also learns where the cards are
+        // an event to write once knowledge is brought up to it
+        V2Frame.PendingEvent ev;
+    }
+
+    private final Game g;
+    private final List<Player> seats;
+    private final int n;
+    private final int all;
+    private final Map<Integer, K> cards = new HashMap<>();
+    private final List<Item> queue = new ArrayList<>();
+    private final List<List<Integer>> libMirror = new ArrayList<>();
+    /** [seat][owner]: name to the most copies the seat has had placed at one time. */
+    private final List<List<Map<String, Integer>>> most = new ArrayList<>();
+    private final List<Map<String, Integer>> deck = new ArrayList<>();
+    private final int[] deckSize;
+    private boolean deckRead;
+    private int arranger = -1;
+    /** Counted for the end record. */
+    int lostShuffle, lostHand, lostLibrary, lostArranged, limbo, moves;
+
+    V2Know(Game g) {
+        this.g = g;
+        this.seats = new ArrayList<>(g.getRegisteredPlayers());
+        this.n = seats.size();
+        this.all = (1 << n) - 1;
+        this.deckSize = new int[n];
+        for (int s = 0; s < n; s++) {
+            libMirror.add(new ArrayList<>());
+            deck.add(new TreeMap<>());
+            List<Map<String, Integer>> row = new ArrayList<>();
+            for (int o = 0; o < n; o++) {
+                row.add(new HashMap<>());
+            }
+            most.add(row);
+        }
+    }
+
+    int seatOf(Player p) {
+        return p == null ? -1 : seats.indexOf(p);
+    }
+
+    K of(int id) {
+        return cards.get(id);
+    }
+
+    int all() {
+        return all;
+    }
+
+    /** A card's name. The engine names an effect, an adventure and the like after its source with the
+     *  source's engine id in brackets ("Siphon Insight (177)'s Effect"); no name written holds one. */
+    static String nameOf(Card c) {
+        String n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
+        return n == null ? null : ENGINE_ID.matcher(n).replaceAll("");
+    }
+
+    private static final java.util.regex.Pattern ENGINE_ID = java.util.regex.Pattern.compile(" ?\\(\\d+\\)");
+
+    // ------------------------------------------------------------------
+    // detect: find the moves since the last look
+
+    /** The seat whose answer places cards in a library (a scry, a surveil, an
+     *  order), until the next ask: the moves that follow are its own. */
+    void arranger(int seat) {
+        arranger = seat;
+    }
+
+    void detect() {
+        detect(-1);
+    }
+
+    /** shuffledOwner: a library the engine has just shuffled, whose new order is the shuffle's and no arrangement. */
+    void detect(int shuffledOwner) {
+        if (V2Frame.SKIP.contains("know")) {
+            return;
+        }
+        Map<Integer, Object[]> now = new HashMap<>();
+        List<List<Integer>> libs = new ArrayList<>();
+        for (int o = 0; o < n; o++) {
+            libs.add(new ArrayList<>());
+        }
+        int si = 0;
+        for (Card c : g.getCardsIn(ZoneType.Stack)) {
+            now.put(c.getId(), new Object[] {ZoneType.Stack, -1, si++, c});
+        }
+        for (ZoneType z : ZONES) {
+            for (int o = 0; o < n; o++) {
+                int i = 0;
+                for (Card c : seats.get(o).getCardsIn(z)) {
+                    now.put(c.getId(), new Object[] {z, o, i, c});
+                    if (z == ZoneType.Library) {
+                        libs.get(o).add(c.getId());
+                    }
+                    i++;
+                }
+            }
+        }
+        boolean random = randomOrder();
+        List<Item> found = new ArrayList<>();
+        for (K k : cards.values()) {
+            Object[] loc = now.get(k.id);
+            if (k.zone == null && loc == null) {
+                continue;
+            }
+            if (loc == null) {
+                found.add(move(k, null, -1, libs, random));
+            } else if (k.zone != loc[0] || k.zowner != (Integer) loc[1]) {
+                if (k.zone == null && k.seen && k.deck) {
+                    limbo++;
+                }
+                found.add(move(k, (ZoneType) loc[0], (Integer) loc[1], libs, random));
+            }
+        }
+        for (Map.Entry<Integer, Object[]> e : now.entrySet()) {
+            if (!cards.containsKey(e.getKey())) {
+                Card c = (Card) e.getValue()[3];
+                K k = new K(c.getId(), n);
+                k.name = nameOf(c);
+                k.owner = seatOf(c.getOwner());
+                cards.put(k.id, k);
+                found.add(move(k, (ZoneType) e.getValue()[0], (Integer) e.getValue()[1], libs, random));
+            }
+        }
+        found.sort((a, b) -> a.k.id - b.k.id);
+        moves += found.size();
+        queue.addAll(found);
+        // cards that stayed in a library and changed places among themselves
+        for (int o = 0; o < n; o++) {
+            List<Integer> a = new ArrayList<>(libMirror.get(o));
+            List<Integer> b = new ArrayList<>(libs.get(o));
+            Set<Integer> inA = new HashSet<>(a);
+            Set<Integer> inB = new HashSet<>(b);
+            a.removeIf(x -> !inB.contains(x));
+            b.removeIf(x -> !inA.contains(x));
+            if (a.equals(b) || o == shuffledOwner) {
+                continue;
+            }
+            int lo = 0;
+            int hi = b.size() - 1;
+            while (lo < hi && a.get(lo).equals(b.get(lo))) {
+                lo++;
+            }
+            while (hi > lo && a.get(hi).equals(b.get(hi))) {
+                hi--;
+            }
+            Item it = new Item();
+            it.window = new ArrayList<>();
+            for (int i = lo; i <= hi; i++) {
+                it.window.add(cards.get(b.get(i)));
+            }
+            it.arranger = arranger;
+            it.random = random;
+            queue.add(it);
+        }
+        // the mirror takes the game's state
+        for (K k : cards.values()) {
+            Object[] loc = now.get(k.id);
+            if (loc == null) {
+                k.zone = null;
+                k.zowner = -1;
+                k.index = -1;
+                k.card = null;
+            } else {
+                k.zone = (ZoneType) loc[0];
+                k.zowner = (Integer) loc[1];
+                k.index = (Integer) loc[2];
+                k.card = (Card) loc[3];
+                k.seen = true;
+                k.fd = k.card.isFaceDown();
+                k.ctrl = seatOf(k.card.getController());
+                if (k.owner < 0) {
+                    k.owner = seatOf(k.card.getOwner());
+                }
+            }
+        }
+        for (int o = 0; o < n; o++) {
+            libMirror.set(o, libs.get(o));
+        }
+    }
+
+    private Item move(K k, ZoneType to, int toOwner, List<List<Integer>> libs, boolean random) {
+        Item it = new Item();
+        it.k = k;
+        it.fromZone = k.zone;
+        it.fromOwner = k.zowner;
+        it.fromFd = k.fd;
+        it.toZone = to;
+        it.toOwner = toOwner;
+        it.random = random;
+        it.arranger = arranger;
+        it.outClass = MIDDLE;
+        it.inClass = MIDDLE;
+        if (k.zone == ZoneType.Library) {
+            List<Integer> old = libMirror.get(k.zowner);
+            it.outClass = edge(old, old.indexOf(k.id), libs.get(k.zowner));
+        }
+        if (to == ZoneType.Library) {
+            List<Integer> nowLib = libs.get(toOwner);
+            it.inClass = edge(nowLib, nowLib.indexOf(k.id), libMirror.get(toOwner));
+        }
+        return it;
+    }
+
+    /** TOP when no card above place i of `list` is in `other` (so cards that
+     *  leave or arrive together at one end all count as that end), BOTTOM
+     *  likewise from below, else MIDDLE. */
+    private static int edge(List<Integer> list, int i, List<Integer> other) {
+        if (i < 0) {
+            return MIDDLE;
+        }
+        Set<Integer> o = new HashSet<>(other);
+        boolean top = true;
+        for (int j = 0; j < i && top; j++) {
+            top = !o.contains(list.get(j));
+        }
+        if (top) {
+            return TOP;
+        }
+        boolean bottom = true;
+        for (int j = i + 1; j < list.size() && bottom; j++) {
+            bottom = !o.contains(list.get(j));
+        }
+        return bottom ? BOTTOM : MIDDLE;
+    }
+
+    /** Whether the effect that is resolving puts cards down in an order no seat chose. */
+    private boolean randomOrder() {
+        try {
+            if (!g.getStack().isResolving()) {
+                return false;
+            }
+            for (SpellAbility sa = g.getStack().peekAbility(); sa != null; sa = sa.getSubAbility()) {
+                if (sa.hasParam("RestRandomOrder") || sa.hasParam("RandomOrder") || sa.hasParam("ShuffleChangedPile")
+                        || sa.hasParam("RevealRandomOrder") || sa.hasParam("AtRandom")
+                        || sa.getApi() == ApiType.Manifest || sa.getApi() == ApiType.Cloak
+                        || sa.getApi() == ApiType.Discover || sa.getApi() == ApiType.ManifestDread) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            return true;
+        }
+        return false;
+    }
+
+    /** Each owner's deck, read once every library is laid out: the cards a
+     *  seat that knows its list has identified from the start. */
+    private void readDecks() {
+        if (deckRead) {
+            return;
+        }
+        for (int o = 0; o < n; o++) {
+            if (libMirror.get(o).isEmpty()) {
+                return;
+            }
+        }
+        deckRead = true;
+        for (K k : cards.values()) {
+            Card c = k.card;
+            if (c == null || c.isToken() || c.getPaperCard() == null || c.isImmutable() || k.owner < 0
+                    || (k.zone != ZoneType.Library && k.zone != ZoneType.Hand && k.zone != ZoneType.Command)) {
+                continue;
+            }
+            k.deck = true;
+            deck.get(k.owner).merge(k.name, 1, Integer::sum);
+            deckSize[k.owner]++;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // what the engine shows
+
+    void shuffled(int owner) {
+        Item it = new Item();
+        it.shuffled = owner;
+        queue.add(it);
+    }
+
+    /** The engine shows cards to a seat: a reveal, a look, the cards of a
+     *  search or of a scry. `place`: the seat also learns where they are (the
+     *  top cards of a library in their order). */
+    void show(int viewer, Iterable<Card> shown, boolean place) {
+        Item it = new Item();
+        it.viewer = viewer;
+        it.place = place;
+        it.shown = new ArrayList<>();
+        for (Card c : shown) {
+            K k = c == null ? null : cards.get(c.getId());
+            if (k != null) {
+                it.shown.add(k);
+            }
+        }
+        queue.add(it);
+    }
+
+    void event(V2Frame.PendingEvent ev) {
+        Item it = new Item();
+        it.ev = ev;
+        queue.add(it);
+    }
+
+    // ------------------------------------------------------------------
+    // resolve: bring every seat's knowledge up to now, writing the events on the way
+
+    void resolve() {
+        readDecks();
+        // The engine posts a zone's own events (Removed, Added) before the move is one the tracker can
+        // read. They are written once the move has been taken, so that their card is named to the seats
+        // the move's own event names it to and to no other.
+        List<Item> zoneEvents = new ArrayList<>();
+        for (int qi = 0; qi < queue.size(); qi++) {
+            Item it = queue.get(qi);
+            if (it.ev != null) {
+                if ("Zone".equals(it.ev.kind)) {
+                    zoneEvents.add(it);
+                    continue;
+                }
+                for (Item z : zoneEvents) {
+                    V2Frame.writeEvent(z.ev, this);
+                }
+                zoneEvents.clear();
+                V2Frame.writeEvent(it.ev, this);
+            } else if (it.shuffled >= 0) {
+                for (K k : cards.values()) {
+                    if (k.rzone == ZoneType.Library && k.rzowner == it.shuffled) {
+                        for (int s = 0; s < n; s++) {
+                            if (lose(k, s)) {
+                                lostShuffle++;
+                            }
+                        }
+                    }
+                }
+            } else if (it.shown != null) {
+                shown(it);
+            } else if (it.window != null) {
+                for (int s = 0; s < n; s++) {
+                    if (s == it.arranger && !it.random) {
+                        continue;       // it chose the places
+                    }
+                    for (K k : it.window) {
+                        if (k != null && lose(k, s)) {
+                            lostArranged++;
+                        }
+                    }
+                }
+            } else {
+                // how the card lies where it went: as its next move found it, or as it lies now
+                boolean fdThere = it.k.fd;
+                for (int qj = qi + 1; qj < queue.size(); qj++) {
+                    if (queue.get(qj).k == it.k) {
+                        fdThere = queue.get(qj).fromFd;
+                        break;
+                    }
+                }
+                moved(it, fdThere, it.k.ctrl);
+            }
+        }
+        for (Item z : zoneEvents) {
+            V2Frame.writeEvent(z.ev, this);
+        }
+        queue.clear();
+        poll();
+        count();
+    }
+
+    private boolean lose(K k, int s) {
+        if ((k.tracked & (1 << s)) == 0) {
+            return false;
+        }
+        k.tracked &= ~(1 << s);
+        k.knows &= ~(1 << s);
+        k.sg[s]++;
+        return true;
+    }
+
+    private int loseZone(ZoneType z, int zowner, int s, K except) {
+        int lost = 0;
+        for (K k : cards.values()) {
+            if (k != except && k.rzone == z && k.rzowner == zowner && lose(k, s)) {
+                lost++;
+            }
+        }
+        return lost;
+    }
+
+    private static boolean pub(ZoneType z) {
+        return z != null && z != ZoneType.Hand && z != ZoneType.Library;
+    }
+
+    private boolean mayLook(K k, int s) {
+        try {
+            return k.card != null && k.card.mayPlayerLook(seats.get(s));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Whether a seat knows the face of a face-down card in a public zone:
+     *  the engine's own rule (CardView.canFaceDownBeShownTo). */
+    private boolean faceKnown(K k, ZoneType z, int ctrl, int s) {
+        return mayLook(k, s) || ((z == ZoneType.Battlefield || z == ZoneType.Stack) && ctrl == s);
+    }
+
+    private void moved(Item it, boolean fdThere, int ctrlThere) {
+        K k = it.k;
+        ZoneType a = it.fromZone, b = it.toZone;
+        for (int s = 0; s < n; s++) {
+            int bit = 1 << s;
+            boolean t = (k.tracked & bit) != 0;
+            boolean kn = (k.knows & bit) != 0;
+            boolean face = !fdThere || (pub(b) && faceKnown(k, b, ctrlThere, s));
+            // what the move does to the seat's other cards in the place it left
+            if (a == ZoneType.Hand && s != it.fromOwner) {
+                if (!(pub(b) && !fdThere)) {
+                    lostHand += loseZone(ZoneType.Hand, it.fromOwner, s, k);    // any of them may be the one that left
+                } else if (!t) {
+                    for (K other : cards.values()) {                             // a copy it knew may be this one
+                        if (other != k && other.rzone == ZoneType.Hand && other.rzowner == it.fromOwner
+                                && other.name.equals(k.name) && lose(other, s)) {
+                            lostHand++;
+                        }
+                    }
+                }
+            }
+            if (a == ZoneType.Library && it.outClass == MIDDLE && !t) {
+                lostLibrary += loseZone(ZoneType.Library, it.fromOwner, s, k);  // it cannot tell which place emptied
+            }
+            if (b == ZoneType.Library && it.inClass == MIDDLE) {
+                lostLibrary += loseZone(ZoneType.Library, it.toOwner, s, k);
+            }
+            // what it does to the card itself
+            if (b == null) {
+                lose(k, s);
+            } else if (pub(b)) {
+                boolean link = t && (pub(a) || face);
+                if (t && !link) {
+                    lose(k, s);
+                }
+                k.tracked |= bit;
+                if (face || (link && kn)) {
+                    k.knows |= bit;
+                } else {
+                    k.knows &= ~bit;
+                }
+            } else if (b == ZoneType.Hand) {
+                boolean keeps = s == it.toOwner || (t && kn && (pub(a) || a == ZoneType.Library));
+                if (keeps) {
+                    k.tracked |= bit;
+                    k.knows |= bit;
+                } else {
+                    lose(k, s);
+                }
+            } else {    // into a library
+                boolean chose = a == ZoneType.Hand ? s == it.fromOwner : a != ZoneType.Library || s == it.arranger;
+                boolean keeps = t && kn && chose && !it.random && it.inClass != MIDDLE;
+                if (!keeps) {
+                    lose(k, s);
+                }
+            }
+        }
+        k.rzone = b;
+        k.rzowner = it.toOwner;
+    }
+
+    private void shown(Item it) {
+        int s = it.viewer;
+        int bit = 1 << s;
+        // every card shown is identified, with what the seat has placed already
+        Map<Integer, Map<String, Integer>> byOwner = new HashMap<>();
+        Set<K> counted = new HashSet<>(it.shown);
+        for (K k : cards.values()) {
+            if ((k.knows & bit) != 0 && k.rzone != null) {
+                counted.add(k);
+            }
+        }
+        for (K k : counted) {
+            if (k.deck && k.owner >= 0) {
+                byOwner.computeIfAbsent(k.owner, x -> new HashMap<>()).merge(k.name, 1, Integer::sum);
+            }
+        }
+        for (Map.Entry<Integer, Map<String, Integer>> e : byOwner.entrySet()) {
+            Map<String, Integer> m = most.get(s).get(e.getKey());
+            for (Map.Entry<String, Integer> c : e.getValue().entrySet()) {
+                m.merge(c.getKey(), c.getValue(), Math::max);
+            }
+        }
+        for (K k : it.shown) {
+            if (k.rzone == null) {
+                continue;
+            }
+            if (pub(k.rzone) || k.rzone == ZoneType.Hand || (it.place && k.rzone == ZoneType.Library)) {
+                k.tracked |= bit;
+                k.knows |= bit;
+            } else if ((k.tracked & bit) == 0) {
+                // shown and not followed: the showing names it to the seat, as a card it has not met
+                k.sg[s]++;
+            }
+        }
+    }
+
+    /** A card in a showing: named to the seats it is shown to, whether or not they can follow it after. */
+    void refShown(StringBuilder sb, int id, int viewers) {
+        K k = cards.get(id);
+        sb.append("{\"e\":").append(id);
+        if (k == null) {
+            sb.append(",\"see\":[]");
+        } else {
+            int see = (k.tracked & k.knows) | viewers;
+            sb.append(",\"n\":").append(Obs.q(k.name));
+            if (see != all) {
+                seatsField(sb, "see", see);
+            }
+            sg(sb, k);
+        }
+        sb.append('}');
+    }
+
+    /** What stands open to a seat without any move: its own hand, a public
+     *  card, and whatever the engine lets it look at. */
+    private void poll() {
+        if (V2Frame.SKIP.contains("know")) {
+            return;
+        }
+        for (K k : cards.values()) {
+            if (k.zone == null) {
+                continue;
+            }
+            k.rzone = k.zone;
+            k.rzowner = k.zowner;
+            int looked = 0;
+            for (int s = 0; s < n; s++) {
+                int bit = 1 << s;
+                if (pub(k.zone)) {
+                    k.tracked |= bit;
+                    if (!k.fd || faceKnown(k, k.zone, k.ctrl, s)) {
+                        k.knows |= bit;
+                    }
+                } else if (k.zone == ZoneType.Hand && s == k.zowner) {
+                    k.tracked |= bit;
+                    k.knows |= bit;
+                } else if (mayLook(k, s)) {
+                    if ((k.tracked & k.knows & bit) == 0) {
+                        looked |= bit;
+                    }
+                    k.tracked |= bit;
+                    k.knows |= bit;
+                }
+            }
+            if (looked != 0) {
+                V2Frame.mayLook(k.id, looked);
+            }
+        }
+    }
+
+    /** Whether a seat knows a card and can point at it. */
+    boolean has(int seat, int id) {
+        K k = cards.get(id);
+        return k != null && (k.tracked & k.knows & (1 << seat)) != 0;
+    }
+
+    private void count() {
+        for (int s = 0; s < n; s++) {
+            for (int o = 0; o < n; o++) {
+                Map<String, Integer> m = most.get(s).get(o);
+                for (Map.Entry<String, Integer> e : placed(s, o).entrySet()) {
+                    m.merge(e.getKey(), e.getValue(), Math::max);
+                }
+            }
+        }
+    }
+
+    private Map<String, Integer> placed(int s, int o) {
+        Map<String, Integer> out = new HashMap<>();
+        for (K k : cards.values()) {
+            if (k.deck && k.owner == o && k.zone != null && (k.knows & (1 << s)) != 0) {
+                out.merge(k.name, 1, Integer::sum);
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // what the frame writes
+
+    /** A card reference: {"e":id}, with the name when every seat that can
+     *  point at the card knows it, `see` when not every seat can point at it,
+     *  and sg when not zero. `more` is appended inside the braces. */
+    void ref(StringBuilder sb, int id, String more) {
+        K k = cards.get(id);
+        sb.append("{\"e\":").append(id);
+        if (k == null) {
+            sb.append(",\"see\":[]");
+        } else {
+            if (k.tracked != 0 && k.knows == k.tracked) {
+                sb.append(",\"n\":").append(Obs.q(k.name));
+            }
+            if (k.tracked != all) {
+                seatsField(sb, "see", k.tracked);
+            }
+            sg(sb, k);
+        }
+        if (more != null) {
+            sb.append(more);
+        }
+        sb.append('}');
+    }
+
+    void sg(StringBuilder sb, K k) {
+        boolean any = false;
+        for (int x : k.sg) {
+            any |= x != 0;
+        }
+        if (any) {
+            sb.append(",\"sg\":[");
+            for (int s = 0; s < n; s++) {
+                sb.append(s > 0 ? "," : "").append(k.sg[s]);
+            }
+            sb.append(']');
+        }
+    }
+
+    static void seatsField(StringBuilder sb, String key, int mask) {
+        sb.append(",\"").append(key).append("\":[");
+        boolean first = true;
+        for (int s = 0; s < 31; s++) {
+            if ((mask & (1 << s)) != 0) {
+                sb.append(first ? "" : ",").append(s);
+                first = false;
+            }
+        }
+        sb.append(']');
+    }
+
+    /** The library cards some seat can place, for the observation. */
+    List<K> knownLibrary() {
+        List<K> out = new ArrayList<>();
+        for (K k : cards.values()) {
+            if (k.zone == ZoneType.Library && k.knows != 0 && k.card != null) {
+                out.add(k);
+            }
+        }
+        out.sort((a, b) -> a.id - b.id);
+        return out;
+    }
+
+    /** The observation's `rest`: for a seat and an owner, the names of the
+     *  owner's cards the seat has identified and cannot now place. */
+    void rest(StringBuilder sb, boolean[] knowsList) {
+        sb.append(",\"rest\":[");
+        boolean first = true;
+        for (int s = 0; s < n; s++) {
+            for (int o = 0; o < n; o++) {
+                boolean own = s == o && knowsList[s] && deckRead;
+                Map<String, Integer> ident = own ? deck.get(o) : most.get(s).get(o);
+                Map<String, Integer> placed = placed(s, o);
+                int identified = 0;
+                List<String> flat = new ArrayList<>();
+                for (Map.Entry<String, Integer> e : ident.entrySet()) {
+                    identified += e.getValue();
+                    for (int i = e.getValue() - placed.getOrDefault(e.getKey(), 0); i > 0; i--) {
+                        flat.add(e.getKey());
+                    }
+                }
+                boolean whole = own || (deckRead && deckSize[o] > 0 && identified >= deckSize[o]);
+                if (flat.isEmpty() && !whole) {
+                    continue;
+                }
+                // the reader holds the list to code-point order
+                flat.sort((x, y) -> {
+                    int i = 0;
+                    int j = 0;
+                    while (i < x.length() && j < y.length()) {
+                        int cx = x.codePointAt(i);
+                        int cy = y.codePointAt(j);
+                        if (cx != cy) {
+                            return Integer.compare(cx, cy);
+                        }
+                        i += Character.charCount(cx);
+                        j += Character.charCount(cy);
+                    }
+                    return Integer.compare(x.length() - i, y.length() - j);
+                });
+                sb.append(first ? "" : ",").append("{\"s\":").append(s).append(",\"o\":").append(o).append(",\"n\":[");
+                first = false;
+                for (int i = 0; i < flat.size(); i++) {
+                    sb.append(i > 0 ? "," : "").append(Obs.q(flat.get(i)));
+                }
+                sb.append(']');
+                if (whole) {
+                    sb.append(",\"whole\":true");
+                }
+                sb.append('}');
+            }
+        }
+        sb.append(']');
+    }
+
+    Map<String, Integer> counters() {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        out.put("know_moves", moves);
+        out.put("know_lost_shuffle", lostShuffle);
+        out.put("know_lost_hand", lostHand);
+        out.put("know_lost_library", lostLibrary);
+        out.put("know_lost_arranged", lostArranged);
+        out.put("know_limbo", limbo);
+        return out;
+    }
+}

@@ -82,6 +82,13 @@ public final class AbilityKey {
     /** trigger = the trigger the ability belongs to (in play: sa.getTrigger();
      *  in the offline dump: the state's Trigger whose overriding ability sa is). */
     public static String canon(SpellAbility sa, Trigger trigger) {
+        return canon(sa, trigger, false);
+    }
+
+    /** unchosen = leave out the modes a modal ability has had chosen (CharmEffect.chainAbilities appends a copy
+     *  of each to the ability itself), so the ability keeps one key before and after the choice. v2's frames ask
+     *  for it; the tables and stores of the first model keep the text as it was. */
+    public static String canon(SpellAbility sa, Trigger trigger, boolean unchosen) {
         if (sa == null) {
             return "";
         }
@@ -121,7 +128,11 @@ public final class AbilityKey {
         } catch (Exception ignored) {
         }
         int link = 0;
+        final boolean modal = unchosen && sa.getApi() == forge.game.ability.ApiType.Charm;
         for (SpellAbility s = sa; s != null && link < 24; s = s.getSubAbility(), link++) {
+            if (modal && s != sa && s.hasSVar("CharmOrder")) {
+                continue;
+            }
             sb.append(link == 0 ? "A:" : "  A:");
             if (s.getApi() != null) {
                 sb.append(s.getApi().name());

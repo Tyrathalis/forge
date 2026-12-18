@@ -1018,6 +1018,79 @@ final class ForkUndoMeasure {
     }
 
     /** The named differences outside the view layer, for a row of the moments file. */
+    // ------------------------------------------------------------------
+    // v2's writer audit (-Danvil.v2.audit=on, AnvilRun): what a part of v2's frame writer leaves in the game.
+    // The instrument is the undo proof's own walk, so it sees what that proof sees and no more.
+    // ------------------------------------------------------------------
+    private static final Map<String, int[]> V2_PARTS = new TreeMap<>();
+    private static final Map<String, Integer> V2_NAMES = new TreeMap<>();
+    private static final int V2_PRINT = Integer.getInteger("anvil.v2.audit.print", 40);
+    private static int v2Printed;
+
+    /** Runs `body` between two walks of the game and its heuristics, and reports any difference by field. */
+    public static synchronized <T> T v2Around(final Game game, final String part,
+            final java.util.function.Supplier<T> body) {
+        final List<Object> roots = new ArrayList<>();
+        roots.add(game);
+        for (final Player p : game.getRegisteredPlayers()) {
+            if (p.getController() instanceof forge.ai.PlayerControllerAi) {
+                roots.add(((forge.ai.PlayerControllerAi) p.getController()).getAi());
+            }
+        }
+        final Object[] root = roots.toArray();
+        final Shadow before = Shadow.of(root, false);
+        final String statics = AnvilUndo.staticsText();
+        final long draws = MyRandom.callCount();
+        final T out = body.get();
+        final Map<String, Integer> diff = before.diff(Shadow.of(root, false));
+        final List<String> moved = new ArrayList<>();
+        final Set<String> have = new HashSet<>(Arrays.asList(AnvilUndo.staticsText().split(" ")));
+        for (final String entry : statics.split(" ")) {
+            if (!entry.isEmpty() && !have.contains(entry)) {
+                moved.add(entry.substring(0, entry.indexOf('=')));
+            }
+        }
+        final boolean rng = MyRandom.callCount() != draws;
+        final int[] n = V2_PARTS.computeIfAbsent(part, x -> new int[4]);
+        n[0]++;
+        final String game0 = names(diff);
+        if (!game0.isEmpty()) {
+            n[1]++;
+        }
+        if (!moved.isEmpty()) {
+            n[2]++;
+        }
+        if (rng) {
+            n[3]++;
+        }
+        for (final String name : diff.keySet()) {
+            if (!name.contains(VIEW)) {
+                V2_NAMES.merge(part + " " + name, 1, Integer::sum);
+            }
+        }
+        for (final String name : moved) {
+            V2_NAMES.merge(part + " static " + name, 1, Integer::sum);
+        }
+        if ((!game0.isEmpty() || rng) && v2Printed++ < V2_PRINT) {
+            final PhaseHandler ph = game.getPhaseHandler();
+            System.err.println("[v2-audit] " + part + " turn " + ph.getTurn() + " " + ph.getPhase() + " rng " + rng
+                    + " statics " + moved + " : " + game0);
+        }
+        return out;
+    }
+
+    /** The audit's totals: for each part, runs, runs with a difference in the game, in a static counter and in the
+     *  random stream; then each field by part. */
+    public static synchronized void v2Report() {
+        for (final Map.Entry<String, int[]> e : V2_PARTS.entrySet()) {
+            System.err.println("[v2-audit] total " + e.getKey() + " runs " + e.getValue()[0] + " game "
+                    + e.getValue()[1] + " statics " + e.getValue()[2] + " rng " + e.getValue()[3]);
+        }
+        for (final Map.Entry<String, Integer> e : V2_NAMES.entrySet()) {
+            System.err.println("[v2-audit] field " + e.getValue() + " " + e.getKey());
+        }
+    }
+
     private static String names(final Map<String, Integer> diff) {
         final List<String> game = new ArrayList<>();
         for (final String name : diff.keySet()) {

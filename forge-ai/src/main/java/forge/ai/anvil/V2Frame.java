@@ -1,0 +1,793 @@
+package forge.ai.anvil;
+
+import java.io.FileOutputStream;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import com.github.luben.zstd.ZstdOutputStream;
+
+import forge.LobbyPlayer;
+import forge.ai.LobbyPlayerAi;
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.phase.PhaseHandler;
+import forge.game.player.Player;
+import forge.game.player.RegisteredPlayer;
+import forge.item.PaperCard;
+
+/**
+ * The version-4 frame writer of the v2 interface freeze (Anvil's
+ * docs/design/v2-interface.md and anvil/v2/contract/store.schema.json). A
+ * prototype: it writes what the frozen files describe from games the stock
+ * heuristic plays on every seat, so that the reference reader runs on real
+ * frames. It stands beside Obs, which writes version 3 and is not touched,
+ * and it is off unless AnvilRun is given -v2frame.
+ *
+ * <p>One zstd frame a game, JSON lines inside, and a sidecar index, as in
+ * version 3. Static and synchronized like Obs: one worker plays one game at a
+ * time. Every record is written through {@link #flush()}, which first brings
+ * the hidden-card tracker up to the moment and writes the events it held.
+ */
+public final class V2Frame {
+    public static final int SCHEMA_VERSION = 4;
+    public static final int INTERFACE_VERSION = 4;
+    private static final int ZSTD_LEVEL = 3;
+
+    /** An event held until the tracker has resolved the moves before it. */
+    static final class PendingEvent {
+        long c;
+        long s;
+        int turn;
+        String phase;
+        String kind;
+        int act = -1;
+        int see = -1;                         // the seats that know it happened; -1: all
+        /** String: JSON text. Integer: a card id, written as a reference when
+         *  the tracker has caught up. Object[]{Integer, String}: the same with
+         *  more fields inside the reference's braces. */
+        final List<Object> f = new ArrayList<>();
+    }
+
+    private static final class Action {
+        int id;
+        int seat;
+        int att;
+        int ai;
+        boolean asked;
+    }
+
+    private static FileOutputStream file;
+    private static PrintWriter idx;
+    private static long fileOffset;
+    private static Counting counting;
+    private static OutputStream frame;
+    private static Game game;
+    private static V2Know know;
+    private static int gameIdx;
+    private static long gameSeed;
+    private static long recs;
+    private static long rawBytes;
+    private static long seq;
+    private static long evCount;
+    private static int nextAct;
+    private static boolean[] knowsList;
+    private static int[] attempts;
+    private static final ArrayDeque<Action> actions = new ArrayDeque<>();
+    private static final Map<String, Integer> counts = new TreeMap<>();
+    private static final Set<String> abilSeen = new HashSet<>();
+    private static final List<String> pendingAbil = new ArrayList<>();
+    private static int nAsks, nForced, nSkipped;
+
+    private V2Frame() {
+    }
+
+    public static synchronized boolean isOpen() {
+        return file != null;
+    }
+
+    static synchronized boolean on(Game g) {
+        return frame != null && g == game;
+    }
+
+    static synchronized V2Know know(Game g) {
+        return on(g) ? know : null;
+    }
+
+    public static synchronized void open(String path) throws IOException {
+        file = new FileOutputStream(path, true);
+        fileOffset = file.getChannel().position();
+        String idxPath = path.endsWith(".zst") ? path.substring(0, path.length() - 4) + ".idx.jsonl" : path + ".idx.jsonl";
+        idx = new PrintWriter(new FileWriter(idxPath, true));
+    }
+
+    public static synchronized void close() {
+        endFrame();
+        if (idx != null) {
+            idx.close();
+            idx = null;
+        }
+        if (file != null) {
+            try {
+                file.close();
+            } catch (IOException ignored) {
+            }
+            file = null;
+        }
+    }
+
+    static int gameIndex() {
+        return gameIdx;
+    }
+
+    public static synchronized void startGame(int idx0, long seed, Game g, String fmt) {
+        if (file == null) {
+            return;
+        }
+        endFrame();
+        gameIdx = idx0;
+        gameSeed = seed;
+        recs = 0;
+        rawBytes = 0;
+        seq = 0;
+        evCount = 0;
+        nextAct = 1;
+        nAsks = 0;
+        nForced = 0;
+        nSkipped = 0;
+        counts.clear();
+        abilSeen.clear();
+        pendingAbil.clear();
+        actions.clear();
+        counting = new Counting(file);
+        try {
+            frame = new ZstdOutputStream(counting, ZSTD_LEVEL);
+        } catch (IOException e) {
+            System.err.println("V2Frame: cannot open a frame for game " + idx0 + ": " + e);
+            frame = null;
+            return;
+        }
+        game = g;
+        know = new V2Know(g);
+        int n = g.getRegisteredPlayers().size();
+        knowsList = new boolean[n];
+        attempts = new int[n];
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"k\":\"game\",\"sv\":").append(SCHEMA_VERSION).append(",\"iv\":").append(INTERFACE_VERSION)
+                .append(",\"g\":").append(idx0).append(",\"seed\":").append(seed)
+                .append(",\"fmt\":").append(Obs.q(fmt))
+                .append(",\"pool\":").append(Obs.q(Obs.poolId == null ? "" : Obs.poolId))
+                .append(",\"fork_commit\":").append(Obs.q(Obs.forkCommit == null ? "" : Obs.forkCommit))
+                .append(",\"players\":[");
+        int i = 0;
+        for (Player p : g.getRegisteredPlayers()) {
+            knowsList[i] = true;
+            sb.append(i++ > 0 ? "," : "").append("{\"name\":").append(Obs.q(p.getName()));
+            RegisteredPlayer rp = p.getRegisteredPlayer();
+            if (rp != null && rp.getDeck() != null) {
+                sb.append(",\"deck\":").append(Obs.q(rp.getDeck().getName()));
+                if (!rp.getCommanders().isEmpty()) {
+                    sb.append(",\"cmd\":[");
+                    int j = 0;
+                    for (PaperCard pc : rp.getCommanders()) {
+                        sb.append(j++ > 0 ? "," : "").append(Obs.q(pc.getName()));
+                    }
+                    sb.append(']');
+                }
+            }
+            LobbyPlayer lp = p.getLobbyPlayer();
+            if (lp instanceof LobbyPlayerAi && ((LobbyPlayerAi) lp).getAiProfile() != null
+                    && !((LobbyPlayerAi) lp).getAiProfile().isEmpty()) {
+                sb.append(",\"profile\":").append(Obs.q(((LobbyPlayerAi) lp).getAiProfile()));
+            }
+            sb.append(",\"ans\":\"stock\",\"knows_list\":true}");
+        }
+        sb.append("],\"caps\":{\"turn\":").append(g.getRules().getAnvilTurnCap())
+                .append(",\"windows\":").append(g.getRules().getAnvilWindowCap())
+                .append(",\"loop\":999,\"stack\":0},\"handover\":[],\"events\":true}");
+        write(sb);
+        if (!SKIP.contains("bus")) {
+            g.subscribeToEvents(new V2Bus(g));
+        }
+    }
+
+    /** cause: win, rules_draw, cap, stop or crash; reason: the cap's or the crash's. */
+    public static synchronized void endGame(Game g, String cause, String reason, List<Integer> marked, int winner,
+            int turns, long ms) {
+        if (!on(g)) {
+            return;
+        }
+        flush();
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"k\":\"end\",\"cause\":").append(Obs.q(cause));
+        if (reason != null) {
+            sb.append(",\"reason\":").append(Obs.q(reason));
+        }
+        sb.append(",\"marked\":").append(marked).append(",\"winner\":").append(winner)
+                .append(",\"turns\":").append(turns).append(",\"grants\":").append(g.getAnvilPriorityGrants())
+                .append(",\"loop\":{\"cb\":null,\"streak\":0},\"ms\":").append(ms)
+                .append(",\"n\":{\"asks\":").append(nAsks).append(",\"forced\":").append(nForced)
+                .append(",\"skipped\":").append(nSkipped).append(",\"events\":").append(evCount);
+        for (Map.Entry<String, Integer> e : know.counters().entrySet()) {
+            sb.append(',').append(Obs.q(e.getKey())).append(':').append(e.getValue());
+        }
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            sb.append(',').append(Obs.q(e.getKey())).append(':').append(e.getValue());
+        }
+        sb.append("},\"faults\":[]}");
+        write(sb);
+        endFrame();
+    }
+
+    static synchronized void count(Game g, String key) {
+        if (on(g)) {
+            int n = counts.merge(key, 1, Integer::sum);
+            if (n <= 2 && TRACE && (key.startsWith("live:") || key.startsWith("unrepresented:")
+                    || key.startsWith("stock_pick") || key.endsWith("_error"))) {
+                new Throwable("V2Frame trace: " + key).printStackTrace();
+            }
+        }
+    }
+
+    private static final boolean TRACE = Boolean.getBoolean("anvil.v2.trace");
+
+    /** Parts of the writer switched off, to find which one moves a game
+     *  (-Danvil.v2.skip=listing,obs,know,bus,tg,key). A frame written with any
+     *  part off is not a frame. */
+    static final java.util.Set<String> SKIP = new java.util.HashSet<>(
+            java.util.Arrays.asList(System.getProperty("anvil.v2.skip", "").split(",")));
+
+    /** A diagnostic the driver supplies under -Danvil.v2.audit: it runs a part of the writer between two walks of
+     *  the whole game and reports what the part left behind (contracts 2.9: a mask and a probe change nothing). */
+    public interface Audit {
+        <T> T around(Game g, String part, java.util.function.Supplier<T> body);
+    }
+
+    public static volatile Audit audit;
+    private static final int AUDIT_GAME = Integer.getInteger("anvil.v2.audit.game", -1);
+
+    static <T> T audited(Game g, String part, java.util.function.Supplier<T> body) {
+        final Audit a = audit;
+        if (a == null || (AUDIT_GAME >= 0 && gameIdx != AUDIT_GAME)) {
+            return body.get();
+        }
+        return a.around(g, part, body);
+    }
+
+    /** Counts, and under -Danvil.v2.trace prints what it was the first times. */
+    static synchronized void note(Game g, String key, String detail) {
+        if (on(g)) {
+            int n = counts.merge(key, 1, Integer::sum);
+            if (n <= 3 && TRACE) {
+                System.err.println("V2Frame note: " + key + " | " + detail);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // asks and answers
+
+    /** The observation as it stands, for an ask written after the engine has moved on. */
+    static synchronized String snapshot(Game g) {
+        if (!on(g)) {
+            return null;
+        }
+        return audited(g, "obs", () -> {
+            flush();
+            return obs();
+        });
+    }
+
+    private static String obs() {
+        if (SKIP.contains("obs")) {
+            return "null";
+        }
+        StringBuilder sb = new StringBuilder(8192);
+        try {
+            V2Snap.write(sb, game, know, knowsList);
+            return sb.toString();
+        } catch (RuntimeException e) {
+            counts.merge("obs_error", 1, Integer::sum);
+            return "null";
+        }
+    }
+
+    /** Writes an ask. Returns its place, or -1 when the game is not written. */
+    static synchronized long ask(Game g, Player p, V2Ask a) {
+        if (!on(g)) {
+            return -1;
+        }
+        flush();
+        know.arranger(-1);
+        int seat = g.getRegisteredPlayers().indexOf(p);
+        if (!a.form.equals("number") && a.opts.isEmpty()) {
+            a.form = "set";             // nothing to choose: the empty forced set
+            a.min = 0;
+            a.max = 0;
+        }
+        int n = a.answers();
+        boolean passOnly = a.priority && a.opts.size() == 1;
+        boolean forced = n <= 1 && !passOnly;
+        if (n == 0) {
+            counts.merge("no_answer:" + a.cb, 1, Integer::sum);
+        }
+        long s = seq++;
+        nAsks++;
+        StringBuilder sb = new StringBuilder(8192);
+        sb.append("{\"k\":\"dec\",\"s\":").append(s);
+        turnPhase(sb);
+        sb.append(",\"p\":").append(seat).append(",\"cb\":").append(Obs.q(a.cb));
+        if (a.step != null && !a.step.isEmpty()) {
+            sb.append(",\"step\":").append(Obs.q(a.step));
+        }
+        if (a.q != null) {
+            sb.append(",\"q\":").append(Obs.q(a.q));
+        }
+        sb.append(",\"form\":\"").append(a.form).append('"');
+        if (a.form.equals("number")) {
+            sb.append(",\"lo\":").append(a.lo).append(",\"hi\":").append(a.hi);
+        } else {
+            sb.append(",\"min\":").append(a.min).append(",\"max\":").append(a.max);
+            if (a.rep) {
+                sb.append(",\"rep\":true");
+            }
+            sb.append(",\"opts\":[");
+            for (int i = 0; i < a.opts.size(); i++) {
+                sb.append(i > 0 ? "," : "").append(a.opts.get(i));
+            }
+            sb.append(']');
+        }
+        // an ability's source the asked seat has never been able to point at is not named to it
+        if (a.host != null && a.host.getId() >= 0 && know.has(seat, a.host.getId())) {
+            sb.append(",\"host\":").append(a.host.getId());
+        }
+        if (a.ak != null) {
+            sb.append(",\"ak\":\"").append(a.ak).append('"');
+        }
+        if (a.subj != null) {
+            sb.append(",\"subj\":").append(a.subj);
+        }
+        if (a.whole) {
+            sb.append(",\"cond\":{\"whole\":true}");
+        }
+        Action act = actions.peek();
+        if (a.priority && !passOnly) {
+            sb.append(",\"act\":").append(nextAct).append(",\"ai\":0,\"att\":").append(attempts[seat]);
+        } else if (act != null && act.seat == seat) {
+            act.asked = true;
+            sb.append(",\"act\":").append(act.id).append(",\"ai\":").append(++act.ai).append(",\"att\":").append(act.att);
+        }
+        if (passOnly) {
+            sb.append(",\"skip\":\"pass_only\"");
+            nSkipped++;
+        } else if (forced) {
+            sb.append(",\"forced\":true");
+            nForced++;
+        }
+        if (!pendingAbil.isEmpty()) {
+            sb.append(",\"abil\":[");
+            for (int i = 0; i < pendingAbil.size(); i++) {
+                sb.append(i > 0 ? "," : "").append(pendingAbil.get(i));
+            }
+            sb.append(']');
+            pendingAbil.clear();
+        }
+        if (!forced) {
+            sb.append(",\"obs\":").append(a.obs != null ? a.obs : obs());
+        }
+        sb.append('}');
+        write(sb);
+        a.forced = forced || passOnly;
+        return s;
+    }
+
+    /** picks: option indices in pick order; null with num for a number ask. */
+    static synchronized void answer(Game g, long s, V2Ask a, List<Integer> picks, Integer num) {
+        if (!on(g) || s < 0) {
+            return;
+        }
+        flush();
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"k\":\"ret\",\"s\":").append(s).append(",\"by\":\"").append(a.forced ? "forced" : "stock")
+                .append("\",\"ans\":");
+        if (picks != null) {
+            sb.append("{\"picks\":").append(picks.toString().replace(" ", "")).append('}');
+        } else {
+            sb.append("{\"num\":").append(num).append('}');
+        }
+        sb.append('}');
+        write(sb);
+    }
+
+    // ------------------------------------------------------------------
+    // actions
+
+    /** A priority ask was answered with a play: its action is the next id. */
+    static synchronized int openAction(Game g, Player p, boolean fromAsk) {
+        if (!on(g)) {
+            return -1;
+        }
+        Action a = new Action();
+        a.id = nextAct++;
+        a.seat = g.getRegisteredPlayers().indexOf(p);
+        a.att = attempts[a.seat];
+        a.asked = fromAsk;
+        actions.push(a);
+        return a.id;
+    }
+
+    /** A priority ask that was answered with a pass: it uses up the action
+     *  id it carried (`bump`; a pass-only ask carried none). */
+    static synchronized void passed(Game g, Player p, boolean bump) {
+        if (on(g)) {
+            if (bump) {
+                nextAct++;
+            }
+            attempts[g.getRegisteredPlayers().indexOf(p)] = 0;
+        }
+    }
+
+    /** The engine tells a seat a value (notifyOfValue): a Value event that seat sees. */
+    static synchronized void value(Game g, int viewer, int hostId, String value) {
+        if (!on(g) || viewer < 0) {
+            return;
+        }
+        PendingEvent pe = new PendingEvent();
+        pe.c = evCount++;
+        pe.s = seq - 1;
+        pe.turn = turn();
+        pe.phase = phase();
+        pe.kind = "Value";
+        pe.see = 1 << viewer;
+        Action act = actions.peek();
+        if (act != null) {
+            pe.act = act.id;
+        }
+        pe.f.add("{");
+        if (hostId >= 0) {
+            pe.f.add("\"source\":");
+            pe.f.add(hostId);
+            pe.f.add(",");
+        }
+        pe.f.add("\"value\":" + Obs.q(value == null ? "" : (value.length() > 120 ? value.substring(0, 120) : value)));
+        // `value` is the engine's printed text, for people. What a reader is given is `val`: the
+        // symbols or the number the text is, when it is nothing else.
+        String val = structured(value);
+        if (val == null) {
+            counts.merge("value_text_only", 1, Integer::sum);
+        } else {
+            pe.f.add(",\"val\":" + val);
+        }
+        pe.f.add("}");
+        know.event(pe);
+    }
+
+    private static final java.util.regex.Pattern SYMBOLS = java.util.regex.Pattern.compile("(\\{[A-Za-z0-9/]+\\})+");
+
+    private static String structured(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.trim();
+        if (v.matches("-?\\d{1,9}")) {
+            return "[{\"num\":" + Integer.parseInt(v) + "}]";
+        }
+        if (SYMBOLS.matcher(v).matches()) {
+            StringBuilder sb = new StringBuilder("[");
+            for (String sy : v.substring(1, v.length() - 1).split("\\}\\{")) {
+                sb.append(sb.length() > 1 ? "," : "").append("{\"sy\":").append(Obs.q(sy)).append('}');
+            }
+            return sb.append(']').toString();
+        }
+        return null;
+    }
+
+    static synchronized void closeAction(Game g, boolean committed, String why) {
+        if (!on(g) || actions.isEmpty()) {
+            return;
+        }
+        flush();
+        Action a = actions.pop();
+        if (!a.asked) {
+            counts.merge("action_without_ask", 1, Integer::sum);
+            return;
+        }
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"k\":\"mark\",\"m\":\"").append(committed ? "commit" : "undo").append("\",\"s\":").append(seq - 1)
+                .append(",\"t\":").append(turn()).append(",\"act\":").append(a.id).append(",\"att\":").append(a.att)
+                .append(",\"p\":").append(a.seat);
+        if (!committed && why != null) {
+            sb.append(",\"why\":").append(Obs.q(why));
+        }
+        sb.append('}');
+        write(sb);
+        attempts[a.seat] = committed ? 0 : a.att + 1;
+    }
+
+    // ------------------------------------------------------------------
+    // events
+
+    /** Called by the bus subscriber on the game thread: finds the moves the
+     *  event stands for, then holds the event behind them. */
+    static synchronized PendingEvent event(Game g, String kind, boolean detect, int shuffledOwner) {
+        if (!on(g)) {
+            return null;
+        }
+        if (detect) {
+            try {
+                know.detect(shuffledOwner);
+            } catch (RuntimeException e) {
+                counts.merge("tracker_error:" + e.getClass().getSimpleName(), 1, Integer::sum);
+            }
+        }
+        if (shuffledOwner >= 0) {
+            know.shuffled(shuffledOwner);
+        }
+        PendingEvent pe = new PendingEvent();
+        pe.c = evCount++;
+        pe.s = seq - 1;
+        pe.turn = turn();
+        pe.phase = phase();
+        pe.kind = kind;
+        Action act = actions.peek();
+        if (act != null) {
+            pe.act = act.id;
+        }
+        know.event(pe);
+        return pe;
+    }
+
+    /** The engine shows cards to a seat (V2Know.show), and the frame says so. */
+    static synchronized void show(Game g, int viewer, Iterable<Card> cards, boolean place, String zone, int owner,
+            String how) {
+        if (!on(g) || viewer < 0) {
+            return;
+        }
+        try {
+            know.detect();
+        } catch (RuntimeException e) {
+            counts.merge("tracker_error:" + e.getClass().getSimpleName(), 1, Integer::sum);
+        }
+        know.show(viewer, cards, place);
+        PendingEvent pe = new PendingEvent();
+        pe.c = evCount++;
+        pe.s = seq - 1;
+        pe.turn = turn();
+        pe.phase = phase();
+        pe.kind = "Shown";
+        pe.see = 1 << viewer;
+        Action act = actions.peek();
+        if (act != null) {
+            pe.act = act.id;
+        }
+        pe.f.add("{\"cards\":[");
+        boolean first = true;
+        for (Card c : cards) {
+            if (c == null) {
+                continue;
+            }
+            if (!first) {
+                pe.f.add(",");
+            }
+            first = false;
+            pe.f.add(c.getId());
+        }
+        pe.f.add("],\"zone\":" + Obs.q(zone) + (owner >= 0 ? ",\"owner\":{\"pi\":" + owner + "}" : "")
+                + ",\"how\":" + Obs.q(how) + "}");
+        know.event(pe);
+    }
+
+    /** Whether a showing of `cards` to `viewer` tells it anything: false when it
+     *  already knows every one of them and where each is. */
+    static synchronized boolean news(Game g, int viewer, Iterable<Card> cards) {
+        if (!on(g) || viewer < 0) {
+            return false;
+        }
+        flush();
+        for (Card c : cards) {
+            if (c != null && !know.has(viewer, c.getId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A card in a hidden zone that an effect lets seats look at (the engine
+     *  posts nothing for it): written when the tracker first finds it. */
+    static void mayLook(int id, int mask) {
+        PendingEvent pe = new PendingEvent();
+        pe.c = evCount++;
+        pe.s = seq - 1;
+        pe.turn = turn();
+        pe.phase = phase();
+        pe.kind = "MayLook";
+        pe.see = mask;
+        pe.f.add("{\"card\":");
+        pe.f.add(id);
+        StringBuilder sb = new StringBuilder(",\"players\":[");
+        boolean first = true;
+        for (int s = 0; s < 31; s++) {
+            if ((mask & (1 << s)) != 0) {
+                sb.append(first ? "" : ",").append("{\"pi\":").append(s).append('}');
+                first = false;
+            }
+        }
+        pe.f.add(sb.append("]}").toString());
+        writeEvent(pe, know);
+    }
+
+    /** Whether a seat has been able to point at a card. An ability's source
+     *  that it never could (a spell's copy not yet on the stack) is not named
+     *  to it: such options are alike, and an order tells them apart by count. */
+    static synchronized boolean pointable(Game g, Player p, int id) {
+        return !on(g) || know.has(g.getRegisteredPlayers().indexOf(p), id);
+    }
+
+    static synchronized void arranger(Game g, int seat) {
+        if (on(g)) {
+            flush();
+            know.arranger(seat);
+        }
+    }
+
+    /** A card reference as it stands now, for an ask's fields. */
+    static synchronized void ref(Game g, StringBuilder sb, int id, String more) {
+        if (on(g)) {
+            know.ref(sb, id, more);
+        } else {
+            sb.append("{\"e\":").append(id).append('}');
+        }
+    }
+
+    static void writeEvent(PendingEvent pe, V2Know k) {
+        StringBuilder sb = new StringBuilder(192);
+        sb.append("{\"k\":\"ev\",\"c\":").append(pe.c).append(",\"s\":").append(pe.s).append(",\"t\":").append(pe.turn)
+                .append(",\"ph\":").append(Obs.q(pe.phase)).append(",\"kind\":").append(Obs.q(pe.kind));
+        if (pe.act >= 0) {
+            sb.append(",\"act\":").append(pe.act);
+        }
+        if (pe.see >= 0) {
+            V2Know.seatsField(sb, "see", pe.see);
+        }
+        sb.append(",\"f\":");
+        for (Object o : pe.f) {
+            if (o instanceof Integer && "Shown".equals(pe.kind) && pe.see >= 0) {
+                k.refShown(sb, (Integer) o, pe.see);
+            } else if (o instanceof Integer) {
+                k.ref(sb, (Integer) o, null);
+            } else if (o instanceof Object[]) {
+                k.ref(sb, (Integer) ((Object[]) o)[0], (String) ((Object[]) o)[1]);
+            } else {
+                sb.append((String) o);
+            }
+        }
+        sb.append('}');
+        write(sb);
+    }
+
+    /** Brings the tracker up to the moment and writes the events it held. */
+    static synchronized void flush() {
+        if (frame == null) {
+            return;
+        }
+        try {
+            know.detect();
+            know.resolve();
+        } catch (RuntimeException e) {
+            counts.merge("tracker_error:" + e.getClass().getSimpleName(), 1, Integer::sum);
+            if (Boolean.getBoolean("anvil.v2.trace")) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // the ability side table
+
+    static synchronized void noteAbility(Game g, String key, String host, String kind, String canon) {
+        if (on(g) && key != null && abilSeen.add(key)) {
+            pendingAbil.add("{\"h\":\"" + key + "\",\"host\":" + Obs.q(host == null || host.isEmpty() ? "?" : host)
+                    + ",\"kind\":\"" + kind + "\",\"txt\":" + Obs.q(canon) + "}");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // plumbing
+
+    private static int turn() {
+        try {
+            PhaseHandler ph = game.getPhaseHandler();
+            return ph == null ? 0 : ph.getTurn();
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    private static String phase() {
+        try {
+            PhaseHandler ph = game.getPhaseHandler();
+            return ph == null || ph.getPhase() == null ? null : ph.getPhase().toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void turnPhase(StringBuilder sb) {
+        sb.append(",\"t\":").append(turn()).append(",\"ph\":").append(Obs.q(phase()));
+    }
+
+    private static void write(StringBuilder sb) {
+        if (frame == null) {
+            return;
+        }
+        sb.append('\n');
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            frame.write(bytes);
+            rawBytes += bytes.length;
+            recs++;
+        } catch (IOException e) {
+            System.err.println("V2Frame: write failed for game " + gameIdx + ": " + e);
+            endFrame();
+        }
+    }
+
+    private static void endFrame() {
+        if (frame == null) {
+            return;
+        }
+        try {
+            frame.close();
+        } catch (IOException e) {
+            System.err.println("V2Frame: frame close failed for game " + gameIdx + ": " + e);
+        }
+        if (idx != null) {
+            idx.println("{\"g\":" + gameIdx + ",\"off\":" + fileOffset + ",\"clen\":" + counting.count
+                    + ",\"rlen\":" + rawBytes + ",\"seed\":" + gameSeed + ",\"recs\":" + recs + "}");
+            idx.flush();
+        }
+        try {
+            fileOffset = file.getChannel().position();
+        } catch (IOException ignored) {
+        }
+        frame = null;
+        counting = null;
+        game = null;
+        know = null;
+    }
+
+    private static final class Counting extends OutputStream {
+        private final OutputStream out;
+        long count;
+
+        Counting(OutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            out.write(b);
+            count++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            out.write(b, off, len);
+            count += len;
+        }
+
+        @Override
+        public void close() throws IOException {
+            out.flush();
+        }
+    }
+}
