@@ -252,6 +252,12 @@ public final class GameMemento {
 
     public final List<String> problems = new ArrayList<>();
 
+    /**
+     * Anvil (O-095): containers the last restore could not give back the iteration order or the hash table size the
+     * capture saw. Their contents are restored. The human Undo does not read this; an undo that has to be exact does.
+     */
+    public final List<String> inexact = new ArrayList<>();
+
     private GameMemento() { }
 
     /** One-off capture, independent of any recorder (full form). Prefer {@link Recorder#capture} for history. */
@@ -346,9 +352,14 @@ public final class GameMemento {
                 case MAP: {
                     final Map<Object, Object> m = (Map<Object, Object>) c;
                     final Object[] kv = ((SeqSnap) snap).items;
-                    if (sameMap(m, kv)) { break; }
+                    final TableSize size = sizeIn(kv);
+                    final int n = size == null ? kv.length : kv.length - 1;
+                    final boolean sized = size == null || HashTables.size(m) == size.n;
+                    if (sized && sameMap(m, kv, n)) { break; }
                     m.clear();
-                    for (int i = 0; i < kv.length; i += 2) { m.put(kv[i], kv[i + 1]); }
+                    if (!sized && !HashTables.resize(m, size.n)) { inexact.add("table size of " + c.getClass().getName()); }
+                    for (int i = 0; i < n; i += 2) { m.put(kv[i], kv[i + 1]); }
+                    if (!sameMap(m, kv, n)) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
                 case MULTIMAP: {
@@ -356,6 +367,15 @@ public final class GameMemento {
                     final Object[] kv = ((SeqSnap) snap).items;
                     m.clear();
                     for (int i = 0; i < kv.length; i += 2) { m.put(kv[i], kv[i + 1]); }
+                    int i = 0;
+                    boolean same = m.size() * 2 == kv.length;
+                    if (same) {
+                        for (Map.Entry<Object, Object> e : m.entries()) {
+                            if (e.getKey() != kv[i] || e.getValue() != kv[i + 1]) { same = false; break; }
+                            i += 2;
+                        }
+                    }
+                    if (!same) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
                 case TABLE: {
@@ -363,14 +383,31 @@ public final class GameMemento {
                     final Object[] rcv = ((SeqSnap) snap).items;
                     t.clear();
                     for (int i = 0; i < rcv.length; i += 3) { t.put(rcv[i], rcv[i + 1], rcv[i + 2]); }
+                    int i = 0;
+                    boolean same = t.size() * 3 == rcv.length;
+                    if (same) {
+                        for (Table.Cell<Object, Object, Object> e : t.cellSet()) {
+                            if (e.getRowKey() != rcv[i] || e.getColumnKey() != rcv[i + 1] || e.getValue() != rcv[i + 2]) {
+                                same = false;
+                                break;
+                            }
+                            i += 3;
+                        }
+                    }
+                    if (!same) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
                 case COLLECTION: {
                     final Collection<Object> col = (Collection<Object>) c;
                     final Object[] items = ((SeqSnap) snap).items;
-                    if (sameElements(col, items)) { break; }
+                    final TableSize size = sizeIn(items);
+                    final int n = size == null ? items.length : items.length - 1;
+                    final boolean sized = size == null || HashTables.size(col) == size.n;
+                    if (sized && sameElements(col, items, n)) { break; }
                     col.clear();
-                    Collections.addAll(col, items);
+                    if (!sized && !HashTables.resize(col, size.n)) { inexact.add("table size of " + c.getClass().getName()); }
+                    for (int i = 0; i < n; i++) { col.add(items[i]); }
+                    if (!sameElements(col, items, n)) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
                 default:
@@ -381,21 +418,130 @@ public final class GameMemento {
         }
     }
 
-    private static boolean sameElements(Collection<?> col, Object[] arr) {
-        if (col.size() != arr.length) { return false; }
+    private static boolean sameElements(Collection<?> col, Object[] arr, int n) {
+        if (col.size() != n) { return false; }
         int i = 0;
         for (Object x : col) { if (x != arr[i++]) { return false; } }
         return true;
     }
 
-    private static boolean sameMap(Map<?, ?> m, Object[] kv) {
-        if (m.size() * 2 != kv.length) { return false; }
+    private static boolean sameMap(Map<?, ?> m, Object[] kv, int n) {
+        if (m.size() * 2 != n) { return false; }
         int i = 0;
         for (Map.Entry<?, ?> e : m.entrySet()) {
             if (e.getKey() != kv[i] || e.getValue() != kv[i + 1]) { return false; }
             i += 2;
         }
         return true;
+    }
+
+    // ---- Anvil (O-095): the size of a hash table is state.
+    // A HashMap, HashSet, ConcurrentHashMap or IdentityHashMap iterates in the order of its table, and a table that
+    // grew does not shrink: after clear() and the same puts, a container whose table grew since the capture
+    // iterates in another order than it did, and one whose order happens to be the same grows later than it would
+    // have. A capture therefore ends such a container's items with its table size, and a restore puts the size
+    // back before the items. The size is read and written through the JDK's own fields, which needs java.util and
+    // java.util.concurrent opened to this code (Forge's jar manifest opens both); where they are not, nothing is
+    // recorded and the restore is as it was. Every restore of a container then checks that the container iterates
+    // as the capture saw it, and notes one that does not in {@link #inexact}.
+
+    /** The last item of a hash container's snapshot: the length of its table. One instance per length. */
+    private static final class TableSize {
+        final int n;
+        TableSize(int n) { this.n = n; }
+    }
+
+    private static final TableSize[] TABLE_SIZES = new TableSize[31];
+    static {
+        for (int i = 0; i < TABLE_SIZES.length; i++) { TABLE_SIZES[i] = new TableSize(1 << i); }
+    }
+
+    private static TableSize sizeIn(Object[] items) {
+        return items.length > 0 && items[items.length - 1] instanceof TableSize t ? t : null;
+    }
+
+    /** The table size of a hash container as a snapshot item, or null for a container that has none to record. */
+    private static TableSize tableSize(Object c) {
+        final int n = HashTables.size(c);
+        return n > 0 && Integer.bitCount(n) == 1 ? TABLE_SIZES[Integer.numberOfTrailingZeros(n)] : null;
+    }
+
+    /** The length of a hash container's table (what it will be, for one not yet allocated), or -1. */
+    public static int hashTableSize(Object container) {
+        return HashTables.size(container);
+    }
+
+    private static final class HashTables {
+        private static final int DEFAULT = 16;
+        private static final Class<?> SET_FROM_MAP = Collections.newSetFromMap(new IdentityHashMap<>()).getClass();
+        private static final Field HM_TABLE = field(HashMap.class, "table");
+        private static final Field HM_THRESHOLD = field(HashMap.class, "threshold");
+        private static final Field HS_MAP = field(HashSet.class, "map");
+        private static final Field SFM_MAP = field(SET_FROM_MAP, "m");
+        private static final Field IHM_TABLE = field(IdentityHashMap.class, "table");
+        private static final Field CHM_TABLE = field(ConcurrentHashMap.class, "table");
+        private static final Field CHM_SIZECTL = field(ConcurrentHashMap.class, "sizeCtl");
+        private static final boolean UTIL = HM_TABLE != null && HM_THRESHOLD != null && HS_MAP != null
+                && SFM_MAP != null && IHM_TABLE != null;
+        private static final boolean CONCURRENT = CHM_TABLE != null && CHM_SIZECTL != null;
+
+        private static Field field(Class<?> c, String name) {
+            try {
+                final Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                return null; // not opened to this code, or another class library: the size is then not recorded
+            }
+        }
+
+        /** The map whose table decides the container's order: itself, or the one a set is made of. */
+        private static Object tableOwner(Object c) throws IllegalAccessException {
+            final Class<?> k = c.getClass();
+            if (k == HashMap.class || k == IdentityHashMap.class) { return UTIL ? c : null; }
+            if (k == ConcurrentHashMap.class) { return CONCURRENT ? c : null; }
+            if (!UTIL) { return null; }
+            final Object m = k == HashSet.class ? HS_MAP.get(c) : k == SET_FROM_MAP ? SFM_MAP.get(c) : null;
+            if (m == null) { return null; }
+            final Class<?> mk = m.getClass();
+            return mk == HashMap.class || mk == IdentityHashMap.class || (mk == ConcurrentHashMap.class && CONCURRENT)
+                    ? m : null;
+        }
+
+        static int size(Object c) {
+            try {
+                final Object m = tableOwner(c);
+                if (m == null) { return -1; }
+                if (m instanceof IdentityHashMap) { return ((Object[]) IHM_TABLE.get(m)).length; }
+                final boolean concurrent = m instanceof ConcurrentHashMap;
+                final Object[] table = (Object[]) (concurrent ? CHM_TABLE : HM_TABLE).get(m);
+                if (table != null) { return table.length; }
+                final int planned = (concurrent ? CHM_SIZECTL : HM_THRESHOLD).getInt(m);
+                return planned > 0 ? planned : DEFAULT;
+            } catch (IllegalAccessException | RuntimeException e) {
+                return -1;
+            }
+        }
+
+        /** Gives an emptied container a table of the given length again; false when it could not. */
+        static boolean resize(Object c, int n) {
+            try {
+                final Object m = tableOwner(c);
+                if (m == null || !((m instanceof Map<?, ?> map) && map.isEmpty())) { return false; }
+                if (m instanceof IdentityHashMap) {
+                    IHM_TABLE.set(m, new Object[n]);
+                } else if (m instanceof ConcurrentHashMap) {
+                    CHM_TABLE.set(m, null);    // the next put makes a table of sizeCtl slots
+                    CHM_SIZECTL.setInt(m, n);
+                } else {
+                    HM_TABLE.set(m, null);     // the next put makes a table of threshold slots
+                    HM_THRESHOLD.setInt(m, n);
+                }
+                return true;
+            } catch (IllegalAccessException | RuntimeException e) {
+                return false;
+            }
+        }
     }
 
     /** Content equality of two primitive arrays of the same type (no allocation). */
@@ -494,7 +640,8 @@ public final class GameMemento {
      * Multimaps.newXxxMultimap (Zone.cardsAddedThisTurn, KeywordCollection.map, Phase.untilMap, ...).
      */
     private static boolean ownsItsContents(String n) {
-        return n.startsWith("com.google.common.collect.Multimaps$Custom");
+        return n.startsWith("com.google.common.collect.Multimaps$Custom")
+                || n.equals("java.util.Collections$SetFromMap");   // Sets.newConcurrentHashSet(): the AI's card memory
     }
 
     /**
@@ -970,6 +1117,13 @@ public final class GameMemento {
                 default: // COLLECTION
                     for (Object x : (Collection<?>) o) { putSeq(x); }
                     break;
+            }
+            if (k == Kind.MAP || k == Kind.COLLECTION) {
+                final TableSize size = tableSize(o);   // Anvil (O-095): a hash table's size is part of its state
+                if (size != null) {
+                    if (sn == sRefs.length) { sRefs = Arrays.copyOf(sRefs, sn * 2); }
+                    sRefs[sn++] = size;
+                }
             }
             highWater = Math.max(highWater, sn);
             if (n.snap instanceof SeqSnap prev && sameItems(prev.items, sRefs, sn)) {

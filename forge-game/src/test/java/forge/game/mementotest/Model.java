@@ -137,4 +137,9 @@ public final class Model {
         }
         return sb.toString();
     }
+
+    /** Holds one container of any kind. */
+    public static class Box {
+        public Object held;
+    }
 }

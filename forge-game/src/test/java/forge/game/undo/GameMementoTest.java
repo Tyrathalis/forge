@@ -9,8 +9,17 @@ import org.testng.AssertJUnit;
 import org.testng.annotations.Test;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 /**
  * Validates the delta-based memento history: exact restores (single steps, jumps, branching), memory proportional to
@@ -590,5 +599,97 @@ public class GameMementoTest {
             AssertJUnit.assertEquals(before, lazyFp(z, true, false));
             AssertJUnit.assertTrue("and it makes an empty container when it is next asked", z.bands.get().isEmpty());
         }
+    }
+
+    // ---- Anvil (O-095): a hash container iterates after a restore as it did at the capture
+
+    private static List<Object> keysOf(final int n) {
+        final List<Object> out = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            out.add(Integer.valueOf(i * 7 + 3));
+        }
+        return out;
+    }
+
+    /** Fills, captures, grows the table well past its size, restores, and says what the container iterates as. */
+    private static void growAndRestore(final Object container, final boolean chained) {
+        final Model.Box box = new Model.Box();
+        box.held = container;
+        final List<Object> few = keysOf(9);
+        addAll(container, few);
+        final List<Object> before = iteration(container);
+        final int size = GameMemento.hashTableSize(container);
+        assertTrue(size > 0, "the table size of " + container.getClass().getName() + " is read");
+        final GameMemento.Recorder rec = new GameMemento.Recorder();
+        final GameMemento m = chained ? rec.capture(box) : GameMemento.capture(box);
+        addAll(container, keysOf(400));
+        assertTrue(GameMemento.hashTableSize(container) > size, "the table grew");
+        assertTrue(m.restore());
+        assertTrue(m.problems.isEmpty(), m.problems.toString());
+        assertTrue(m.inexact.isEmpty(), m.inexact.toString());
+        assertEquals(iteration(container), before, "iteration order of " + container.getClass().getName());
+        assertEquals(GameMemento.hashTableSize(container), size, "table size of " + container.getClass().getName());
+        // and it grows from there as it would have: the same adds give the same order as on a container never grown
+        final Object fresh = sameKind(container);
+        addAll(fresh, few);
+        final List<Object> more = keysOf(40);
+        addAll(fresh, more);
+        addAll(container, more);
+        if (!(container instanceof IdentityHashMap)) {
+            assertEquals(iteration(container), iteration(fresh), "order after later growth");
+        }
+        assertEquals(GameMemento.hashTableSize(container), GameMemento.hashTableSize(fresh));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void addAll(final Object container, final List<Object> keys) {
+        for (final Object k : keys) {
+            if (container instanceof Map) {
+                ((Map<Object, Object>) container).put(k, "v" + k);
+            } else {
+                ((Collection<Object>) container).add(k);
+            }
+        }
+    }
+
+    private static List<Object> iteration(final Object container) {
+        return container instanceof Map ? new ArrayList<>(((Map<?, ?>) container).keySet())
+                : new ArrayList<>((Collection<?>) container);
+    }
+
+    private static Object sameKind(final Object container) {
+        if (container instanceof ConcurrentHashMap) { return new ConcurrentHashMap<>(); }
+        if (container instanceof IdentityHashMap) { return new IdentityHashMap<>(); }
+        if (container instanceof HashMap) { return new HashMap<>(); }
+        if (container instanceof HashSet) { return new HashSet<>(); }
+        return com.google.common.collect.Sets.newConcurrentHashSet();
+    }
+
+    @Test
+    public void aHashContainerThatGrewIteratesAsItDidAndGrowsAsItWouldHave() {
+        for (final boolean chained : new boolean[] { false, true }) {
+            growAndRestore(new HashMap<>(), chained);
+            growAndRestore(new HashSet<>(), chained);
+            growAndRestore(new ConcurrentHashMap<>(), chained);
+            growAndRestore(com.google.common.collect.Sets.newConcurrentHashSet(), chained);
+            growAndRestore(new IdentityHashMap<>(), chained);
+        }
+    }
+
+    @Test
+    public void aTableThatGrewAndEmptiedAgainIsPutBackThoughItsContentsAreTheSame() {
+        final Model.Box box = new Model.Box();
+        final HashSet<Object> set = new HashSet<>(keysOf(9));
+        box.held = set;
+        final int size = GameMemento.hashTableSize(set);
+        final GameMemento m = GameMemento.capture(box);
+        final List<Object> extra = new ArrayList<>(keysOf(400).subList(9, 400));
+        set.addAll(extra);
+        set.removeAll(extra);
+        assertEquals(set.size(), 9);
+        assertTrue(GameMemento.hashTableSize(set) > size);
+        assertTrue(m.restore());
+        assertEquals(GameMemento.hashTableSize(set), size);
+        assertTrue(m.inexact.isEmpty(), m.inexact.toString());
     }
 }
