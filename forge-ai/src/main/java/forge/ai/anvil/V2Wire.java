@@ -16,8 +16,8 @@ import forge.game.player.Player;
  * Three things can come of an ask (the ruling of 12-19 in Anvil's running record):
  *   an answer, which is checked against the ask before it is taken;
  *   a fault, of the contract's closed list, for which the seat's controller applies the stock answer once;
- *   a loss (a deadline's expiry, a stream that ended, a cursor the server does not share), which voids the
- *   game. A loss ends the session, and the worker opens another before its next game.
+ *   a loss (a deadline's expiry, a stream that ended, another ask's answer, a count of records the server
+ *   says it holds that is not the count sent), which voids the game. A loss ends the session, and the worker opens another before its next game.
  * A session holds one game at a time, and every seat of the game that the model plays answers through it.
  */
 public final class V2Wire implements V2Frame.Tap {
@@ -40,6 +40,9 @@ public final class V2Wire implements V2Frame.Tap {
 
         /** Whether the server has asked the worker to finish its game and leave. */
         boolean draining();
+
+        /** Whether the session's stream still carries a message there and back. Asked between games. */
+        boolean alive();
     }
 
     /** What came of an ask. Exactly one of `lost`, `fault`, `picks` and `number` is set. */
@@ -73,6 +76,7 @@ public final class V2Wire implements V2Frame.Tap {
     private String lost;
     private boolean session;
     private int lostGames;
+    private int lostCloses;
 
     /** `name`: what a game's record names as the generating network of a seat this session answers. */
     public V2Wire(Transport transport, String name) {
@@ -102,6 +106,22 @@ public final class V2Wire implements V2Frame.Tap {
 
     public int lostGames() {
         return lostGames;
+    }
+
+    /** The games whose last records could not be sent. Such a game stands: every answer of it was the
+     *  server's, and the frame the worker wrote is whole. The wire has no reply to a close, so a close that
+     *  was sent into a stream already ending is not in this count. */
+    public int lostCloses() {
+        return lostCloses;
+    }
+
+    /** Between games: a session whose stream has ended while the worker was not asking is ended here, so that
+     *  the next game is played on a new one and is not void for a loss that fell in no game. */
+    public synchronized void check() {
+        if (session && !transport.alive()) {
+            session = false;
+            transport.drop();
+        }
     }
 
     private void lose(String why) {
@@ -155,9 +175,13 @@ public final class V2Wire implements V2Frame.Tap {
     public synchronized void end() {
         if (gameId != null && opened && lost == null) {
             String err = transport.close(gameId, pending.toByteArray(), sent);
-            if (err != null && session) {
-                session = false;
-                transport.drop();
+            if (err != null) {
+                lostCloses++;
+                System.err.println("[v2-wire] game " + gameId + ": its close was not sent (" + err + ")");
+                if (session) {
+                    session = false;
+                    transport.drop();
+                }
             }
         }
         gameId = null;
@@ -194,15 +218,14 @@ public final class V2Wire implements V2Frame.Tap {
             return r;
         }
         if ("record".equals(r.fault)) {
-            if (r.held != first) {
-                lose("cursor");         // the server holds another count: a gap or a repeat is never patched
-                return Reply.lost(lost);
-            }
+            // The server reads the game no further, whatever it holds of it: a game it never opened, records
+            // that do not continue the game where it holds it, a record it cannot read. It is the contract's
+            // fault and no loss; a gap or a repeat is not patched, since nothing more of the game is sent.
             dead = true;
             return r;
         }
         if (r.held != sent) {
-            lose("cursor");
+            lose("cursor");             // the server says it read on and holds another count than was sent
             return Reply.lost(lost);
         }
         if (r.fault == null && !a.takes(r.picks, r.number)) {

@@ -47,6 +47,8 @@ public final class V2GrpcTransport implements V2Wire.Transport {
     private final String forkCommit;
     private final int deadlineOverride = Integer.getInteger("anvil.v2.deadline.ms", 0);
     private final int helloMs = Integer.getInteger("anvil.v2.hello.ms", 60000);
+    private final int pingMs = Integer.getInteger("anvil.v2.ping.ms", 10000);
+    private long nonce;
     private StreamObserver<WorkerMsg> out;
     private LinkedBlockingQueue<Object> in;
     private int deadlineMs;
@@ -72,7 +74,7 @@ public final class V2GrpcTransport implements V2Wire.Transport {
                 public void onNext(ServerMsg msg) {
                     if (msg.hasDrain()) {
                         draining = true;
-                    } else if (!msg.hasPing()) {
+                    } else {
                         q.add(msg);
                     }
                 }
@@ -174,6 +176,9 @@ public final class V2GrpcTransport implements V2Wire.Transport {
                 return V2Wire.Reply.lost("stream: " + ended);
             }
             ServerMsg msg = (ServerMsg) m;
+            if (msg.hasPing()) {
+                continue;               // a ping's answer that came after its own wait
+            }
             if (!msg.hasAnswer()) {
                 return V2Wire.Reply.lost("desync: a message that is no answer");
             }
@@ -244,6 +249,36 @@ public final class V2GrpcTransport implements V2Wire.Transport {
     @Override
     public boolean draining() {
         return draining;
+    }
+
+    /** A ping there and back: the server answers it in its place, behind the asks it holds. No game is open
+     *  when this is asked, so nothing else can be on the stream but an older ping's answer. */
+    @Override
+    public boolean alive() {
+        final long want = ++nonce;
+        if (send(WorkerMsg.newBuilder().setPing(forge.anvil.bridge.v2.Ping.newBuilder().setNonce(want)).build())
+                != null) {
+            return false;
+        }
+        final long until = System.nanoTime() + pingMs * 1000000L;
+        while (true) {
+            long left = (until - System.nanoTime()) / 1000000L;
+            Object m = left <= 0 ? null : poll(in, left);
+            if (m == null) {
+                return false;
+            }
+            if (m instanceof Ended) {
+                ended = ((Ended) m).why;
+                return false;
+            }
+            ServerMsg msg = (ServerMsg) m;
+            if (!msg.hasPing()) {
+                return false;
+            }
+            if (msg.getPing().getNonce() == want) {
+                return true;
+            }
+        }
     }
 
     /** The worker is leaving: the stream is closed, and what was sent is given a moment to go. */

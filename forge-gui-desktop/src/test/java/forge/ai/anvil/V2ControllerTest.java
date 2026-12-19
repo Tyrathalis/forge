@@ -1,5 +1,6 @@
 package forge.ai.anvil;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.testng.AssertJUnit;
@@ -457,5 +458,127 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertTrue(game.isGameOver());
         AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
         AssertJUnit.assertNotNull(c);
+    }
+
+    /** Answers the priority ask with the first option, and comes to a fault or loses its server at the first
+     *  ask inside the action. */
+    private static final class Inside extends Silent {
+        boolean lose;
+        int inner;
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            if (a.priority) {
+                return List.of(1);
+            }
+            inner++;
+            if (lose) {
+                lost = "deadline";
+            } else {
+                fault = "model_error";
+            }
+            return null;
+        }
+    }
+
+    private List<SpellAbility> offeredUnpayableCharm(final V2Controller c) {
+        V2Frame.SKIP.add("pay");
+        try {
+            return c.chooseSpellAbilityToPlay();
+        } finally {
+            V2Frame.SKIP.remove("pay");
+        }
+    }
+
+    /** The review of 12-19, G1: a fault at an ask inside an action that the engine then refuses. The stock
+     *  answer is applied, the action is undone whole, and the game goes on. */
+    @Test
+    public void aFaultInsideAnActionThatIsThenUndoneLeavesTheGameAsItWas() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCards("Mountain", 1, p);
+        addCardToZone("Boros Charm", p, ZoneType.Hand);
+        final Inside inside = new Inside();
+        final V2Controller c = seat(game, p, inside);
+        final List<SpellAbility> chosen = offeredUnpayableCharm(c);
+        AssertJUnit.assertEquals(1, chosen.size());
+        final String before = state(game);
+
+        AssertJUnit.assertFalse("one land does not pay for the charm", c.playChosenSpellAbility(chosen.get(0)));
+        AssertJUnit.assertEquals("the charm's modes were asked inside the action", 1, inside.inner);
+        AssertJUnit.assertEquals(before, state(game));
+        AssertJUnit.assertFalse("a fault voids nothing", game.isGameOver());
+        AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
+        AssertJUnit.assertFalse(game.isGameOver());
+    }
+
+    /** The review of 12-19, G1: the server is lost at an ask inside an action that the engine then refuses.
+     *  The undo puts the action's whole state back, the game's own flags with it, and the game is void all the
+     *  same at the seat's next ask. */
+    @Test
+    public void aServerLostInsideAnActionThatIsThenUndoneStillVoidsTheGame() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCards("Mountain", 1, p);
+        addCardToZone("Boros Charm", p, ZoneType.Hand);
+        final Inside inside = new Inside();
+        inside.lose = true;
+        final V2Controller c = seat(game, p, inside);
+        final List<SpellAbility> chosen = offeredUnpayableCharm(c);
+        AssertJUnit.assertEquals(1, chosen.size());
+
+        c.playChosenSpellAbility(chosen.get(0));
+        AssertJUnit.assertEquals(1, inside.inner);
+        System.out.println("after the undo: over=" + game.isGameOver() + " cap=" + game.getAnvilCapReason());
+        AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
+        AssertJUnit.assertTrue(game.isGameOver());
+        AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
+    }
+
+    /** Comes to a fault at every priority ask, and answers every other ask with its first option. */
+    private static final class FaultAtPriority extends Silent {
+        final List<String> inner = new ArrayList<>();
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            if (a.priority) {
+                fault = "model_error";
+                return null;
+            }
+            fault = null;
+            inner.add(a.cb);
+            return List.of(0);
+        }
+    }
+
+    /** The review of 12-19, F6: the heuristic deliberates with targets, and what it leaves on its pick is not
+     *  what the seat plays. The pick is played down the seat's own path, where the engine clears an ability's
+     *  targets before its target step (SpellAbility.setupTargets) and the step is answered as it is for any
+     *  option of the seat's: at interface version 4 by the stock answer, with no ask (O-119). */
+    @Test
+    public void aStockPickAtPriorityIsPlayedDownTheSeatsOwnPath() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        final Player opp = game.getPlayers().get(0);
+        addCards("Mountain", 1, p);
+        addCardToZone("Shock", p, ZoneType.Hand);
+        final Card bears = addCard("Grizzly Bears", opp);
+        final FaultAtPriority answerer = new FaultAtPriority();
+        final V2Controller c = seat(game, p, answerer);
+
+        final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+        AssertJUnit.assertNotNull("the heuristic shocks the bears", chosen);
+        final SpellAbility sa = chosen.get(0);
+        AssertJUnit.assertTrue(sa.usesTargeting());
+        sa.resetTargets();
+        sa.getTargets().add(p);     // what a deliberation might leave: the seat's own face
+        AssertJUnit.assertTrue(c.playChosenSpellAbility(sa));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        final SpellAbility onStack = game.getStack().peekAbility();
+        AssertJUnit.assertEquals("one target, the one the seat's answer named", 1,
+                com.google.common.collect.Iterables.size(onStack.getTargets()));
+        AssertJUnit.assertFalse("a target left on the pick before the play is not the play's target",
+                com.google.common.collect.Iterables.contains(onStack.getTargets(), p));
+        AssertJUnit.assertNotNull(bears);
     }
 }

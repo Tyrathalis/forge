@@ -1138,8 +1138,10 @@ public final class AnvilRun {
                                 + g + "/" + nGames + " games");
                         break;
                     }
+                    v2wire.check();     // a stream that ended between games is no game's loss
                     if (!v2wire.ready()) {
-                        // the last game lost its session and is void: the next is played on a new one
+                        // the session is over (the last game lost it, or it ended since): the next game is
+                        // played on a new one
                         final String err = v2connect();
                         if (err != null) {
                             System.err.println("[AnvilRun] no new session with v2's server (" + err + "); exiting after "
@@ -1460,6 +1462,10 @@ public final class AnvilRun {
         if (mcMode != null) {
             System.out.printf("mc_leaks                 %d of %d Monte Carlo comparisons%n", MC_LEAKS.get(),
                     MC_LEAK_DECISIONS.get());
+        }
+        if (v2wire != null) {
+            System.out.printf("v2_wire                  %d games void for a lost session, %d closes not sent%n",
+                    v2wire.lostGames(), v2wire.lostCloses());
         }
         System.out.printf("wall=%ds%n", wallS);
         System.out.flush();

@@ -54,6 +54,8 @@ public class V2WireTest {
         final List<Long> firsts = new ArrayList<>();
         V2Wire.Reply next;
         boolean right = true;       // whether the reply's count is set to the true one
+        boolean alive = true;
+        String closeError;
         int drops;
         int connects;
 
@@ -83,9 +85,17 @@ public class V2WireTest {
 
         @Override
         public String close(final String gameId, final byte[] records, final long first) {
+            if (closeError != null) {
+                return closeError;
+            }
             sent.add("close:" + new String(records, StandardCharsets.UTF_8));
             firsts.add(first);
             return null;
+        }
+
+        @Override
+        public boolean alive() {
+            return alive;
         }
 
         @Override
@@ -174,6 +184,53 @@ public class V2WireTest {
         w.wrote(line("{\"k\":\"dec\",\"s\":3}"));
         AssertJUnit.assertNull("an ask whose record was not written is not sent", seat.answer(null, null, ask("one", 3), -1));
         AssertJUnit.assertEquals("record", seat.fault());
+    }
+
+    /** The review of 12-19, F1: a server that holds nothing of a game answers `record` with a count of 0, and
+     *  that is the contract's fault, whatever the count. */
+    @Test
+    public void aRecordFaultIsAFaultWhateverCountTheServerHolds() {
+        for (final long held : new long[] {0, 1, 5, 99}) {
+            final Scripted t = new Scripted();
+            final V2Wire w = game(t);
+            final V2Answerer seat = w.seat();
+            w.wrote(line("{\"k\":\"dec\",\"s\":0}"));
+            t.right = false;
+            t.next = fault("record");
+            t.next.held = held;
+            AssertJUnit.assertNull(seat.answer(null, null, ask("one", 3), 0));
+            AssertJUnit.assertEquals("record", seat.fault());
+            AssertJUnit.assertNull("held " + held, seat.lost());
+            AssertJUnit.assertTrue(w.ready());
+            AssertJUnit.assertEquals(0, t.drops);
+        }
+    }
+
+    /** The review of 12-19, F3 and F4: a close that cannot be sent is counted and the game stands, and a
+     *  stream that ended between games costs no game. */
+    @Test
+    public void aCloseThatIsNotSentIsCountedAndAStreamThatEndedBetweenGamesCostsNoGame() {
+        final Scripted t = new Scripted();
+        final V2Wire w = game(t);
+        w.wrote(line("{\"k\":\"dec\",\"s\":0}"));
+        t.next = picks(1);
+        AssertJUnit.assertEquals(List.of(1), w.seat().answer(null, null, ask("one", 3), 0));
+        t.closeError = "stream: gone";
+        w.wrote(line("{\"k\":\"end\"}"));
+        w.end();
+        AssertJUnit.assertNull("every answer of the game was the server's: it stands", w.lost());
+        AssertJUnit.assertEquals(1, w.lostCloses());
+        AssertJUnit.assertEquals(0, w.lostGames());
+        AssertJUnit.assertFalse("the session is over all the same", w.ready());
+
+        t.closeError = null;
+        AssertJUnit.assertNull(w.connect());
+        w.check();
+        AssertJUnit.assertTrue("a stream that answers its ping is kept", w.ready());
+        t.alive = false;
+        w.check();
+        AssertJUnit.assertFalse("one that does not is ended before a game is opened on it", w.ready());
+        AssertJUnit.assertEquals(0, w.lostGames());
     }
 
     @Test
@@ -270,6 +327,8 @@ public class V2WireTest {
                             resp.onNext(ServerMsg.newBuilder().setHello(ServerHello.newBuilder()
                                     .setInterfaceVersion(msg.getHello().getInterfaceVersion())
                                     .setCatalogueSha256(catalogue).setDefaultDeadlineMs(300)).build());
+                        } else if (msg.hasPing()) {
+                            resp.onNext(ServerMsg.newBuilder().setPing(msg.getPing()).build());
                         } else if (msg.hasAsk()) {
                             onAsk.accept(msg.getAsk(), resp);
                         }
@@ -328,6 +387,19 @@ public class V2WireTest {
         AssertJUnit.assertEquals("model_error", f.fault);
         AssertJUnit.assertEquals(9, f.held);
         AssertJUnit.assertNull(f.lost);
+    }
+
+    @Test
+    public void aStreamIsAliveWhileItsServerAnswersAPingAndNotAfter() throws Exception {
+        final V2GrpcTransport t = serve("cat", (ask, resp) -> resp.onNext(answer(ask, 1)));
+        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertTrue(t.alive());
+        AssertJUnit.assertTrue(t.alive());
+        AssertJUnit.assertEquals("a ping leaves nothing an ask would read", List.of(1),
+                t.ask("g0", 0, line("{}"), 1).picks);
+        server.shutdownNow();
+        server.awaitTermination(2, TimeUnit.SECONDS);
+        AssertJUnit.assertFalse(t.alive());
     }
 
     @Test
