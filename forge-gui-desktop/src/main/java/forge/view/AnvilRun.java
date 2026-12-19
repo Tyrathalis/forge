@@ -76,6 +76,31 @@ import forge.util.MyRandom;
  * observation game record.
  */
 public final class AnvilRun {
+    /** v2's wire, when the bridged seats are answered by v2's server (-v2seat wire:<host>:<port>). */
+    private static forge.ai.anvil.V2Wire v2wire;
+    private static forge.anvil.V2GrpcTransport v2transport;
+    /** The exit code of a worker that could open no new session with v2's server. */
+    private static int v2exit;
+
+    /** Opens a session with v2's server, trying again for as long as -Danvil.v2.connect.ms allows (two minutes
+     *  unless set), so that a server that is restarted costs a worker its game in flight and no more. A server
+     *  of another interface or catalogue is not tried again. Returns null, or why there is no session. */
+    private static String v2connect() {
+        final long until = System.currentTimeMillis() + Long.getLong("anvil.v2.connect.ms", 120000L);
+        while (true) {
+            final String err = v2wire.connect();
+            if (err == null || err.contains("FAILED_PRECONDITION") || err.contains("the server is at interface")
+                    || System.currentTimeMillis() >= until) {
+                return err;
+            }
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return err;
+            }
+        }
+    }
     /** Exactly one registered player with hasWon() -> its index; else -1
      *  (a forced Draw marks every survivor as won). Shared by the mainline
      *  status and the rollout drivers (ADR-0102). */
@@ -1036,6 +1061,27 @@ public final class AnvilRun {
                     System.exit(2);
                 }
             }
+            if (params.containsKey("v2seat") && params.get("v2seat").get(0).startsWith("wire:")) {
+                // v2's wire (Anvil anvil/v2/contract/wire.proto): the bridged seats are answered by v2's server,
+                // which is sent the frame's own records, so there is no wire without a frame
+                final String addr = params.get("v2seat").get(0).substring(5);
+                final int colon = addr.lastIndexOf(':');
+                if (!forge.ai.anvil.V2Frame.isOpen() || colon < 1) {
+                    System.err.println("FATAL: -v2seat wire:<host>:<port> needs -v2frame, and an address of that form");
+                    System.exit(2);
+                }
+                v2transport = new forge.anvil.V2GrpcTransport(addr.substring(0, colon),
+                        Integer.parseInt(addr.substring(colon + 1)),
+                        "v2-worker-r" + rangeStart + "-" + ProcessHandle.current().pid(), forkCommit);
+                v2wire = new forge.ai.anvil.V2Wire(v2transport,
+                        params.containsKey("v2ckpt") ? params.get("v2ckpt").get(0) : "wire:" + addr);
+                final String err = v2connect();
+                if (err != null) {
+                    System.err.println("FATAL: no session with v2's server at " + addr + " (" + err + ")");
+                    System.exit(2);
+                }
+                forge.ai.anvil.V2Frame.tap = v2wire;
+            }
             if (search && labels == null) {
                 System.err.println("FATAL: -search requires -labels <out.jsonl>");
                 System.exit(2);
@@ -1084,6 +1130,24 @@ public final class AnvilRun {
                     System.err.println("[AnvilRun] bridge poisoned; draining after "
                             + g + "/" + nGames + " games — harness will recycle");
                     break;
+                }
+                if (v2wire != null) {
+                    if (v2wire.draining()) {
+                        stopped = true;
+                        System.out.println("v2's server asked the worker to drain; exiting gracefully after "
+                                + g + "/" + nGames + " games");
+                        break;
+                    }
+                    if (!v2wire.ready()) {
+                        // the last game lost its session and is void: the next is played on a new one
+                        final String err = v2connect();
+                        if (err != null) {
+                            System.err.println("[AnvilRun] no new session with v2's server (" + err + "); exiting after "
+                                    + g + "/" + nGames + " games");
+                            v2exit = 4;
+                            break;
+                        }
+                    }
                 }
                 final ReplayJob rjob = replayJobs != null ? replayJobs.get(g) : null;
                 int idx = rjob != null ? rjob.job : tapeIdx != null ? tapeIdx.get(g) : rangeStart + g;
@@ -1143,12 +1207,13 @@ public final class AnvilRun {
                     final boolean v2Seat = seatBridged && params.containsKey("v2seat");
                     if (v2Seat) {
                         // v2's controller with an answerer of its own (-v2seat random): the proofs' stand-in
-                        if (!"random".equals(params.get("v2seat").get(0))) {
+                        if (v2wire == null && !"random".equals(params.get("v2seat").get(0))) {
                             System.err.println("FATAL: -v2seat " + params.get("v2seat").get(0) + " is not built");
                             System.exit(2);
                         }
-                        lp = new forge.ai.anvil.V2LobbyPlayer(seatName, new forge.ai.anvil.V2Answerer.Random(
-                                splitmix64(seed + (j + 1) * 0xD1B54A32D192ED03L)),
+                        // the model through the wire (-v2seat wire:<host>:<port>), or the proofs' stand-in
+                        lp = new forge.ai.anvil.V2LobbyPlayer(seatName, v2wire != null ? v2wire.seat()
+                                : new forge.ai.anvil.V2Answerer.Random(splitmix64(seed + (j + 1) * 0xD1B54A32D192ED03L)),
                                 splitmix64(seed + (j + 1) * 0x8CB92BA72F3D8DD7L));
                     } else if (forge.ai.anvil.V2Frame.isOpen()) {
                         if (seatBridged) {
@@ -1307,6 +1372,11 @@ public final class AnvilRun {
                     // is void and has no score (the outcome contract), whatever the engine's draw says
                     status = "undo_void";
                 }
+                if ("wire_void".equals(capReason) || v2wire != null && v2wire.lost() != null) {
+                    // the seat's server was lost in this game (a deadline's expiry, a stream that ended): void,
+                    // by the same contract, and the worker opens a new session before its next game
+                    status = "wire_void";
+                }
                 Obs.endGame(status, winnerIdx, turns, wallMs, drawClockHit[0], capReason);
                 if (forge.ai.anvil.V2Frame.isOpen()) {
                     final java.util.List<Integer> marked = new java.util.ArrayList<>();
@@ -1317,7 +1387,7 @@ public final class AnvilRun {
                         }
                     }
                     final boolean crashed = status.startsWith("crash_or_hang") || status.equals("no_outcome")
-                            || status.equals("undo_void");
+                            || status.equals("undo_void") || status.equals("wire_void");
                     final String cause = crashed ? "crash" : capReason != null ? "cap"
                             : drawClockHit[0] ? "crash" : status.equals("won") ? "win" : "rules_draw";
                     final String reason = crashed ? status : capReason != null ? capReason
@@ -1363,6 +1433,9 @@ public final class AnvilRun {
             Census.close();
             Obs.close();
             forge.ai.anvil.V2Frame.close();
+            if (v2transport != null) {
+                v2transport.shutdown();
+            }
             if (forge.ai.anvil.V2Frame.audit != null) {
                 ForkUndoMeasure.v2Report();
             }
@@ -1390,6 +1463,9 @@ public final class AnvilRun {
         }
         System.out.printf("wall=%ds%n", wallS);
         System.out.flush();
+        if (v2exit != 0) {
+            System.exit(v2exit);
+        }
     }
 
     // JSON string escape. Control chars matter: modal spell text carries

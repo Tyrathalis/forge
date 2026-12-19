@@ -25,16 +25,11 @@ public class V2ControllerTest extends AITest {
         int asked;
         int pick = 1;
 
+        /** A whole answer in an ask's form: at priority the option named, elsewhere the first option alone. */
         @Override
-        public int one(final Game g, final Player p, final String callback, final int n, final boolean priority) {
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
             asked++;
-            return pick;
-        }
-
-        /** A whole answer in an ask's form: the first option alone. */
-        public List<Integer> answer(final Game g, final Player p, final V2Ask a) {
-            asked++;
-            return List.of(0);
+            return List.of(a.priority ? pick : 0);
         }
 
         @Override
@@ -277,12 +272,10 @@ public class V2ControllerTest extends AITest {
         int max = -1;
 
         @Override
-        public int one(final Game g, final Player p, final String callback, final int n, final boolean priority) {
-            return 0;
-        }
-
-        @Override
-        public List<Integer> answer(final Game g, final Player p, final V2Ask a) {
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            if (a.priority) {
+                return List.of(0);
+            }
             min = a.min;
             max = a.max;
             final List<Integer> out = new java.util.ArrayList<>();
@@ -373,5 +366,96 @@ public class V2ControllerTest extends AITest {
             f.delete();
             new java.io.File(f.getPath().substring(0, f.getPath().length() - 4) + ".idx.jsonl").delete();
         }
+    }
+
+    /** An answerer that answers nothing: a fault with a reason, or a server that is lost. */
+    private static class Silent implements V2Answerer {
+        String fault;
+        String lost;
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            return null;
+        }
+
+        @Override
+        public String fault() {
+            return fault;
+        }
+
+        @Override
+        public String lost() {
+            return lost;
+        }
+
+        @Override
+        public double[] logp() {
+            return new double[0];
+        }
+
+        @Override
+        public String by() {
+            return "model";
+        }
+
+        @Override
+        public String name() {
+            return "silent";
+        }
+
+        @Override
+        public Object save() {
+            return null;
+        }
+
+        @Override
+        public void restore(final Object saved) {
+        }
+    }
+
+    /** Contracts 2.2.3: a priority ask the model does not answer takes the heuristic's own choice, once, where
+     *  it is one of the options, and the game goes on. */
+    @Test
+    public void aPriorityAskThatFaultsTakesTheHeuristicsChoiceAndTheGameGoesOn() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCards("Mountain", 4, p);
+        addCardToZone("Hill Giant", p, ZoneType.Hand);
+        final Silent silent = new Silent();
+        silent.fault = "model_error";
+        final V2Controller c = seat(game, p, silent);
+
+        final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+        AssertJUnit.assertFalse("a fault voids nothing", game.isGameOver());
+        AssertJUnit.assertSame("the seat's controller is the seat's again", c, p.getController());
+        if (chosen != null) {
+            AssertJUnit.assertEquals(1, chosen.size());
+            AssertJUnit.assertTrue("what the heuristic chose is played as the seat's own option is",
+                    c.playChosenSpellAbility(chosen.get(0)));
+        }
+    }
+
+    /** The ruling of 12-19: a lost server voids the game, and no stock answer stands in for it. */
+    @Test
+    public void aLostServerVoidsTheGame() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCards("Mountain", 4, p);
+        addCardToZone("Hill Giant", p, ZoneType.Hand);
+        final Silent silent = new Silent();
+        final V2Controller c = seat(game, p, silent);
+        // the loss falls in the ask itself
+        final V2Answerer falls = new Silent() {
+            @Override
+            public List<Integer> answer(final Game g, final Player q, final V2Ask a, final long s) {
+                lost = "deadline";
+                return null;
+            }
+        };
+        final V2Controller d = seat(game, p, falls);
+        AssertJUnit.assertNull(d.chooseSpellAbilityToPlay());
+        AssertJUnit.assertTrue(game.isGameOver());
+        AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
+        AssertJUnit.assertNotNull(c);
     }
 }

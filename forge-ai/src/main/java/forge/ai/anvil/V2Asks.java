@@ -121,6 +121,9 @@ final class V2Asks {
             }
             return r;
         }
+        if (lost()) {
+            return voided(stock);
+        }
         if (!a.form.equals("number") && a.opts.isEmpty()) {
             a.form = "set";             // nothing to choose: the empty forced set, as the writer has it
             a.min = 0;
@@ -138,11 +141,93 @@ final class V2Asks {
             picks = V2Answerer.only(a);
         } else {
             a.by = who.by();
-            picks = who.answer(g(), me(), a);
+            picks = who.answer(g(), me(), a, s);
+            if (picks == null) {
+                return lost() ? voided(stock) : unanswered(s, a, who.fault(), stock, encode);
+            }
             a.logp = who.logp();
+            a.temp = who.temp();
+            a.greedy = who.greedy();
         }
         answer(s, a, picks);
         return decode.apply(picks);
+    }
+
+    /**
+     * An ask the answerer did not answer (contracts 2.2.3): the stock answer is applied once, and the ask's row
+     * is stamped `fault` with the reason. The ask is in the frame already, as the server was sent it. A step of
+     * a declaration has no stock answer of its own: the whole declaration is then the stock one, with this
+     * reason.
+     */
+    private <T> T unanswered(long s, V2Ask a, String why, Supplier<T> stock, Function<T, List<Integer>> encode) {
+        a.by = "fault";
+        a.why = why == null ? "invalid_reply" : why;
+        T r;
+        unwritten++;
+        try {
+            r = stock.get();
+        } catch (StepFault e) {
+            e.why = a.why;
+            throw e;
+        } finally {
+            unwritten--;
+        }
+        count("fault:" + a.cb + ":" + a.why);
+        List<Integer> p = encode.apply(r);
+        if (p == null) {
+            count("unrepresented:" + a.cb);
+        } else {
+            answer(s, a, p);
+        }
+        return r;
+    }
+
+    /** Whether the seat's answerer has lost its server, so that the game is void. */
+    boolean lost() {
+        return who != null && who.lost() != null;
+    }
+
+    private int voiding;
+
+    /** Whether the heuristic is unwinding a void game for the model's seat just now. */
+    boolean atVoid() {
+        return voiding > 0;
+    }
+
+    /**
+     * The game is void (a deadline's expiry, a lost stream: no fault, by the ruling of 12-19). It is ended, and
+     * what the engine still asks of the seat on its way out is answered by the heuristic and written nowhere.
+     * Called at every ask: an undo of the action the loss fell in puts the game's own flags back.
+     */
+    <T> T voided(Supplier<T> stock) {
+        endVoid();
+        voiding++;
+        try {
+            return stock.get();
+        } finally {
+            voiding--;
+        }
+    }
+
+    void endVoid() {
+        Game g = g();
+        if (!"wire_void".equals(g.getAnvilCapReason())) {
+            count("wire_void:" + who.lost());
+        }
+        g.setAnvilCapReason("wire_void");
+        if (!g.isGameOver()) {
+            g.setGameOver(forge.game.GameEndReason.Draw);
+        }
+    }
+
+    /** The stock answer of a fault that is asked outside `put` (the priority ask's), counted as a fault's. */
+    <T> T asFault(Supplier<T> stock) {
+        unwritten++;
+        try {
+            return stock.get();
+        } finally {
+            unwritten--;
+        }
     }
 
     /** The stock answer, taken once and kept: what a recorded seat's helper reads its picks from, and what a
@@ -893,6 +978,8 @@ final class V2Asks {
     /** A step of a declaration could not be put: the whole declaration is the stock one, as a fault. */
     private static final class StepFault extends RuntimeException {
         private static final long serialVersionUID = 1L;
+        /** The reason of the fault that raised it, where an answerer gave one. */
+        private String why;
 
         StepFault() {
             super("a step of a declaration has no stock answer of its own", null, false, false);
@@ -953,6 +1040,7 @@ final class V2Asks {
             }
             return;
         }
+        String why = "reask_exhausted";
         for (int tries = 0; tries <= REASKS; tries++) {
             List<Card> declared = new ArrayList<>();
             try {
@@ -975,12 +1063,20 @@ final class V2Asks {
                 count("whole_refused:" + cb);
             } catch (StepFault e) {
                 tries = REASKS;
+                why = e.why == null ? why : e.why;
             }
             for (Card c : declared) {
                 combat.removeFromCombat(c);
             }
         }
-        faulted(cb, "reask_exhausted", () -> {
+        if (lost()) {
+            voided(() -> {
+                stock.run();
+                return null;
+            });
+            return;
+        }
+        faulted(cb, why, () -> {
             declareAttackers(attacker, combat, stock);
             return null;
         });
@@ -1033,6 +1129,7 @@ final class V2Asks {
             }
             return;
         }
+        String why = "reask_exhausted";
         for (int tries = 0; tries <= REASKS; tries++) {
             List<Card> declared = new ArrayList<>();
             try {
@@ -1054,12 +1151,20 @@ final class V2Asks {
                 count("whole_refused:" + cb);
             } catch (StepFault e) {
                 tries = REASKS;
+                why = e.why == null ? why : e.why;
             }
             for (Card b : declared) {
                 combat.undoBlockingAssignment(b);
             }
         }
-        faulted(cb, "reask_exhausted", () -> {
+        if (lost()) {
+            voided(() -> {
+                stock.run();
+                return null;
+            });
+            return;
+        }
+        faulted(cb, why, () -> {
             declareBlockers(defender, combat, stock);
             return null;
         });

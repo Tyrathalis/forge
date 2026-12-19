@@ -42,6 +42,24 @@ public final class V2Frame {
     public static final int SCHEMA_VERSION = 4;
     public static final int INTERFACE_VERSION = 4;
     private static final int ZSTD_LEVEL = 3;
+    /** The SHA-256 of Anvil's anvil/v2/contract/callbacks.yaml as this fork was built with it: the wire's hello
+     *  carries it, and a server built with another catalogue ends the session (wire.proto, WorkerHello). */
+    public static final String CATALOGUE_SHA256 = "7a85cc2161be831c26f7d73a38499345bf5f798fe61f27e3e770a8ae7c9c9e78";
+
+    /** Who is handed every record of a game's frame as it is written: the wire, which sends a served seat's
+     *  server the frame's own bytes (interface, point 1). */
+    public interface Tap {
+        /** A game's frame begins; its first record is the game's. */
+        void start(String gameId);
+
+        /** One record, as written: a JSON line with its line end. */
+        void wrote(byte[] line);
+
+        /** The game's frame is closed, its end record written. */
+        void end();
+    }
+
+    public static volatile Tap tap;
 
     /** An event held until the tracker has resolved the moves before it. */
     static final class PendingEvent {
@@ -161,6 +179,9 @@ public final class V2Frame {
             return;
         }
         game = g;
+        if (tap != null) {
+            tap.start("g" + idx0);
+        }
         know = new V2Know(g);
         int n = g.getRegisteredPlayers().size();
         knowsList = new boolean[n];
@@ -450,7 +471,7 @@ public final class V2Frame {
         }
         if (!a.forced && "model".equals(a.by) && a.logp != null) {
             sb.append(",\"mdl\":{\"logp\":").append(java.util.Arrays.toString(a.logp).replace(" ", ""))
-                    .append(",\"temp\":1.0}");
+                    .append(",\"temp\":").append(a.temp).append(a.greedy ? ",\"greedy\":true}" : "}");
         }
         sb.append('}');
         write(sb);
@@ -811,6 +832,9 @@ public final class V2Frame {
             frame.write(bytes);
             rawBytes += bytes.length;
             recs++;
+            if (tap != null) {
+                tap.wrote(bytes);
+            }
         } catch (IOException e) {
             System.err.println("V2Frame: write failed for game " + gameIdx + ": " + e);
             endFrame();
@@ -839,6 +863,9 @@ public final class V2Frame {
         counting = null;
         game = null;
         know = null;
+        if (tap != null) {
+            tap.end();
+        }
     }
 
     private static final class Counting extends OutputStream {

@@ -254,6 +254,9 @@ public class V2Controller extends V2Base {
         if (V2Probe.on()) {
             return "probe:";
         }
+        if (asks.atVoid()) {
+            return "void_stock:";
+        }
         if (asks.atFault()) {
             return "fault_stock:";
         }
@@ -291,6 +294,11 @@ public class V2Controller extends V2Base {
         Game g = getGame();
         Player p = getPlayer();
         if (g.isGameOver()) {
+            return null;
+        }
+        if (asks.lost()) {
+            // the seat's server is lost and the game is void; an undo may have put the game's own flags back
+            asks.endVoid();
             return null;
         }
         Proof pr = proof;
@@ -357,11 +365,24 @@ public class V2Controller extends V2Base {
         // A fixed stop: the ask is written with what it offered and answered with the pass, and the answerer is
         // not asked. An ask that follows a refused action continues one that was put, so it is put.
         a.stop = !opts.isEmpty() && !wasAgain && V2Stops.at(g, p) && !share.put();
-        if (!opts.isEmpty() && !a.stop) {
-            pick = answerer.one(g, p, a.cb, a.opts.size(), true);
-            a.logp = answerer.logp();
-        }
+        // the ask is written before it is put: the wire sends the answerer's server the frame's own record
         long s = V2Frame.ask(g, p, a);
+        if (!opts.isEmpty() && !a.stop) {
+            List<Integer> got = answerer.answer(g, p, a, s);
+            if (got != null) {
+                pick = got.get(0);
+                a.logp = answerer.logp();
+                a.temp = answerer.temp();
+                a.greedy = answerer.greedy();
+            } else if (asks.lost()) {
+                asks.endVoid();
+                return null;
+            } else {
+                a.by = "fault";
+                a.why = answerer.fault() == null ? "invalid_reply" : answerer.fault();
+                pick = stockPriority(g, p, opts, a.why);
+            }
+        }
         V2Frame.answer(g, s, a, List.of(pick), null);
         if (pick == 0) {
             V2Frame.passed(g, p, !a.forced);
@@ -374,6 +395,40 @@ public class V2Controller extends V2Base {
         List<SpellAbility> out = new ArrayList<>();
         out.add(pending.way.base);
         return out;
+    }
+
+    /**
+     * The stock answer of a priority ask the answerer did not answer (contracts 2.2.3): the heuristic's own
+     * choice, once, where it is one of the options the seat was offered, and the pass where the heuristic passes
+     * or picks what the ask does not offer (a mana ability, a play the listing closed or the engine refused
+     * earlier at this priority). The option is then played as any option of the seat's is, through the engine's
+     * procedure under a mark. Returns the pick's place in the ask.
+     */
+    private int stockPriority(Game g, Player p, List<V2Opt.Built> opts, String why) {
+        count("fault:chooseSpellAbilityToPlay():" + why);
+        List<SpellAbility> chosen = null;
+        try {
+            chosen = asks.asFault(() -> stock("chooseSpellAbilityToPlay()", () -> {
+                V2Probe.enterAll();     // the heuristic's own deliberation asks nothing
+                try {
+                    return ai.chooseSpellAbilityToPlay();
+                } finally {
+                    V2Probe.exitAll();
+                }
+            }));
+        } catch (RuntimeException e) {
+            count("fault_stock_threw:" + e.getClass().getSimpleName());
+        }
+        SpellAbility sa = chosen == null || chosen.isEmpty() ? null : chosen.get(0);
+        if (sa == null) {
+            return 0;
+        }
+        int at = V2Opt.indexOf(g, p, opts, sa);
+        if (at < 0) {
+            count("fault_pick_not_offered");
+            return 0;
+        }
+        return at + 1;
     }
 
     @Override

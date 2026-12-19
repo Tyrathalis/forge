@@ -34,6 +34,9 @@ final class V2Ask {
     String why;
     /** A model's answer: the log probability of each step of its decoder. */
     double[] logp;
+    /** A model's answer: the temperature it was drawn at, and whether it was taken without a draw. */
+    double temp = 1.0;
+    boolean greedy;
 
     V2Ask(String cb, String form) {
         this.cb = cb;
@@ -59,6 +62,36 @@ final class V2Ask {
         a.min = min;
         a.max = max;
         return a;
+    }
+
+    /**
+     * Whether an answer is one the ask allows on its face: every pick an option's place, as many picks as the
+     * form and its bounds take, none twice unless the ask repeats, and a number within its range. An answer that
+     * is not is the fault `invalid_reply` (contracts 2.2.6). What the engine judges only whole (`whole`) is not
+     * judged here.
+     */
+    boolean takes(List<Integer> picks, Long number) {
+        if (form.equals("number")) {
+            return number != null && number >= lo && number <= hi;
+        }
+        if (picks == null) {
+            return false;
+        }
+        int n = opts.size();
+        boolean[] seen = new boolean[n];
+        for (Integer i : picks) {
+            if (i == null || i < 0 || i >= n || seen[i] && !(form.equals("set") && rep)) {
+                return false;
+            }
+            seen[i] = true;
+        }
+        if (form.equals("one") || form.equals("yes_no")) {
+            return picks.size() == 1;
+        }
+        if (form.equals("order")) {
+            return picks.size() == n;
+        }
+        return picks.size() >= min && picks.size() <= max;
     }
 
     /** The count of whole legal answers, up to 2: anvil/v2/contract's answers(). */

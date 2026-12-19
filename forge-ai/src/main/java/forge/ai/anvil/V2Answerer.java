@@ -11,13 +11,35 @@ import forge.game.player.Player;
  * whole, in the ask's form (anvil/v2/contract): the places of the picked options, in pick order.
  */
 public interface V2Answerer {
-    /** The answer to a `one` ask over `n` options: a place in 0..n-1. `priority` marks the ask whose first
-     *  option is the pass. */
-    int one(Game g, Player p, String callback, int n, boolean priority);
+    /**
+     * The answer to an ask that has more than one legal answer, in the ask's form: the places of the picked
+     * options in pick order, and for a number ask the one value. `s` is the place of the ask's record in the
+     * game's frame, which is written before the answerer is asked (the wire sends it), or -1 when it could not be
+     * written. Null when the ask is not answered: {@link #lost()} says the game is void, and otherwise
+     * {@link #fault()} names the fault, for which the stock answer is applied once (contracts 2.2.3).
+     */
+    List<Integer> answer(Game g, Player p, V2Ask a, long s);
 
-    /** The answer to an ask that has more than one legal answer, in the ask's form: the places of the picked
-     *  options in pick order, and for a number ask the one value. */
-    List<Integer> answer(Game g, Player p, V2Ask a);
+    /** The reason the last ask was not answered, of the contract's closed list; null when it was. */
+    default String fault() {
+        return null;
+    }
+
+    /** Why the answerer can answer nothing more of this game, which is then void (a deadline's expiry, a lost
+     *  stream, a record the server does not hold); null while it can. */
+    default String lost() {
+        return null;
+    }
+
+    /** The temperature the last answer was drawn at, and whether it was the most likely answer taken without a
+     *  draw (the frame's `mdl`). */
+    default double temp() {
+        return 1.0;
+    }
+
+    default boolean greedy() {
+        return false;
+    }
 
     /** The one legal answer of a forced ask (the contract's answers() reads 1). */
     static List<Integer> only(V2Ask a) {
@@ -71,8 +93,8 @@ public interface V2Answerer {
             return (z ^ (z >>> 31)) >>> 1;
         }
 
-        @Override
-        public int one(Game g, Player p, String callback, int count, boolean priority) {
+        /** A `one` ask over `count` options; `priority` marks the ask whose first option is the pass. */
+        private int one(int count, boolean priority) {
             if (count <= 1) {
                 steps = new double[] {0.0};
                 return 0;
@@ -92,8 +114,12 @@ public interface V2Answerer {
         /** One pick at a time, as the contract's open_picks has it: each step is uniform over the options still
          *  open and, where the answer may end, the stop. */
         @Override
-        public List<Integer> answer(Game g, Player p, V2Ask a) {
+        public List<Integer> answer(Game g, Player p, V2Ask a, long s) {
             List<Integer> picks = new ArrayList<>();
+            if (a.priority) {
+                picks.add(one(a.opts.size(), true));
+                return picks;
+            }
             if (a.form.equals("number")) {
                 long span = (long) a.hi - a.lo + 1;
                 picks.add((int) (a.lo + next() % span));
