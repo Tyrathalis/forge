@@ -95,6 +95,7 @@ import forge.game.zone.ZoneType;
  * test or any parameter not known to be fixed, and one whose filter holds a word that is not a type, a colour, an
  * owner or a controller, is unread whatever it would do. The same holds for a restriction on what mana may be
  * spent on: one that fails in the listing is believed only when it is plain, and the mana is counted otherwise.
+ * A reduction an ability carries itself (ReduceCost on the ability) is read only when its amount is a number.
  * A spell the seat does not own, and a card whose text an effect has changed, are read by neither test
  * ("controller", "text"). Two things of the cast are not guarded and no card is known for either: the order in
  * which the seat applies two reductions that touch each other, and a combination of more than four optional
@@ -535,7 +536,12 @@ final class V2Check {
                         return null;
                     }
                 }
-                s.costs += m.getCMC();
+                // the units it takes to pay: a generic part by its number, any other part as one (a part that is
+                // two generic or one coloured is paid with one unit)
+                s.costs += m.getGenericCost();
+                for (ManaCostShard sh : m) {
+                    s.costs++;
+                }
             } else if (part instanceof forge.game.cost.CostAddMana || part instanceof forge.game.cost.CostUntapType) {
                 wild(b, "cost:" + part.getClass().getSimpleName());     // it makes mana, or readies a source
                 return null;
@@ -850,7 +856,7 @@ final class V2Check {
                 once += s.extra;
             }
             mine.add(u);
-            costs[i] = b.reducers ? 0 : s.costs;
+            costs[i] = b.reducers || s.ma.hasParam("ReduceCost") ? 0 : s.costs;
             made[i] = Math.max(0, (once - costs[i]) * times);       // what it leaves once its own mana cost is paid
             use[i] = once > 0 && !(s.taps && tapsHost && s.host == host);   // the option taps its own card as a cost
             if (!use[i]) {
@@ -996,6 +1002,12 @@ final class V2Check {
 
     /** Why an option's own cost is not read here; null when it is. */
     private static String unread(Board b, SpellAbility sa, Card host, Cost base) {
+        // a reduction the ability carries itself, by an amount that is not a number: it may count the ability's
+        // targets, which the listing does not hold (an independent review's case, 12-18: Raft Security Officer)
+        if (sa.hasParam("ReduceCost")
+                && !StringUtils.isNumeric(sa.getParamOrDefault("ReduceAmount", sa.getParam("ReduceCost")))) {
+            return "coststatic:param";
+        }
         final String recast = sa.isCastFaceDown() ? null : recast(sa, host, b.p);
         if (recast != null) {
             return recast;

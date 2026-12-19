@@ -443,4 +443,18 @@ public class V2CheckTest extends AITest {
         AssertJUnit.assertEquals(1, b.pay.need);
     }
 
+    /** A fifth round of the review, 12-18: a reduction that is no static, on the ability itself. */
+    @Test
+    public void anAbilitysOwnReductionCountedFromItsTargetIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        final Card officer = addCard("Raft Security Officer", p);
+        officer.setSickness(false);
+        addCards("Plains", 1, p);
+        addCard("Grizzly Bears", game.getPlayers().get(0));
+        final V2Opt.Built b = of(game, p, officer);
+        AssertJUnit.assertNull("{2} less {1} at a creature of power 3 or less", b.shut);
+        AssertJUnit.assertEquals("coststatic:param", b.pay.open);
+    }
+
 }
