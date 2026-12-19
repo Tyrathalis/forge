@@ -237,7 +237,20 @@ public final class V2Frame {
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
             sb.append(',').append(Obs.q(e.getKey())).append(':').append(e.getValue());
         }
-        sb.append("},\"faults\":[]}");
+        // the faults of the game by callback and reason (contracts 2.2.8), from the counter each fault raises
+        // whether or not its row was written
+        sb.append("},\"faults\":[");
+        int nf = 0;
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            String key = e.getKey();
+            int cut = key.lastIndexOf(':');
+            if (key.startsWith("fault:") && cut > 6) {
+                sb.append(nf++ > 0 ? "," : "").append("{\"cb\":").append(Obs.q(key.substring(6, cut)))
+                        .append(",\"why\":").append(Obs.q(key.substring(cut + 1))).append(",\"n\":")
+                        .append(e.getValue()).append('}');
+            }
+        }
+        sb.append("]}");
         write(sb);
         endFrame();
     }

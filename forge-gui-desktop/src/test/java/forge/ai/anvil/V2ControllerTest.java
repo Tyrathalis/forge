@@ -338,4 +338,40 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals(1, got.size());
     }
 
+    /** Rule 602.2a, O-170: an ability activated from a hand names its card on the stack, and the engine posts no
+     *  reveal, so the tracker shows the card to the seat that does not hold it. */
+    @Test
+    public void aCardWhoseAbilityIsActivatedFromAHandIsShownToTheOtherSeat() throws java.io.IOException {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        final int other = game.getRegisteredPlayers().indexOf(game.getPlayers().get(0));
+        addCards("Mountain", 4, p);
+        final Card gates = addCardToZone("Talon Gates of Madara", p, ZoneType.Hand);
+        final java.io.File f = java.io.File.createTempFile("v2frame", ".zst");
+        V2Frame.open(f.getPath());
+        try {
+            V2Frame.startGame(0, 1L, game, "test");
+            final First answerer = new First();
+            final V2Controller c = seat(game, p, answerer);
+            List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+            if (chosen.get(0).isLandAbility()) {
+                answerer.pick = 2;
+                chosen = c.chooseSpellAbilityToPlay();
+            }
+            AssertJUnit.assertFalse("the ability, not the land play", chosen.get(0).isLandAbility());
+            V2Frame.flush();
+            AssertJUnit.assertFalse("a card in a hand is hidden from the other seat",
+                    V2Frame.know(game).has(other, gates.getId()));
+            AssertJUnit.assertTrue(c.playChosenSpellAbility(chosen.get(0)));
+            AssertJUnit.assertEquals(1, game.getStack().size());
+            AssertJUnit.assertEquals(ZoneType.Hand, game.getCardState(gates).getZone().getZoneType());
+            V2Frame.flush();
+            AssertJUnit.assertTrue("its ability is on the stack, so the other seat is shown the card",
+                    V2Frame.know(game).has(other, gates.getId()));
+        } finally {
+            V2Frame.close();
+            f.delete();
+            new java.io.File(f.getPath().substring(0, f.getPath().length() - 4) + ".idx.jsonl").delete();
+        }
+    }
 }

@@ -10,9 +10,11 @@ import com.google.common.collect.Multimap;
 import com.google.common.eventbus.Subscribe;
 
 import forge.game.Game;
+import forge.game.card.Card;
 import forge.game.card.CardView;
 import forge.game.event.GameEvent;
 import forge.game.event.GameEventShuffle;
+import forge.game.event.GameEventSpellAbilityCast;
 import forge.game.event.GameEventZone;
 import forge.game.player.Player;
 import forge.game.player.PlayerView;
@@ -20,6 +22,8 @@ import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.spellability.SpellAbilityView;
 import forge.game.spellability.StackItemView;
+import forge.game.zone.Zone;
+import forge.game.zone.ZoneType;
 import forge.game.zone.ZoneView;
 
 /**
@@ -59,6 +63,9 @@ final class V2Bus {
         if (ev instanceof GameEventShuffle) {
             shuffled = seat(((GameEventShuffle) ev).player());
         }
+        if (ev instanceof GameEventSpellAbilityCast) {
+            shownOnStack((GameEventSpellAbilityCast) ev);
+        }
         // the engine posts a zone's own event with the card in no zone or in two
         V2Frame.PendingEvent pe = V2Frame.event(g, kind, !(ev instanceof GameEventZone), shuffled);
         if (pe == null) {
@@ -85,6 +92,29 @@ final class V2Bus {
             V2Frame.count(g, "event_error:" + kind);
         }
         pe.f.add("}");
+    }
+
+    /**
+     * An ability on the stack names its card to every seat, and the engine posts no reveal for a card that is
+     * still in a hand or a library when its ability goes there (rule 602.2a; an ability that puts its card onto
+     * the battlefield from the hand). The card is shown to each seat that does not hold it, before the event
+     * that names it is written. A spell's card has moved to the stack by now and needs none.
+     */
+    private void shownOnStack(GameEventSpellAbilityCast ev) {
+        SpellAbility sa = find(ev.sa());
+        Card host = sa == null || sa.isSpell() ? null : sa.getHostCard();
+        Zone z = host == null ? null : g.getZoneOf(host);
+        if (z == null || !(z.is(ZoneType.Hand) || z.is(ZoneType.Library))) {
+            return;
+        }
+        List<Player> ps = g.getRegisteredPlayers();
+        int owner = ps.indexOf(z.getPlayer());
+        for (int s = 0; s < ps.size(); s++) {
+            if (s != owner || !z.is(ZoneType.Hand)) {
+                V2Frame.show(g, s, List.of(host), false, z.getZoneType().toString().toLowerCase(), owner, "reveal");
+            }
+        }
+        V2Frame.count(g, "shown_on_stack");
     }
 
     private int seat(PlayerView pv) {
