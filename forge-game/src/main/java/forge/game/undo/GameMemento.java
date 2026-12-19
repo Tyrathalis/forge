@@ -366,8 +366,11 @@ public final class GameMemento {
                     // one entry more than put allows in a table, and a plain put of them would grow it.
                     if (n > 0) { m.put(kv[0], kv[1]); }
                     final int limit = size == null ? -1 : HashTables.hold(m);
-                    for (int i = 2; i < n; i += 2) { m.put(kv[i], kv[i + 1]); }
-                    HashTables.release(m, limit);
+                    try {
+                        for (int i = 2; i < n; i += 2) { m.put(kv[i], kv[i + 1]); }
+                    } finally {
+                        HashTables.release(m, limit);   // a map left held would never grow its table again
+                    }
                     if (!sameMap(m, kv, n)) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
@@ -581,7 +584,6 @@ public final class GameMemento {
             }
         }
 
-        /** Gives an emptied container a table of the given length again; false when it could not. */
         /** Stops a HashMap from growing its table, and returns the limit it had, or -1 where there is none to hold. */
         static int hold(Object c) {
             try {
@@ -605,6 +607,7 @@ public final class GameMemento {
             }
         }
 
+        /** Gives an emptied container a table of the given length again; false when it could not. */
         static boolean resize(Object c, int n) {
             try {
                 final Object m = tableOwner(c);

@@ -271,4 +271,71 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals(0, game.getStack().size());
         AssertJUnit.assertEquals(2, p.getCardsIn(ZoneType.Battlefield).size());
     }
+    /** Gives an ask the fewest picks it allows, and keeps the range it was asked in. */
+    private static final class Least implements V2Answerer {
+        int min = -1;
+        int max = -1;
+
+        @Override
+        public int one(final Game g, final Player p, final String callback, final int n, final boolean priority) {
+            return 0;
+        }
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a) {
+            min = a.min;
+            max = a.max;
+            final List<Integer> out = new java.util.ArrayList<>();
+            for (int i = 0; i < a.min; i++) {
+                out.add(i);
+            }
+            return a.form.equals("number") ? List.of(a.lo) : a.form.equals("set") ? out : List.of(0);
+        }
+
+        @Override
+        public double[] logp() {
+            return new double[] {0.0};
+        }
+
+        @Override
+        public String by() {
+            return "model";
+        }
+
+        @Override
+        public String name() {
+            return "least";
+        }
+
+        @Override
+        public Object save() {
+            return null;
+        }
+
+        @Override
+        public void restore(final Object saved) {
+        }
+    }
+
+    /** The engine asks a person for exactly as many abilities as an effect names (an independent review's case,
+     *  12-18: asked as "up to", the seat could answer none and the effect did nothing). */
+    @Test
+    public void aChoiceAmongAbilitiesIsAskedForExactlyItsNumber() {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        final Card provisioner = addCardToZone("Tireless Provisioner", p, ZoneType.Battlefield);
+        game.getAction().checkStateEffects(true);
+        final Least least = new Least();
+        final V2Controller c = seat(game, p, least);
+        final forge.game.spellability.SpellAbility choice =
+                forge.game.ability.AbilityFactory.getAbility(provisioner.getSVar("TrigTokenChoice"), provisioner);
+        choice.setActivatingPlayer(p);
+        final List<forge.game.spellability.SpellAbility> got = c.chooseSpellAbilitiesForEffect(
+                new java.util.ArrayList<>(choice.getAdditionalAbilityList("Choices")), choice, "Choose", 1,
+                java.util.Map.of());
+        AssertJUnit.assertEquals("the least the seat may pick", 1, least.min);
+        AssertJUnit.assertEquals(1, least.max);
+        AssertJUnit.assertEquals(1, got.size());
+    }
+
 }

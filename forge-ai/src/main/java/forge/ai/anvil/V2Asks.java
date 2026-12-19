@@ -828,8 +828,10 @@ final class V2Asks {
             Supplier<List<SpellAbility>> stock) {
         String obs = obs();
         Once<List<SpellAbility>> once = new Once<>(stock);
+        // exactly `num` of them, as the engine asks a person (PlayerControllerHuman): an answer of fewer makes the
+        // effect do nothing, or lets a seat take none of the choices an opponent's effect puts to it
         List<SpellAbility> r = abilities("chooseSpellAbilitiesForEffect(List,SpellAbility,String,int,Map)", "set", obs,
-                new ArrayList<>(spells), 0, num, false, sa, once);
+                new ArrayList<>(spells), num, num, false, sa, once);
         return once.taken() ? once.get() : r;
     }
 
