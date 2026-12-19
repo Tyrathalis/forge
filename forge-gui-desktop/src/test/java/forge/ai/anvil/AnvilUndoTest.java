@@ -219,6 +219,40 @@ public class AnvilUndoTest extends AITest {
 
     @Test
     @SuppressWarnings("unchecked")
+    public void aMapFilledByMergePastWhatPutAllowsGoesBackInItsTable() throws Exception {
+        // HashMap.merge tests the table's limit before it adds and put after, so a map filled by merge holds 13
+        // entries in a table of 16, where put has grown it to 32. The stack's count of repeating triggers is one.
+        final Game game = initAndCreateGame();
+        final java.lang.reflect.Field f = forge.game.zone.MagicStack.class.getDeclaredField("triggerRepeats");
+        f.setAccessible(true);
+        final java.util.Map<Integer, Integer> repeats = (java.util.Map<Integer, Integer>) f.get(game.getStack());
+        final int[] ids = {50128, 50112, 50113, 50130, 50134, 50151, 50135, 50136, 50121, 50139, 50158, 50094, 50143};
+        for (final int id : ids) {
+            repeats.merge(id, 1, Integer::sum);
+        }
+        final String before = repeats.toString();
+        final java.util.Map<Integer, Integer> byPut = new java.util.HashMap<>();
+        for (final int id : ids) {
+            byPut.put(id, 1);
+        }
+        AssertJUnit.assertFalse("the case is a real one: put gives another order", before.equals(byPut.toString()));
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game);
+        for (int i = 0; i < 40; i++) {
+            repeats.merge(60000 + i, 1, Integer::sum);
+        }
+        AssertJUnit.assertTrue(mark.problems.toString(), AnvilUndo.undo(mark));
+        AssertJUnit.assertEquals(before, repeats.toString());
+        repeats.merge(50200, 1, Integer::sum); // and it grows where it would have: at the next entry
+        final java.util.Map<Integer, Integer> played = new java.util.HashMap<>();
+        for (final int id : ids) {
+            played.merge(id, 1, Integer::sum);
+        }
+        played.merge(50200, 1, Integer::sum);
+        AssertJUnit.assertEquals(played.toString(), repeats.toString());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     public void theTokenPinsOfAGameGoBackThoughTheirTableGrew() throws Exception {
         final Game game = initAndCreateGame();
         final java.lang.reflect.Field f = forge.game.card.token.TokenInfo.class.getDeclaredField("TOKEN_EDITION_PINS");

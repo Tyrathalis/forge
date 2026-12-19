@@ -361,7 +361,13 @@ public final class GameMemento {
                     if (sized && sameMap(m, kv, n)) { break; }
                     m.clear();
                     if (!sized && !HashTables.resize(m, size.n)) { inexact.add("table size of " + c.getClass().getName()); }
-                    for (int i = 0; i < n; i += 2) { m.put(kv[i], kv[i + 1]); }
+                    // The first put makes the table where it was dropped. The rest go in with the table held at
+                    // its size: a HashMap filled by merge or compute tests its limit before it adds, so it holds
+                    // one entry more than put allows in a table, and a plain put of them would grow it.
+                    if (n > 0) { m.put(kv[0], kv[1]); }
+                    final int limit = size == null ? -1 : HashTables.hold(m);
+                    for (int i = 2; i < n; i += 2) { m.put(kv[i], kv[i + 1]); }
+                    HashTables.release(m, limit);
                     if (!sameMap(m, kv, n)) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
@@ -576,6 +582,29 @@ public final class GameMemento {
         }
 
         /** Gives an emptied container a table of the given length again; false when it could not. */
+        /** Stops a HashMap from growing its table, and returns the limit it had, or -1 where there is none to hold. */
+        static int hold(Object c) {
+            try {
+                final Object m = tableOwner(c);
+                if (!(m instanceof HashMap) || HM_TABLE.get(m) == null) { return -1; }
+                final int limit = HM_THRESHOLD.getInt(m);
+                HM_THRESHOLD.setInt(m, Integer.MAX_VALUE);
+                return limit;
+            } catch (IllegalAccessException | RuntimeException e) {
+                return -1;
+            }
+        }
+
+        /** Puts back the limit that hold took. */
+        static void release(Object c, int limit) {
+            if (limit < 0) { return; }
+            try {
+                HM_THRESHOLD.setInt(tableOwner(c), limit);
+            } catch (IllegalAccessException | RuntimeException e) {
+                throw new IllegalStateException("a held hash table could not be released", e);
+            }
+        }
+
         static boolean resize(Object c, int n) {
             try {
                 final Object m = tableOwner(c);
