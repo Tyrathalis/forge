@@ -75,8 +75,14 @@ import forge.game.zone.ZoneType;
  * and a reduction counted from the game where the option pays with more than mana and a tap. Every reason is
  * counted, which sizes what an exact search would add (2.4.4).
  *
- * <b>Three things are taken as they stand when the listing runs.</b> The cost is read with the card where it
- * is and not on the stack, as the engine's own play test reads it. A mana ability the play test refuses now is
+ * <b>A spell is read before it moves, and the engine reads it on the stack.</b> Its card is given the zone it is
+ * cast from and the ability that casts it for the length of the read, which is what a reduction for spells cast
+ * from a graveyard and mana only such a spell may spend both test. What a static gives a spell only on the stack
+ * cannot be read from where the card is, so every spell is left open ("stack:grant") while a static in play gives
+ * spells on the stack anything but a keyword known to leave the cost alone, and a spell whose own cost static
+ * works only on the stack is left open too ("stack:coststatic"). The target test takes the card where it is.
+ * <p>
+ * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses now is
  * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
  * counters) is read now, and only on a board where no source's cost or effect, and no cost of the option,
  * could raise it.
@@ -156,6 +162,9 @@ final class V2Check {
          *  whose own costs could raise it is not read. */
         boolean computed;
         boolean power;
+        /** A static in play changes a spell once it is on the stack (convoke for artifact spells): no spell's
+         *  cost is read from where its card is. */
+        boolean stackGrant;
 
         Board(Game g, Player p) {
             this.g = g;
@@ -201,6 +210,9 @@ final class V2Check {
             for (StaticAbility st : c.getStaticAbilities()) {
                 if (!st.zonesCheck()) {
                     continue;
+                }
+                if (stackOnly(st)) {
+                    b.stackGrant = true;
                 }
                 // a static that reads its own card alone is read with that card's options (unread, below); it
                 // counts here only where the card is itself a source, whose cost to activate it may lower
@@ -265,6 +277,44 @@ final class V2Check {
             }
         }
         return b;
+    }
+
+    /** Keywords a spell may be given on the stack that change nothing of what it costs or how it is paid. */
+    private static final String[] STACK_QUIET = {"Cascade", "Demonstrate", "Storm", "Lifelink", "Deathtouch",
+        "Split second", "Rebound", "Ripple"};
+
+    /** A continuous static that changes a spell on the stack and not the card where it is cast from: the listing
+     *  reads the card before it moves, so what such a static gives it (convoke, improvise, affinity, a type a
+     *  reduction reads) is not there to read. One that gives only keywords known to leave the cost alone is not
+     *  counted (an independent review's case, 12-18: Chief Engineer). */
+    private static boolean stackOnly(StaticAbility st) {
+        if (!st.checkMode(StaticAbilityMode.Continuous)) {
+            return false;
+        }
+        final String zone = st.getParam("AffectedZone");
+        if (zone == null || !zone.contains("Stack")) {
+            return false;
+        }
+        for (String key : st.getMapParams().keySet()) {
+            if (!key.equals("AddKeyword") && (key.startsWith("Add") || key.startsWith("Set")
+                    || key.startsWith("Remove") || key.startsWith("MayPlay") || key.startsWith("Characteristic"))) {
+                return true;
+            }
+        }
+        final String added = st.getParam("AddKeyword");
+        if (added == null) {
+            return true;
+        }
+        for (String k : added.split(" & ")) {
+            boolean quiet = k.trim().equals("Flash");
+            for (String q : STACK_QUIET) {
+                quiet |= k.trim().startsWith(q);
+            }
+            if (!quiet) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The units a "tapped for mana" trigger adds, by its script: a plain mana effect with a number for its
@@ -524,7 +574,30 @@ final class V2Check {
         return out;
     }
 
+    /** A spell not yet cast is read as the engine reads it once it is on the stack: with the zone it is cast from
+     *  and the ability that casts it both set on its card, and held through the cost's adjustment and the tests
+     *  of what each unit of mana may be spent on. A reduction for spells cast from a graveyard and mana that only
+     *  such a spell may spend both read the two (an independent review's cases, 12-18: Gravebreaker Lamia, Altar
+     *  of the Lost). Both are put back as they were. */
     private static void pay0(Board b, SpellAbility sa, Pay out) {
+        final Card host = sa.getHostCard();
+        if (host == null || !sa.isSpell() || host.isInZone(ZoneType.Stack)) {
+            pay1(b, sa, out);
+            return;
+        }
+        final Zone from = host.getCastFrom();
+        final SpellAbility cast = host.getCastSA();
+        host.setCastFrom(host.getLastKnownZone());
+        host.setCastSA(sa);
+        try {
+            pay1(b, sa, out);
+        } finally {
+            host.setCastFrom(from);
+            host.setCastSA(cast);
+        }
+    }
+
+    private static void pay1(Board b, SpellAbility sa, Pay out) {
         final Card host = sa.getHostCard();
         final Player p = b.p;
         if (b.wild != null) {
@@ -540,52 +613,39 @@ final class V2Check {
             out.open = unread;
             return;
         }
-        // the cost as the cast procedure will make it: raised, then its mana reduced (CostPayment, PlaySpellAbility).
-        // A spell not yet cast is read as cast from where it is, as the engine reads it once it is on the stack.
-        Zone castFrom = null;
-        final boolean notCast = sa.isSpell() && !host.isInZone(ZoneType.Stack);
-        if (notCast) {
-            castFrom = host.getCastFrom();
-            host.setCastFrom(host.getLastKnownZone());
-        }
+        // the cost as the cast procedure will make it: raised, then its mana reduced (CostPayment, PlaySpellAbility)
         // what needs mana: each part of the cost that is left, with the types that pay it
         final List<ManaCostShard> shards = new ArrayList<>();
-        try {
-            final Cost cost = CostAdjustment.adjust(base, sa, false);
-            final CostPartMana mc = cost == null ? null : cost.getCostMana();
-            if (mc != null) {
-                final ManaCost mana = mc.getManaCostFor(sa);
-                if (mana == null || mana.isNoCost()) {
-                    out.open = "nocost";
-                    return;
-                }
-                final ManaCostBeingPaid toPay = new ManaCostBeingPaid(mana);
-                if (mc.getAmountOfX() > 0) {
-                    final String xInCard = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
-                    if (!"Count$xPaid".equals(xInCard) && !xInCard.isEmpty()) {
-                        out.open = "x:card";        // the card sets X from something the cast may change
-                        return;
-                    }
-                    final int x = Math.max(0, AbilityUtils.getAnnouncementBounds(sa, "X").getMinimum());
-                    toPay.setXManaCostPaid(x, sa.getXColor());
-                }
-                if (!CostAdjustment.adjust(toPay, sa, p, new CardCollection(), true, false)) {
-                    out.open = "adjust";
-                    return;
-                }
-                for (ManaCostShard sh : toPay.getUnpaidShards()) {
-                    if (sh == ManaCostShard.X) {
-                        out.open = "x:left";
-                        return;
-                    }
-                    if (!sh.isPhyrexian()) {
-                        shards.add(sh);
-                    }
-                }
+        final Cost cost = CostAdjustment.adjust(base, sa, false);
+        final CostPartMana mc = cost == null ? null : cost.getCostMana();
+        if (mc != null) {
+            final ManaCost mana = mc.getManaCostFor(sa);
+            if (mana == null || mana.isNoCost()) {
+                out.open = "nocost";
+                return;
             }
-        } finally {
-            if (notCast) {
-                host.setCastFrom(castFrom);
+            final ManaCostBeingPaid toPay = new ManaCostBeingPaid(mana);
+            if (mc.getAmountOfX() > 0) {
+                final String xInCard = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
+                if (!"Count$xPaid".equals(xInCard) && !xInCard.isEmpty()) {
+                    out.open = "x:card";        // the card sets X from something the cast may change
+                    return;
+                }
+                final int x = Math.max(0, AbilityUtils.getAnnouncementBounds(sa, "X").getMinimum());
+                toPay.setXManaCostPaid(x, sa.getXColor());
+            }
+            if (!CostAdjustment.adjust(toPay, sa, p, new CardCollection(), true, false)) {
+                out.open = "adjust";
+                return;
+            }
+            for (ManaCostShard sh : toPay.getUnpaidShards()) {
+                if (sh == ManaCostShard.X) {
+                    out.open = "x:left";
+                    return;
+                }
+                if (!sh.isPhyrexian()) {
+                    shards.add(sh);
+                }
             }
         }
         out.need = shards.size();
@@ -767,6 +827,20 @@ final class V2Check {
             }
             if (sa.isCastFaceDown()) {
                 return "facedown";
+            }
+            // what the spell is given, or what its own cost static does, only once it is on the stack
+            if (b.stackGrant) {
+                return "stack:grant";
+            }
+            for (StaticAbility st : host.getStaticAbilities()) {
+                if (stackOnly(st) && st.zonesCheck()) {
+                    return "stack:grant";
+                }
+                final String zone = st.getParam("EffectZone");
+                if ((st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.SetCost))
+                        && zone != null && zone.contains("Stack") && !st.zonesCheck()) {
+                    return "stack:coststatic";  // Liesa, Shroud of Dusk pays her commander tax with life
+                }
             }
             final CardPlayOption option = host.mayPlay(sa.getMayPlay());
             if (option != null && (option.isIgnoreManaCostColor() || option.isIgnoreManaCostType()

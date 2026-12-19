@@ -246,4 +246,81 @@ public class V2CheckTest extends AITest {
         p.getManaPool().addMana(new forge.game.mana.Mana((byte) forge.card.mana.ManaAtom.RED, giant, null, p));
         AssertJUnit.assertNull(of(game, p, giant).shut);
     }
+    /** Plays a listed option through the stock cast path, which moves the card to the stack and pays; true when
+     *  the spell stood there paid. The four cases below are an independent review's (12-18): each was closed by a
+     *  listing that read the card where it was, and each is cast here. */
+    private static boolean cast(final Game game, final Player p, final V2Opt.Built b) {
+        b.sa.setActivatingPlayer(p);
+        return forge.ai.ComputerUtil.handlePlayingSpellAbility(p, b.sa, null) && !game.getStack().isEmpty();
+    }
+
+    @Test
+    public void aReductionForSpellsCastFromAGraveyardIsRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Gravebreaker Lamia", p);
+        final Card swamp = addCards("Swamp", 1, p).get(0);
+        final Card souls = addCardToZone("Lingering Souls", p, ZoneType.Graveyard);
+        final V2Opt.Built b = of(game, p, souls);
+        AssertJUnit.assertNull("the flashback costs {B} beside the Lamia", b.shut);
+        AssertJUnit.assertEquals(1, b.pay.need);
+        AssertJUnit.assertNull("the card's cast ability is put back", souls.getCastSA());
+        AssertJUnit.assertNull(souls.getCastFrom());
+        AssertJUnit.assertTrue(cast(game, p, b));
+        AssertJUnit.assertTrue(swamp.isTapped());
+    }
+
+    @Test
+    public void manaThatOnlyAFlashbackSpellMaySpendIsCounted() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        final Card altar = addCard("Altar of the Lost", p);
+        altar.setTapped(false);
+        final Card souls = addCardToZone("Lingering Souls", p, ZoneType.Graveyard);
+        final V2Opt.Built b = of(game, p, souls);
+        AssertJUnit.assertNull("the Altar's two mana pay the flashback", b.shut);
+        AssertJUnit.assertTrue(cast(game, p, b));
+        AssertJUnit.assertTrue(altar.isTapped());
+    }
+
+    @Test
+    public void aSpellGivenConvokeOnTheStackIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Chief Engineer", p);
+        final List<Card> bears = addCards("Grizzly Bears", 3, p);
+        final Card juggernaut = addCardToZone("Juggernaut", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, juggernaut);
+        AssertJUnit.assertNull("four creatures convoke it", b.shut);
+        AssertJUnit.assertEquals("stack:grant", b.pay.open);
+        final Card chalice = addCardToZone("Everflowing Chalice", p, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility kicked = chalice.getFirstSpellAbility();
+        kicked.setActivatingPlayer(p);
+        AssertJUnit.assertEquals("and no bound is given for a count of kicks", -1,
+                V2Opt.most(game, p, kicked, new forge.game.cost.Cost("2", false)));
+        AssertJUnit.assertTrue(cast(game, p, b));
+        for (final Card bear : bears) {
+            AssertJUnit.assertTrue(bear.isTapped());
+        }
+    }
+
+    @Test
+    public void aCommanderWhoseTaxIsPaidWithLifeIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        final List<Card> lands = new java.util.ArrayList<>(addCards("Plains", 3, p));
+        lands.addAll(addCards("Swamp", 2, p));
+        final Card liesa = addCardToZone("Liesa, Shroud of Dusk", p, ZoneType.Command);
+        p.addCommander(liesa);
+        p.incCommanderCast(liesa);
+        game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN1, p);
+        game.getAction().checkStaticAbilities();
+        final V2Opt.Built b = of(game, p, liesa);
+        AssertJUnit.assertNull("five lands and 2 life cast her a second time", b.shut);
+        AssertJUnit.assertEquals("stack:coststatic", b.pay.open);
+        final int life = p.getLife();
+        AssertJUnit.assertTrue(cast(game, p, b));
+        AssertJUnit.assertEquals(life - 2, p.getLife());
+    }
+
 }
