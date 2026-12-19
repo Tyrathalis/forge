@@ -1,0 +1,985 @@
+package forge.ai.anvil;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.commons.lang3.StringUtils;
+
+import forge.card.MagicColor;
+import forge.card.mana.ManaAtom;
+import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
+import forge.game.Game;
+import forge.game.ability.AbilityUtils;
+import forge.game.ability.ApiType;
+import forge.game.card.Card;
+import forge.game.card.CardCollection;
+import forge.game.card.CardLists;
+import forge.game.card.CardPlayOption;
+import forge.game.card.CounterEnumType;
+import forge.game.cost.Cost;
+import forge.game.cost.CostAdjustment;
+import forge.game.cost.CostPart;
+import forge.game.cost.CostPartMana;
+import forge.game.cost.CostPartWithList;
+import forge.game.cost.CostPayEnergy;
+import forge.game.cost.CostPayLife;
+import forge.game.cost.CostRemoveCounter;
+import forge.game.cost.CostSacrifice;
+import forge.game.cost.CostTap;
+import forge.game.cost.CostUntap;
+import forge.game.cost.CostWaterbend;
+import forge.game.keyword.Keyword;
+import forge.game.mana.Mana;
+import forge.game.mana.ManaCostBeingPaid;
+import forge.game.player.Player;
+import forge.game.replacement.ReplacementEffect;
+import forge.game.replacement.ReplacementType;
+import forge.game.spellability.AbilityManaPart;
+import forge.game.spellability.AbilitySub;
+import forge.game.spellability.SpellAbility;
+import forge.game.spellability.TargetRestrictions;
+import forge.game.staticability.StaticAbility;
+import forge.game.staticability.StaticAbilityMode;
+import forge.game.trigger.Trigger;
+import forge.game.trigger.TriggerType;
+import forge.game.zone.Zone;
+import forge.game.zone.ZoneType;
+
+/**
+ * The two tests of the option listing that are not the engine's play test (Anvil docs/design/v2-contracts.md,
+ * 2.4.3 and 2.4.4; registry O-072): whether an option's mana can be paid, and whether its required targets can be
+ * chosen. Each closes an option only when it can show the answer is no, and leaves it open when it cannot tell.
+ * An open option that cannot be paid is refused by the engine and undone (2.2.10), so a wrong "open" costs time
+ * and a wrong "closed" hides a legal play: the first is counted and the second is a fault.
+ *
+ * <b>The mana test is a bound and not a search.</b> One side is the least the cost can be: the engine's own
+ * adjustment of the cost (CostAdjustment, as the cast procedure calls it), with an announced X at its least and
+ * a Phyrexian part taken as paid with life. The other is the most the seat's sources can make: the floating mana
+ * and every mana ability the engine's play test passes, each counted for as many activations as its cost allows
+ * and each unit given every type it could be. A card's abilities that tap it are alternatives and count once. A
+ * source that costs mana is dropped when every other card together cannot make that mana. An option is closed
+ * when the units are too few once the mana a source costs to activate is taken off, or when no assignment of the
+ * units covers the cost's parts.
+ *
+ * <b>What the bound does not model is named, and it opens the option.</b> A board holds a `wild` reason when
+ * something on it can change what mana is made or how it may be spent (a replacement of produced mana, a
+ * trigger that adds mana in a way not read here, a conversion of colours, a keyword that pays mana with life, a
+ * mana ability whose cost, effect or amount is not read here). An option holds one when its own cost is not
+ * read here: convoke, delve, improvise, assist, offering, emerge, waterbend, a face-down cast, a cost that
+ * depends on a target or on a number its payer chooses, a part that is not mana and whose amount the cast sets,
+ * and a reduction counted from the game where the option pays with more than mana and a tap. Every reason is
+ * counted, which sizes what an exact search would add (2.4.4).
+ *
+ * <b>Three things are taken as they stand when the listing runs.</b> The cost is read with the card where it
+ * is and not on the stack, as the engine's own play test reads it. A mana ability the play test refuses now is
+ * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
+ * counters) is read now, and only on a board where no source's cost or effect, and no cost of the option,
+ * could raise it.
+ *
+ * <b>The target test</b> closes an option that needs more targets than it has candidates, by the engine's count,
+ * and a modal one with fewer modes that can be chosen than it must choose. It takes no count for an ability
+ * whose targets depend on what the cast has yet to set: an announced value, another node's target, a number of
+ * targets that is not in the script, and targets an earlier cast left on the ability.
+ *
+ * The source list is the one a payment ask will list from at interface version 5: {@link Board#sources}.
+ *
+ * Nothing here runs the heuristic's payer or reads its memory (2.4.5). The tests run inside the listing, so a
+ * controller callback the engine reaches is a probe and the game's random stream is not drawn from.
+ */
+final class V2Check {
+    private V2Check() { }
+
+    /** The six types of mana, as bits (ManaAtom). */
+    private static final int ALL = ManaAtom.ALL_MANA_TYPES & 0xFF;
+    private static final int COLOURS = ManaAtom.ALL_MANA_COLORS & 0xFF;
+
+    /** The effects a mana ability may carry beside its mana that neither add mana nor ready a source within
+     *  the payment. A delayed or immediate trigger and an effect card run after the payment, whatever they hold. */
+    private static final Set<ApiType> QUIET = Set.of(ApiType.DealDamage, ApiType.LoseLife, ApiType.GainLife,
+            ApiType.PutCounter, ApiType.RemoveCounter, ApiType.Sacrifice, ApiType.Pump, ApiType.Animate,
+            ApiType.Poison, ApiType.Cleanup, ApiType.ChooseColor, ApiType.Effect, ApiType.DelayedTrigger,
+            ApiType.ImmediateTrigger);
+    private static final Set<ApiType> LATER = Set.of(ApiType.Effect, ApiType.DelayedTrigger,
+            ApiType.ImmediateTrigger);
+
+    /** One mana ability the seat may activate now. */
+    static final class Source {
+        final Card host;
+        final SpellAbility ma;
+        /** Each part of the ability that makes mana: its restriction test, its units an activation, their colours. */
+        final List<AbilityManaPart> parts = new ArrayList<>();
+        final List<Integer> units = new ArrayList<>();
+        final List<int[]> masks = new ArrayList<>();
+        /** How often it may be activated in one payment, at the most. */
+        int times = Integer.MAX_VALUE;
+        /** The mana one activation costs. */
+        int costs;
+        boolean taps;
+        /** The units, of any type, that triggers add when its card is tapped for mana (a land's aura, a doubler). */
+        int extra;
+        /** An amount of its mana is counted from the board as it stands, and one is its card's power. */
+        boolean computed;
+        boolean power;
+        /** Activating it does something beside tapping and mana (a cost or an effect), and something that can
+         *  raise a count: counters, a pump, a change of type. */
+        boolean shifts;
+        boolean moves;
+
+        Source(Card host, SpellAbility ma) {
+            this.host = host;
+            this.ma = ma;
+        }
+    }
+
+    /** What a seat can pay with at one priority ask: read once, and tested against each option. */
+    static final class Board {
+        final Game g;
+        final Player p;
+        /** Why no bound holds on this board; null when it does. */
+        String wild;
+        final List<Source> sources = new ArrayList<>();
+        /** A cost static in play that asks its payer for a number or reads a target: no option's cost is read. */
+        boolean costWild;
+        /** A cost reduction is in play: what a source costs to activate is then taken as nothing. */
+        boolean reducers;
+        /** One of them counts its amount from the game, so a cost that changes the game may change it. */
+        boolean reducerCounts;
+        /** The triggers that add mana when a permanent is tapped for mana, each with the units it adds. */
+        final List<Trigger> tapTriggers = new ArrayList<>();
+        final List<Integer> tapUnits = new ArrayList<>();
+        /** A source's amount is counted from the board as it stands, or is its card's power, so an option
+         *  whose own costs could raise it is not read. */
+        boolean computed;
+        boolean power;
+
+        Board(Game g, Player p) {
+            this.g = g;
+            this.p = p;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // the board
+
+    private static final ZoneType[] ACTIVE = {ZoneType.Battlefield, ZoneType.Command, ZoneType.Stack,
+            ZoneType.Graveyard, ZoneType.Exile, ZoneType.Hand};
+
+    /** The seat's sources among `cards` (the listing's own cards), and what on the board the bound cannot read. */
+    static Board board(Game g, Player p, List<Card> cards) {
+        Board b = new Board(g, p);
+        for (Card c : g.getCardsIn(Arrays.asList(ACTIVE))) {
+            // what works from where its card is: a card moved by the cast itself (hand to stack) holds none of these
+            final Zone at = g.getZoneOf(c);
+            for (ReplacementEffect re : c.getReplacementEffects()) {
+                if (re.getMode() == ReplacementType.ProduceMana && re.zonesCheck(at)) {
+                    wild(b, "replace");
+                }
+            }
+            for (Trigger t : c.getTriggers()) {
+                TriggerType m = t.getMode();
+                if ((m == TriggerType.TapsForMana || m == TriggerType.ManaAdded || m == TriggerType.ManaExpend)
+                        && t.zonesCheck(at)) {
+                    // the trigger's effect, by its script: one that names no mana adds none
+                    String exec = t.getParam("Execute");
+                    String script = exec == null ? null : c.getSVar(exec);
+                    if (script == null || script.isEmpty() || script.contains("Mana")) {
+                        int extra = m == TriggerType.TapsForMana ? tapExtra(script) : -1;
+                        if (extra < 0) {
+                            wild(b, "trigger");
+                        } else {
+                            b.tapTriggers.add(t);
+                            b.tapUnits.add(extra);
+                        }
+                    }
+                }
+            }
+            for (StaticAbility st : c.getStaticAbilities()) {
+                if (!st.zonesCheck()) {
+                    continue;
+                }
+                // a static that reads its own card alone is read with that card's options (unread, below); it
+                // counts here only where the card is itself a source, whose cost to activate it may lower
+                final String valid = st.getParam("ValidCard");
+                if (valid != null && valid.startsWith("Card.Self") && !valid.contains(",")
+                        && c.getManaAbilities().isEmpty()) {
+                    continue;
+                }
+                if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.SetCost)) {
+                    b.reducers = true;
+                    b.reducerCounts |= counts(st);
+                }
+                if (st.checkMode(StaticAbilityMode.ManaConvert)) {
+                    wild(b, "convert");
+                } else if ((st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
+                        || st.checkMode(StaticAbilityMode.SetCost)) && costStaticUnread(st)) {
+                    b.costWild = true;
+                }
+            }
+        }
+        for (forge.game.keyword.KeywordInterface k : p.getKeywords()) {
+            if (k.getOriginal() != null && k.getOriginal().startsWith("PayLifeInsteadOf")) {
+                wild(b, "lifeformana");     // a part of a cost can be paid with life (the payers read it, not the engine)
+            }
+        }
+        for (Card c : cards) {
+            for (SpellAbility ma : c.getManaAbilities()) {
+                try {
+                    ma.setActivatingPlayer(p);
+                    if (!ma.canPlay()) {
+                        continue;
+                    }
+                    Source s = source(b, c, ma);
+                    if (s != null) {
+                        b.sources.add(s);
+                    }
+                } catch (RuntimeException e) {
+                    wild(b, "error:" + e.getClass().getSimpleName());
+                }
+            }
+        }
+        boolean moves = false;
+        boolean shifts = false;
+        for (Source s : b.sources) {
+            b.computed |= s.computed;
+            b.power |= s.power;
+            moves |= s.moves;
+            shifts |= s.shifts;
+        }
+        if ((b.computed && moves) || (b.power && shifts)) {
+            wild(b, "amount:moved");        // one source's cost or effect can raise what another is computed from
+        }
+        // a trigger on a tap for mana adds its units to each source it reads (the engine's own test of the card and
+        // the activator, TriggerTapsForMana; what it asks of the mana made is not tested, so it may count too much).
+        // Where a source's effect can change what a card is, every trigger is counted on every source that taps.
+        for (Source s : b.sources) {
+            for (int i = 0; s.taps && i < b.tapTriggers.size(); i++) {
+                final Trigger t = b.tapTriggers.get(i);
+                if (moves || (t.matchesValidParam("ValidCard", s.host) && t.matchesValidParam("Activator", p))) {
+                    s.extra += b.tapUnits.get(i);
+                }
+            }
+        }
+        return b;
+    }
+
+    /** The units a "tapped for mana" trigger adds, by its script: a plain mana effect with a number for its
+     *  amount, and nothing after it. -1 for any other, which the bound does not read. */
+    private static int tapExtra(String script) {
+        if (script == null || script.contains("SubAbility$") || script.contains("Special")) {
+            return -1;
+        }
+        final boolean reflected = script.startsWith("DB$ ManaReflected");
+        if (!reflected && !script.startsWith("DB$ Mana ")) {
+            return -1;
+        }
+        int amount = 1;
+        int produced = 1;
+        for (String param : script.split("\\|")) {
+            String[] kv = param.trim().split("\\$ ", 2);
+            if (kv.length != 2) {
+                continue;
+            }
+            if (kv[0].equals("Amount")) {
+                if (!StringUtils.isNumeric(kv[1].trim())) {
+                    return -1;
+                }
+                amount = Integer.parseInt(kv[1].trim());
+            } else if (kv[0].equals("Produced") && !reflected) {
+                produced = kv[1].trim().startsWith("Combo") ? 1 : kv[1].trim().split(" ").length;
+            }
+        }
+        return amount * produced;
+    }
+
+    /** A cost static whose amount is not a number in its script. */
+    private static boolean counts(StaticAbility st) {
+        return st.hasParam("Amount") && !StringUtils.isNumeric(st.getParam("Amount"));
+    }
+
+    private static void wild(Board b, String why) {
+        if (b.wild == null) {
+            b.wild = why;
+        }
+    }
+
+    /** A static that changes a cost by a number its payer chooses, or by what the ability targets: the listing
+     *  holds no target and asks no number, so the cost it would read is not the cost of the cast. */
+    private static boolean costStaticUnread(StaticAbility st) {
+        return st.hasParam("UpTo") || st.hasParam("ValidTarget") || st.hasParam("UnlessValidTarget");
+    }
+
+    private static Source source(Board b, Card host, SpellAbility ma) {
+        Source s = new Source(host, ma);
+        final Cost cost = ma.getPayCosts();
+        if (cost == null) {
+            wild(b, "cost:none");
+            return null;
+        }
+        boolean once = false;
+        boolean plain = true;       // the cost is a tap and fixed mana, so nothing paid can set an amount
+        int bound = Integer.MAX_VALUE;
+        String unread = null;       // a part that does not limit the activations by anything read here
+        for (CostPart part : cost.getCostParts()) {
+            if (part instanceof CostTap) {
+                once = true;
+                s.taps = true;
+            } else if (part instanceof CostUntap) {
+                once = true;
+            } else if (part instanceof CostPartMana) {
+                ManaCost m = ((CostPartMana) part).getMana();
+                if (m.countX() > 0) {
+                    wild(b, "cost:x");      // the amount it makes is set by what is paid
+                    return null;
+                }
+                for (ManaCostShard sh : m) {
+                    if (sh.isPhyrexian()) {
+                        wild(b, "cost:phyrexian");      // it can be activated with no mana
+                        return null;
+                    }
+                }
+                s.costs += m.getCMC();
+            } else if (part instanceof forge.game.cost.CostAddMana || part instanceof forge.game.cost.CostUntapType) {
+                wild(b, "cost:" + part.getClass().getSimpleName());     // it makes mana, or readies a source
+                return null;
+            } else {
+                plain = false;
+                s.moves |= !lowers(part);
+                Integer n = part.convertAmount();
+                int each = n == null || n < 1 ? 1 : n;      // an amount not yet set is taken at its least
+                if (part instanceof CostPartWithList && part.payCostFromSource()) {
+                    once = true;                            // the source itself is sacrificed, exiled or discarded
+                } else if (part instanceof CostSacrifice) {
+                    bound = Math.min(bound, CardLists.getValidCards(b.p.getCardsIn(ZoneType.Battlefield),
+                            part.getType().split(";"), b.p, host, ma).size() / each);
+                } else if (part instanceof CostPayLife) {
+                    bound = Math.min(bound, Math.max(0, b.p.getLife()) / each);
+                } else if (part instanceof CostPayEnergy) {
+                    bound = Math.min(bound, b.p.getCounters(CounterEnumType.ENERGY) / each);
+                } else if (part instanceof CostRemoveCounter && part.payCostFromSource()
+                        && ((CostRemoveCounter) part).counter != null) {
+                    bound = Math.min(bound, host.getCounters(((CostRemoveCounter) part).counter) / each);
+                } else if (unread == null) {
+                    unread = "cost:" + part.getClass().getSimpleName();
+                }
+            }
+        }
+        if (once) {
+            s.times = 1;
+        } else if (unread != null || bound == Integer.MAX_VALUE) {
+            // nothing read here limits how often it is activated
+            wild(b, unread != null ? unread : "cost:free");
+            return null;
+        } else {
+            s.times = bound;
+        }
+        for (SpellAbility node = ma; node != null; node = node.getSubAbility()) {
+            final ApiType api = node.getApi();
+            final AbilityManaPart mp = node.getManaPart();
+            if (mp == null) {
+                if (api == null || !QUIET.contains(api)) {
+                    wild(b, "sub:" + api);
+                    return null;
+                }
+                s.shifts = true;
+                s.moves |= RAISES.contains(api);
+            }
+            if ((api == null || !LATER.contains(api)) && (!node.getAdditionalAbilities().isEmpty()
+                    || !node.getAdditionalAbilityLists().isEmpty())) {
+                wild(b, "branch:" + api);
+                return null;
+            }
+            if (mp == null) {
+                continue;
+            }
+            // the amount: a number, or what the engine computes now when nothing paid can still set it
+            final String amount = node.getParamOrDefault("Amount", "1");
+            int n;
+            if (StringUtils.isNumeric(amount)) {
+                n = Integer.parseInt(amount);
+            } else if (plain && node == ma && countedNow(node.getSVar(amount))) {
+                n = AbilityUtils.calculateAmount(host, amount, node);
+                if (node.getSVar(amount).startsWith("Count$CardPower")) {
+                    s.power = true;
+                } else {
+                    s.computed = true;
+                }
+            } else {
+                wild(b, "amount");
+                return null;
+            }
+            if (n <= 0) {
+                continue;
+            }
+            // the colours of each unit, by the script: what is not a plain list of types may be any type
+            final String produced = mp.getOrigProduced();
+            if (node.hasParam("Each") || (produced != null && produced.contains("Special"))) {
+                wild(b, "amount");      // the amount is not the script's `Amount` (ManaEffect)
+                return null;
+            }
+            int[] masks;
+            if (api == ApiType.ManaReflected || produced == null
+                    || produced.contains("Chosen") || produced.contains("ColorID")
+                    || produced.contains("NotedColors") || produced.contains("ColorIdentity")) {
+                masks = new int[] {ALL};
+            } else if (produced.contains("Any")) {
+                masks = new int[] {COLOURS};
+            } else if (produced.startsWith("Combo")) {
+                int m = types(produced.substring("Combo".length()));
+                masks = new int[] {m < 0 ? ALL : m};
+            } else {
+                // a fixed list makes each of its types, the amount times over
+                String[] each = produced.trim().split(" ");
+                masks = new int[each.length];
+                for (int i = 0; i < each.length; i++) {
+                    int m = types(each[i]);
+                    masks[i] = m < 0 ? ALL : m;
+                }
+            }
+            s.parts.add(mp);
+            s.units.add(n);
+            s.masks.add(masks);
+        }
+        s.shifts |= !plain;
+        return s.parts.isEmpty() ? null : s;
+    }
+
+    /** The effects of a mana ability that can raise a count of permanents, counters or a devotion. */
+    private static final Set<ApiType> RAISES = Set.of(ApiType.PutCounter, ApiType.RemoveCounter, ApiType.Pump,
+            ApiType.Animate, ApiType.Effect);
+
+    /** A cost part that takes a permanent, a card, life or energy away, or taps: it raises no count of
+     *  permanents, of a card's own counters or of a devotion. */
+    private static boolean lowers(CostPart part) {
+        return part instanceof CostPartMana || part instanceof CostTap || part instanceof CostUntap
+                || part instanceof CostSacrifice || part instanceof CostPayLife || part instanceof CostPayEnergy
+                || part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile
+                || part instanceof forge.game.cost.CostTapType || part instanceof forge.game.cost.CostReturn;
+    }
+
+    /** An amount the board sets and a payment made of taps and mana cannot raise: a count of permanents, the
+     *  source's own power or counters, a devotion. Any other expression is not read. */
+    private static boolean countedNow(String expr) {
+        if (expr == null || expr.contains("Chosen") || expr.contains("apped") || expr.contains("Mana")) {
+            return false;
+        }
+        return expr.startsWith("Count$Valid ") || expr.startsWith("Count$CardPower")
+                || expr.startsWith("Count$CardCounters.") || expr.startsWith("Count$Devotion.")
+                || expr.startsWith("Count$Domain") || expr.startsWith("Count$UrzaLands");
+    }
+
+    /** The types a list of colour letters names, as bits; -1 when a word is none of them. */
+    private static int types(String list) {
+        int out = 0;
+        for (String w : list.trim().split(" ")) {
+            if (w.isEmpty()) {
+                continue;
+            }
+            int m = "C".equals(w) ? ManaAtom.COLORLESS : MagicColor.fromName(w);
+            if (m == 0) {
+                return -1;
+            }
+            out |= m & 0xFF;
+        }
+        return out == 0 ? -1 : out;
+    }
+
+    // ------------------------------------------------------------------
+    // the mana test
+
+    /** The verdict on an option's mana. */
+    static final class Pay {
+        /** Why the option is closed; null when it is not. */
+        String shut;
+        /** Why the bound could not be applied; null when it was, and the option is open on its merits. */
+        String open;
+        /** The cost's parts that need mana, and the units the seat can make for this option. */
+        int need;
+        int have;
+        /** The units it can have at once, with what each source costs to activate taken off. */
+        int reach;
+        /** The units a caller wants counted beyond the cost's own (a number ask's maximum): a source is counted
+         *  for as many activations as could matter. */
+        int room;
+    }
+
+    /** Whether `sa`, an option of the listing with its additional and optional costs chosen, can be paid. */
+    static Pay pay(Board b, SpellAbility sa) {
+        return pay(b, sa, 0);
+    }
+
+    static Pay pay(Board b, SpellAbility sa, int room) {
+        Pay out = new Pay();
+        out.room = room;
+        try {
+            pay0(b, sa, out);
+        } catch (RuntimeException e) {
+            out.shut = null;
+            out.open = "error:" + e.getClass().getSimpleName();
+        }
+        return out;
+    }
+
+    private static void pay0(Board b, SpellAbility sa, Pay out) {
+        final Card host = sa.getHostCard();
+        final Player p = b.p;
+        if (b.wild != null) {
+            out.open = "board:" + b.wild;
+            return;
+        }
+        final Cost base = sa.getPayCosts();
+        if (base == null || sa.isLandAbility()) {
+            return;
+        }
+        String unread = unread(b, sa, host, base);
+        if (unread != null) {
+            out.open = unread;
+            return;
+        }
+        // the cost as the cast procedure will make it: raised, then its mana reduced (CostPayment, PlaySpellAbility).
+        // A spell not yet cast is read as cast from where it is, as the engine reads it once it is on the stack.
+        Zone castFrom = null;
+        final boolean notCast = sa.isSpell() && !host.isInZone(ZoneType.Stack);
+        if (notCast) {
+            castFrom = host.getCastFrom();
+            host.setCastFrom(host.getLastKnownZone());
+        }
+        // what needs mana: each part of the cost that is left, with the types that pay it
+        final List<ManaCostShard> shards = new ArrayList<>();
+        try {
+            final Cost cost = CostAdjustment.adjust(base, sa, false);
+            final CostPartMana mc = cost == null ? null : cost.getCostMana();
+            if (mc != null) {
+                final ManaCost mana = mc.getManaCostFor(sa);
+                if (mana == null || mana.isNoCost()) {
+                    out.open = "nocost";
+                    return;
+                }
+                final ManaCostBeingPaid toPay = new ManaCostBeingPaid(mana);
+                if (mc.getAmountOfX() > 0) {
+                    final String xInCard = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
+                    if (!"Count$xPaid".equals(xInCard) && !xInCard.isEmpty()) {
+                        out.open = "x:card";        // the card sets X from something the cast may change
+                        return;
+                    }
+                    final int x = Math.max(0, AbilityUtils.getAnnouncementBounds(sa, "X").getMinimum());
+                    toPay.setXManaCostPaid(x, sa.getXColor());
+                }
+                if (!CostAdjustment.adjust(toPay, sa, p, new CardCollection(), true, false)) {
+                    out.open = "adjust";
+                    return;
+                }
+                for (ManaCostShard sh : toPay.getUnpaidShards()) {
+                    if (sh == ManaCostShard.X) {
+                        out.open = "x:left";
+                        return;
+                    }
+                    if (!sh.isPhyrexian()) {
+                        shards.add(sh);
+                    }
+                }
+            }
+        } finally {
+            if (notCast) {
+                host.setCastFrom(castFrom);
+            }
+        }
+        out.need = shards.size();
+        if (shards.isEmpty() && out.room == 0) {
+            return;
+        }
+        if (b.computed || b.power) {
+            for (CostPart part : base.getCostParts()) {
+                if (b.power ? !(part instanceof CostPartMana) && !(part instanceof CostTap) : !lowers(part)) {
+                    out.open = "amount:cost";       // the option's own cost may raise what a source is computed from
+                    return;
+                }
+            }
+        }
+        final boolean tapsHost = base.hasTapCost();
+        final int most = Math.max(shards.size(), out.room);
+        // what the seat can make: a unit is the set of types it could be
+        final List<Integer> units = new ArrayList<>();
+        int reach = 0;
+        for (Mana m : p.getManaPool()) {
+            if (m.meetsManaRestrictions(sa)) {
+                units.add(m.getColor() & ALL);
+                reach++;
+            }
+        }
+        // each source's units for this option: its parts whose mana may be spent on it, as often as its cost allows
+        final int n = b.sources.size();
+        final List<List<Integer>> mine = new ArrayList<>();
+        final int[] made = new int[n];
+        final int[] costs = new int[n];
+        final boolean[] use = new boolean[n];
+        // A card's abilities that tap it are alternatives: one of them is used, so the card counts for the most
+        // units any of them makes, each unit of any type any of them gives it. Other sources count one by one.
+        final Map<Card, List<Integer>> tapped = new java.util.IdentityHashMap<>();
+        final List<List<Integer>> groups = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            final Source s = b.sources.get(i);
+            final List<Integer> u = new ArrayList<>();
+            final int times = Math.min(s.times, most);
+            int once = 0;
+            for (int k = 0; k < s.parts.size(); k++) {
+                if (!s.parts.get(k).meetsManaRestrictions(sa)) {
+                    continue;
+                }
+                final int[] masks = s.masks.get(k);
+                for (int t = 0; t < times; t++) {
+                    for (int c = 0; c < s.units.get(k) && u.size() < 4096; c++) {
+                        for (int m : masks) {
+                            u.add(m);
+                        }
+                    }
+                }
+                once += s.units.get(k) * masks.length;
+            }
+            if (once > 0 && s.taps) {
+                for (int c = 0; c < s.extra && u.size() < 4096; c++) {
+                    u.add(ALL);
+                }
+                once += s.extra;
+            }
+            mine.add(u);
+            costs[i] = b.reducers ? 0 : s.costs;
+            made[i] = Math.max(0, (once - costs[i]) * times);       // what it leaves once its own mana cost is paid
+            use[i] = once > 0 && !(s.taps && tapsHost && s.host == host);   // the option taps its own card as a cost
+            if (!use[i]) {
+                continue;
+            }
+            if (!s.taps) {
+                groups.add(Collections.singletonList(i));
+            } else {
+                List<Integer> g = tapped.get(s.host);
+                if (g == null) {
+                    g = new ArrayList<>();
+                    tapped.put(s.host, g);
+                    groups.add(g);
+                }
+                g.add(i);
+            }
+        }
+        // A way that costs mana needs that mana from another card: it is dropped when everything else together
+        // cannot make it, and the rest is counted again until nothing more is dropped. What is left holds every
+        // set of sources that a payment could use.
+        final int[] gives = new int[groups.size()];
+        final int floating = reach;
+        while (true) {
+            reach = floating;
+            for (int g = 0; g < gives.length; g++) {
+                gives[g] = 0;
+                for (int i : groups.get(g)) {
+                    if (use[i]) {
+                        gives[g] = Math.max(gives[g], made[i]);
+                    }
+                }
+                reach += gives[g];
+            }
+            boolean dropped = false;
+            for (int g = 0; g < gives.length; g++) {
+                for (int i : groups.get(g)) {
+                    if (use[i] && costs[i] > 0 && reach - gives[g] < costs[i]) {
+                        use[i] = false;
+                        dropped = true;
+                    }
+                }
+            }
+            if (!dropped) {
+                break;
+            }
+        }
+        for (List<Integer> group : groups) {
+            final List<Integer> merged = new ArrayList<>();
+            for (int i : group) {
+                if (!use[i]) {
+                    continue;
+                }
+                final List<Integer> u = mine.get(i);
+                for (int j = 0; j < u.size(); j++) {
+                    if (j < merged.size()) {
+                        merged.set(j, merged.get(j) | u.get(j));
+                    } else {
+                        merged.add(u.get(j));
+                    }
+                }
+            }
+            units.addAll(merged);
+        }
+        out.have = units.size();
+        out.reach = reach;
+        if (shards.isEmpty()) {
+            return;
+        }
+        // too few once each source's own mana cost is taken off
+        if (reach < shards.size()) {
+            out.shut = "count";
+            return;
+        }
+        if (!covers(shards, units)) {
+            out.shut = "colour";
+        }
+    }
+
+    /**
+     * The most times `each` can be paid beside the cost of `sa`: what the seat's units leave once the cost's own
+     * parts are covered, over the parts of `each` that need mana. -1 where the bound does not say: the board or
+     * the cost is not read, a cost reduction is in play, or `each` needs no mana.
+     */
+    static int most(Board b, SpellAbility sa, Cost each) {
+        if (b.wild != null || b.reducers || each == null || each.getTotalMana() == null) {
+            return -1;
+        }
+        final ManaCost mana = each.getTotalMana();
+        if (mana.countX() > 0) {
+            return -1;
+        }
+        int k = 0;
+        for (ManaCostShard sh : new ManaCostBeingPaid(mana).getUnpaidShards()) {
+            if (!sh.isPhyrexian()) {
+                k++;
+            }
+        }
+        if (k == 0) {
+            return -1;
+        }
+        final Pay pay = pay(b, sa, 4096);
+        if (pay.open != null) {
+            return -1;
+        }
+        return Math.max(0, (pay.reach - pay.need) / k);
+    }
+
+    /** Why an option's own cost is not read here; null when it is. */
+    private static String unread(Board b, SpellAbility sa, Card host, Cost base) {
+        if (sa.isSpell()) {
+            if (host.hasKeyword(Keyword.CONVOKE) || host.hasKeyword(Keyword.IMPROVISE)
+                    || host.hasKeyword(Keyword.DELVE) || host.hasKeyword(Keyword.ASSIST)) {
+                return "keyword";
+            }
+            if (sa.isOffering() || sa.isEmerge()) {
+                return "keyword";
+            }
+            if (sa.isCastFaceDown()) {
+                return "facedown";
+            }
+            final CardPlayOption option = host.mayPlay(sa.getMayPlay());
+            if (option != null && (option.isIgnoreManaCostColor() || option.isIgnoreManaCostType()
+                    || option.isIgnoreSnowSourceManaCostColor())) {
+                return "convert";
+            }
+        }
+        if (sa.hasParam("TapCreaturesForMana") || sa.getMaxWaterbend() != null) {
+            return "keyword";
+        }
+        // a value announced at an earlier cast stays on the card, and a cost that reads one is not the least cost
+        final String announce = sa.getParam("Announce");
+        if (announce != null) {
+            for (String v : announce.split(",")) {
+                if (!"X".equalsIgnoreCase(v.trim())) {
+                    return "announce";
+                }
+            }
+        }
+        for (CostPart part : base.getCostParts()) {
+            if (part instanceof CostWaterbend) {
+                return "keyword";
+            }
+            if (part instanceof forge.game.cost.CostAddMana || part instanceof forge.game.cost.CostUntapType) {
+                return "cost:mana";     // the option's own cost makes mana, or readies a source
+            }
+        }
+        if (sa.hasParam("ManaConversion")
+                || (sa.getGrantorStatic() != null && sa.getGrantorStatic().hasParam("ManaConversion"))) {
+            return "convert";
+        }
+        if (b.costWild) {
+            return "coststatic";
+        }
+        // the card's own cost statics apply from where it is, and the board's scan may not hold it
+        boolean counted = b.reducerCounts;
+        for (StaticAbility st : host.getStaticAbilities()) {
+            if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
+                    || st.checkMode(StaticAbilityMode.SetCost)) {
+                if (costStaticUnread(st)) {
+                    return "coststatic";
+                }
+                counted |= !st.checkMode(StaticAbilityMode.RaiseCost) && counts(st);
+            }
+        }
+        // A part that is not mana and whose amount the cast sets (sacrifice X permanents, pay X life): a
+        // reduction may be counted from that X. And a reduction counted from the game, where the option pays
+        // with something beside mana and a tap: the payment may raise the count (a sacrifice, a discard).
+        for (CostPart part : base.getCostParts()) {
+            if (part instanceof CostPartMana || part instanceof CostTap) {
+                continue;
+            }
+            if (part.convertAmount() == null) {
+                return "x:cost";
+            }
+            if (counted) {
+                return "coststatic:counted";
+            }
+        }
+        return null;
+    }
+
+    /** Whether each part can be given a unit of its own that pays it (a matching by augmenting paths). */
+    private static boolean covers(List<ManaCostShard> shards, List<Integer> units) {
+        final int n = shards.size();
+        final int[] by = new int[units.size()];
+        Arrays.fill(by, -1);
+        // which types pay each part: the engine's own test of a part against a type
+        final int[] pays = new int[n];
+        for (int i = 0; i < n; i++) {
+            ManaCostShard sh = shards.get(i);
+            int m = 0;
+            for (byte t : ManaAtom.MANATYPES) {
+                if (sh.isSnow() || sh.canBePaidWithManaOfColor(t)) {
+                    m |= t & 0xFF;
+                }
+            }
+            pays[i] = m;
+        }
+        for (int i = 0; i < n; i++) {
+            if (!place(i, pays, units, by, new boolean[units.size()])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean place(int part, int[] pays, List<Integer> units, int[] by, boolean[] seen) {
+        for (int u = 0; u < by.length; u++) {
+            if (seen[u] || (units.get(u) & pays[part]) == 0) {
+                continue;
+            }
+            seen[u] = true;
+            if (by[u] < 0 || place(by[u], pays, units, by, seen)) {
+                by[u] = part;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // the target test
+
+    /**
+     * Why `sa` cannot be given its required targets, or null. An ability that needs more targets than it has
+     * candidates cannot be cast (the engine's count: TargetRestrictions.getNumCandidates). A modal ability is
+     * closed when fewer of its modes can be chosen than it must choose, by the engine's own rule for a mode
+     * (CharmEffect.makePossibleOptions, read here without its writes). Targets left on an ability by an earlier
+     * cast would narrow the count, so an ability that holds any is left open and counted.
+     */
+    static String targets(Game g, Player p, SpellAbility sa) {
+        try {
+            if (sa.isLandAbility()) {
+                return null;
+            }
+            if (sa.getApi() == ApiType.Charm) {
+                return charm(g, sa);
+            }
+            // what a cast sets before or while it targets, and a count taken now would not hold: a value it
+            // announces, and the targets an earlier cast left anywhere on the chain (a node reads the others')
+            final Cost cost = sa.getPayCosts();
+            if (sa.hasParam("Announce") || (cost != null && cost.hasXInAnyCostPart())) {
+                V2Frame.count(g, "tgt_open:x");
+                return null;
+            }
+            for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
+                if (node.usesTargeting() && node.getTargets() != null && !node.getTargets().isEmpty()) {
+                    V2Frame.count(g, "tgt_open:stale");
+                    return null;
+                }
+            }
+            for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
+                String why = node(g, node);
+                if (why != null) {
+                    return why;
+                }
+            }
+        } catch (RuntimeException e) {
+            V2Frame.count(g, "tgt_open:error:" + e.getClass().getSimpleName());
+        }
+        return null;
+    }
+
+    private static final String[] DEPENDS = {"TargetsWithDefinedController", "TargetsWithSharedCardType",
+        "TargetsWithControllerProperty", "TargetsWithRelatedProperty", "TargetingPlayerControls",
+        "MaxTotalTargetCMC", "MaxTotalTargetPower"};
+
+    private static String node(Game g, SpellAbility node) {
+        if (!node.usesTargeting()) {
+            return null;
+        }
+        if (node.hasParam("TargetingPlayer")) {
+            V2Frame.count(g, "tgt_open:chooser");
+            return null;
+        }
+        // a count that reads what another node targets, or a number the cast has yet to set, is not taken
+        for (String param : DEPENDS) {
+            if (node.hasParam(param)) {
+                V2Frame.count(g, "tgt_open:depends");
+                return null;
+            }
+        }
+        if (node.hasParam("TargetMin") && !StringUtils.isNumeric(node.getParam("TargetMin"))) {
+            V2Frame.count(g, "tgt_open:computed");
+            return null;
+        }
+        final TargetRestrictions tr = node.getTargetRestrictions();
+        final int min = node.getMinTargets();
+        if (min <= 0) {
+            return null;
+        }
+        return tr.getNumCandidates(node) < min ? "targets" : null;
+    }
+
+    private static String charm(Game g, SpellAbility sa) {
+        if (sa.isCopied() || sa.isEntwine() || sa.hasParam("CanRepeatModes")) {
+            return null;
+        }
+        final Card source = sa.getHostCard();
+        if (source.getZone() == null) {
+            return null;
+        }
+        if (sa.hasParam("ChoiceRestriction")) {
+            V2Frame.count(g, "tgt_open:charm_restriction");
+            return null;
+        }
+        // a number of modes the cast has yet to set (an X) is not read
+        if (!StringUtils.isNumeric(sa.getParamOrDefault("CharmNum", "1"))
+                || !StringUtils.isNumeric(sa.getParamOrDefault("MinCharmNum", "1"))) {
+            V2Frame.count(g, "tgt_open:computed");
+            return null;
+        }
+        int can = 0;
+        for (AbilitySub ch : sa.getAdditionalAbilityList("Choices")) {
+            if (ch.getTargets() != null && !ch.getTargets().isEmpty()) {
+                V2Frame.count(g, "tgt_open:stale");
+                return null;
+            }
+            if (!(ch.usesTargeting() && ch.getMinTargets() > 0 && ch.getTargetRestrictions().getNumCandidates(ch) == 0)) {
+                can++;
+            } else {
+                for (String param : DEPENDS) {
+                    if (ch.hasParam(param)) {
+                        V2Frame.count(g, "tgt_open:depends");
+                        return null;
+                    }
+                }
+            }
+        }
+        final int num = AbilityUtils.calculateAmount(source, sa.getParamOrDefault("CharmNum", "1"), sa);
+        final int min = sa.hasParam("MinCharmNum")
+                ? AbilityUtils.calculateAmount(source, sa.getParam("MinCharmNum"), sa) : num;
+        return min > can ? "modes" : null;
+    }
+}

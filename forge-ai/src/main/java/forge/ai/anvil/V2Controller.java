@@ -322,7 +322,19 @@ public class V2Controller extends V2Base {
                 count("relisted_after_undo");
             }
             listedObs = V2Frame.snapshot(g);
-            listed = V2Opt.listing(g, p);
+            List<V2Opt.Built> all = V2Opt.listingAll(g, p);
+            listed = new ArrayList<>();
+            for (V2Opt.Built b : all) {
+                if (b.shut == null) {
+                    listed.add(b);
+                }
+            }
+            if (AUDIT > 0 && !wasAgain && ++priorityAsks % AUDIT == 0) {
+                audit(g, p, all);
+                if (g.isGameOver()) {
+                    return null;
+                }
+            }
             stamp = stamp(g);
         }
         String obs = listedObs;
@@ -488,6 +500,9 @@ public class V2Controller extends V2Base {
         V2Frame.afterUndo(g, tracker);
         answerer.restore(asked);        // as it was before the priority ask was answered
         count("undo");
+        // by what it followed, so that what the listing's tests left open and the engine refused is sized (O-072)
+        count("undone:" + (why == null ? "null" : why.startsWith("refused after ") ? why.substring(14)
+                : why.startsWith("threw:") ? "threw" : why.startsWith("injected") ? "injected" : "other"));
         V2Frame.closeAction(g, false, why);
         if (pr != null) {
             pr.undone(g, p, opt.sameAs(), why, injected, clean);
@@ -502,6 +517,148 @@ public class V2Controller extends V2Base {
         closed.add(opt.sameAs());
         again = true;
         return false;
+    }
+
+    // ------------------------------------------------------------------
+    // the audit of the listing's two tests (O-072; contracts 2.4.4 and 2.4.6)
+
+    /** At every nth priority ask of the seat, each option the engine's play test passes is tried (0: never). */
+    private static final int AUDIT = Integer.getInteger("anvil.v2.check.audit", 0);
+    /** The most options tried at one ask. */
+    private static final int AUDIT_MAX = Integer.getInteger("anvil.v2.check.audit.max", 32);
+    private static int unsoundPrinted;
+    /** How many open options the heuristic could not pay for are printed, for reading why. */
+    private static final int AUDIT_PRINT = Integer.getInteger("anvil.v2.check.audit.print", 0);
+    private static int openPrinted;
+    private int priorityAsks;
+
+    /**
+     * Tries every option of a listing, those its tests closed among them, and counts each verdict against what
+     * came of the option. A trial is the contracts' cross-check: the game is marked, the option is played through
+     * the engine's own procedure with the heuristic answering every callback and paying, what came of it is read,
+     * and the game is put back to the mark. It runs as a probe, so nothing of it is written and no ask is put.
+     * `audit:<verdict>><outcome>` crosses the two; a closed option that stood is a fault of the test that closed
+     * it, and is printed. The ask is counted by whether any option stood and whether any was open.
+     */
+    private void audit(Game g, Player p, List<V2Opt.Built> all) {
+        int stood = 0;
+        int open = 0;
+        int unsound = 0;
+        int tried = 0;
+        for (V2Opt.Built o : all) {
+            if (o.way.base.isLandAbility()) {
+                stood++;
+                open++;
+                continue;
+            }
+            if (tried++ >= AUDIT_MAX) {
+                count("audit_capped");
+                return;         // an ask not tried whole is not counted as an ask
+            }
+            String outcome = trial(g, p, o);
+            if (g.isGameOver()) {
+                return;
+            }
+            count("audit:" + (o.shut == null ? "open" : o.shut) + ">" + outcome);
+            if (o.shut == null) {
+                open++;
+                // an open option the heuristic could not pay for, by why the bound did not close it
+                if (outcome.equals("pay")) {
+                    count("audit_open_unpaid:" + (o.pay == null ? "off" : o.pay.open == null ? "bound"
+                            : o.pay.open));
+                }
+                if ((outcome.equals("pay") && o.pay != null && o.pay.open == null || outcome.equals("announce"))
+                        && openPrinted++ < AUDIT_PRINT) {
+                    System.err.println("[v2-check] OPEN_REFUSED " + outcome + " | " + o.way.base.getHostCard() + " | "
+                            + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | cost " + o.cost + " | need "
+                            + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have)
+                            + " reach " + (o.pay == null ? -1 : o.pay.reach) + " | turn "
+                            + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase() + " | pool "
+                            + p.getManaPool().totalMana() + " | untapped "
+                            + p.getCardsIn(forge.game.zone.ZoneType.Battlefield).stream()
+                                    .filter(c -> !c.isTapped() && !c.getManaAbilities().isEmpty())
+                                    .map(Card::getName).collect(java.util.stream.Collectors.toList()));
+                }
+            }
+            if (outcome.equals("stood")) {
+                stood++;
+                if (o.shut != null) {
+                    unsound++;
+                    if (unsoundPrinted++ < 60) {
+                        System.err.println("[v2-check] UNSOUND " + o.shut + " | " + o.way.base.getHostCard() + " | "
+                                + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | cost " + o.cost + " | need "
+                                + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have)
+                                + " | turn " + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase()
+                                + " | pool " + p.getManaPool().totalMana());
+                    }
+                }
+            }
+        }
+        count("audit_asks");
+        count(stood == 0 ? "audit_ask:nothing_stands" : "audit_ask:something_stands");
+        count(open == 0 ? "audit_ask:nothing_open" : "audit_ask:something_open");
+        if (stood == 0 && open > 0) {
+            count("audit_ask:kept_from_forced");
+        }
+        if (unsound > 0) {
+            count("audit_ask:unsound");
+        }
+    }
+
+    /** One option played under a mark with the heuristic answering, read, and undone: "stood", or the callback
+     *  the refusal followed ("pay", "tgt", "announce", "cost", "none", "other"), or "threw". */
+    private String trial(Game g, Player p, V2Opt.Built opt) {
+        AnvilUndo.Mark mark = AnvilUndo.mark(g);
+        if (mark == null) {
+            count("audit_mark_failed");
+            return "nomark";
+        }
+        Object tracker = V2Frame.mark(g);
+        Object ans = answerer.save();
+        String out;
+        V2Probe.enter();
+        open = opt;
+        opening = 0;
+        last = null;
+        calls = 0;
+        injected = true;        // the undo point's proof injects nothing into a trial
+        try {
+            boolean ok = PlaySpellAbility.playSpellAbility(this, p, opt.way.base);
+            if (ok) {
+                out = "stood";
+            } else if (last == null) {
+                out = "none";
+            } else {
+                String name = last.substring(0, last.indexOf('('));
+                out = name.equals("payManaCost") || name.equals("applyManaToCost") ? "pay"
+                        : name.equals("chooseTargetsFor") ? "tgt"
+                        : name.equals("announceRequirements") ? "announce"
+                        : name.startsWith("cost:") ? "cost" : "other";
+            }
+        } catch (Refused e) {
+            out = "other";
+        } catch (RuntimeException e) {
+            out = refusedBeneath(e) != null ? "other" : "threw";
+        } finally {
+            open = null;
+            injected = false;
+            if (stockDepth != 0) {
+                stockDepth = 0;
+                p.dangerouslySetController(this);
+            }
+            V2Probe.exit();
+        }
+        V2Frame.beforeUndo(g);
+        boolean clean = AnvilUndo.undo(mark);
+        V2Frame.afterUndo(g, tracker);
+        answerer.restore(ans);
+        if (!clean) {
+            count("undo_void");
+            g.setAnvilCapReason("undo_void");
+            g.setGameOver(GameEndReason.Draw);
+            return "void";
+        }
+        return out;
     }
 
     private static Refused refusedBeneath(Throwable e) {
@@ -652,7 +809,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max);
         }
-        return asks.chooseNumberForKeywordCost(sa, max,
+        return asks.chooseNumberForKeywordCost(sa, cost, max,
                 () -> super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max));
     }
 

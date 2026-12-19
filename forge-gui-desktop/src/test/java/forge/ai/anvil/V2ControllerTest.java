@@ -101,8 +101,16 @@ public class V2ControllerTest extends AITest {
         final First answerer = new First();
         final V2Controller c = seat(game, p, answerer);
 
-        final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
-        AssertJUnit.assertEquals("the listing has no payability test, so the cast is offered", 1, chosen.size());
+        // the listing's mana test would close this cast (V2CheckTest); with it off the cast is offered, as an
+        // option the test cannot tell of is
+        V2Frame.SKIP.add("pay");
+        final List<SpellAbility> chosen;
+        try {
+            chosen = c.chooseSpellAbilityToPlay();
+        } finally {
+            V2Frame.SKIP.remove("pay");
+        }
+        AssertJUnit.assertEquals("with no mana test the cast is offered", 1, chosen.size());
         final String before = state(game);
         final String statics = AnvilUndo.staticsText();
 

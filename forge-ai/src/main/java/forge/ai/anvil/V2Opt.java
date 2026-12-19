@@ -136,6 +136,12 @@ final class V2Opt {
         String cost;        // the whole cost, every part named
         String f;           // the inside of f's braces; may be empty
         boolean needsCost;
+        /** Why the listing's own tests close the option (V2Check): "pay:<why>" or "tgt:<why>"; null when open. */
+        String shut;
+        /** The two verdicts apart, for the audit: the target test's, and the mana test's with why it was not
+         *  applied where it was not. */
+        String tgt;
+        V2Check.Pay pay;
 
         String json() {
             StringBuilder sb = new StringBuilder(160);
@@ -387,9 +393,11 @@ final class V2Opt {
      * What the seat may play now, by the engine's own enumeration (contracts 2.4.1 and 2.4.2): for each card whose
      * abilities it may reach, {@code Card.getAllPossibleAbilities}, which holds each alternative cost beside the
      * base; then each choice of an alternative additional cost, and each combination of optional costs, as an
-     * option of its own. An option is kept when the engine's play test and its restrictions pass. No heuristic
-     * code runs: not its listing, not its payer and not its memory of failed casts. Whether an option can be paid
-     * is the payability check's ({@code O-072}), and a refused action is undone.
+     * option of its own. An option is kept when the engine's play test and its restrictions pass, and when the
+     * listing's two tests do not close it: its required targets can be chosen, and its mana is not shown to be
+     * out of the seat's reach ({@link V2Check}, contracts 2.4.3 and 2.4.4). Each test closes only what it can show
+     * and leaves open what it cannot tell, and an open option the engine then refuses is undone. No heuristic
+     * code runs: not its listing, not its payer and not its memory of failed casts.
      *
      * A mana ability is not an option at priority: mana is made inside a payment.
      *
@@ -397,14 +405,31 @@ final class V2Opt {
      * game's random stream (the scratch stream is in place).
      */
     static List<Built> listing(Game g, Player p) {
+        List<Built> out = new ArrayList<>();
+        for (Built b : listingAll(g, p)) {
+            if (b.shut == null) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
+    /** The listing with what its two tests closed left in, each marked ({@link Built#shut}). */
+    static List<Built> listingAll(Game g, Player p) {
         if (off("listing")) {
             return new ArrayList<>();
         }
-        return V2Frame.audited(g, "listing", () -> {
+        return quiet(g, "listing", () -> listing0(g, p));
+    }
+
+    /** Runs a reading of what the seat may play as the listing runs: a callback the engine reaches is a probe,
+     *  nothing is drawn from the game's random stream, and every ability's activating player is put back. */
+    static <T> T quiet(Game g, String part, java.util.function.Supplier<T> body) {
+        return V2Frame.audited(g, part, () -> {
             final java.util.IdentityHashMap<SpellAbility, Player> was = off("l-ap") ? null : activating(g);
             V2Probe.enter();
             try {
-                return AnvilOptions.withScratchRng(() -> listing0(g, p));
+                return AnvilOptions.withScratchRng(body);
             } finally {
                 V2Probe.exit();
                 if (was != null) {
@@ -420,6 +445,20 @@ final class V2Opt {
                 }
             }
         });
+    }
+
+    /** The most times the seat can pay `each`, a keyword's cost, beside the cost of `sa` (a number ask's
+     *  maximum, contracts 2.1.3); -1 where the bound does not say. */
+    static int most(Game g, Player p, SpellAbility sa, forge.game.cost.Cost each) {
+        if (off("pay")) {
+            return -1;
+        }
+        try {
+            return quiet(g, "most", () -> V2Check.most(V2Check.board(g, p, sources(g, p)), sa, each));
+        } catch (RuntimeException e) {
+            V2Frame.count(g, "check_error:" + e.getClass().getSimpleName());
+            return -1;
+        }
     }
 
     /** The engine's enumeration names the asking seat as the activating player of every ability it reads
@@ -550,7 +589,8 @@ final class V2Opt {
 
     private static List<Built> listing0(Game g, Player p) {
         List<Map.Entry<SpellAbility, Way>> found = new ArrayList<>();
-        for (Card c : sources(g, p)) {
+        final List<Card> cards = sources(g, p);
+        for (Card c : cards) {
             List<SpellAbility> bases;
             try {
                 bases = c.getAllPossibleAbilities(p, true);
@@ -574,10 +614,46 @@ final class V2Opt {
             }
         }
         List<Built> built = new ArrayList<>();
+        V2Check.Board board = null;
+        if (!off("pay") && !found.isEmpty()) {
+            try {
+                board = V2Check.board(g, p, cards);
+            } catch (RuntimeException e) {
+                V2Frame.count(g, "check_error:" + e.getClass().getSimpleName());
+            }
+        }
+        Map<String, Boolean> open = new HashMap<>();
         for (Map.Entry<SpellAbility, Way> v : found) {
-            Built b = build(g, p, v.getKey(), true);
+            final SpellAbility sa = v.getKey();
+            Built b = build(g, p, sa, true);
             b.way = v.getValue();
+            if (!sa.isLandAbility()) {
+                sa.setActivatingPlayer(p);
+                if (!off("tgt")) {
+                    b.tgt = V2Check.targets(g, p, sa);
+                }
+                if (board != null) {
+                    b.pay = V2Check.pay(board, sa);
+                }
+                if (b.tgt != null) {
+                    b.shut = "tgt:" + b.tgt;
+                } else if (b.pay != null && b.pay.shut != null) {
+                    b.shut = "pay:" + b.pay.shut;
+                }
+                if (b.pay != null && b.pay.open != null) {
+                    V2Frame.count(g, "check_unread:" + b.pay.open);
+                }
+            }
+            open.merge(b.id + "|" + b.occ + "|" + b.cost, b.shut == null, Boolean::logicalOr);
             built.add(b);
+        }
+        // options the seat cannot tell apart are one option, which is open when any of them is
+        for (Built b : built) {
+            if (b.shut != null && open.get(b.id + "|" + b.occ + "|" + b.cost)) {
+                V2Frame.count(g, "check_twin_open");
+                b.shut = null;
+            }
+            V2Frame.count(g, b.shut == null ? "check_open" : "check_shut:" + b.shut);
         }
         return merge(g, built, false);
     }

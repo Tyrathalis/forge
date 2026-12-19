@@ -1,0 +1,249 @@
+package forge.ai.anvil;
+
+import java.util.List;
+
+import org.testng.AssertJUnit;
+import org.testng.annotations.Test;
+
+import forge.ai.AITest;
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.player.Player;
+import forge.game.zone.ZoneType;
+
+/**
+ * The listing's two tests (O-072; contracts 2.4.3 and 2.4.4): an option is closed only when its mana is shown to be
+ * out of reach or its required targets cannot be chosen, and is left open where the tests cannot tell.
+ */
+public class V2CheckTest extends AITest {
+
+    private static V2Opt.Built of(final Game game, final Player p, final Card host) {
+        V2Opt.Built found = null;
+        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
+            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility()) {
+                AssertJUnit.assertNull("one option of " + host, found);
+                found = b;
+            }
+        }
+        AssertJUnit.assertNotNull("the engine's play test passes " + host, found);
+        return found;
+    }
+
+    private Player seat(final Game game) {
+        return game.getPlayers().get(1);
+    }
+
+    @Test
+    public void tooFewLandsCloseACast() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 3, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:count", of(game, p, giant).shut);
+        AssertJUnit.assertTrue("a closed option is not listed", V2Opt.listing(game, p).isEmpty());
+    }
+
+    @Test
+    public void enoughLandsLeaveItOpen() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 4, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, giant);
+        AssertJUnit.assertNull(b.shut);
+        AssertJUnit.assertNull("the bound was applied", b.pay.open);
+        AssertJUnit.assertEquals(4, b.pay.need);
+        AssertJUnit.assertEquals(4, b.pay.have);
+    }
+
+    @Test
+    public void aTappedLandMakesNothing() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        final List<Card> lands = addCards("Mountain", 4, p);
+        lands.get(0).tap(true, null, null);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:count", of(game, p, giant).shut);
+    }
+
+    @Test
+    public void theWrongColourClosesACast() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Island", 4, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:colour", of(game, p, giant).shut);
+    }
+
+    @Test
+    public void aSourceThatCostsManaCountsForWhatItNets() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 2, p);
+        addCard("Izzet Signet", p);
+        // two lands and a Signet make three: one land pays for the Signet, which makes two
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:count", of(game, p, giant).shut);
+        addCards("Mountain", 1, p);
+        AssertJUnit.assertNull(of(game, p, giant).shut);
+    }
+
+    @Test
+    public void aSignetAloneCannotStart() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Izzet Signet", p);
+        final Card bolt = addCardToZone("Shock", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:count", of(game, p, bolt).shut);
+    }
+
+    @Test
+    public void aSacrificeOutletCountsEachCreature() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Ashnod's Altar", p);
+        addCards("Grizzly Bears", 2, p);
+        final Card jugger = addCardToZone("Juggernaut", p, ZoneType.Hand);
+        AssertJUnit.assertNull("two creatures make four colourless", of(game, p, jugger).shut);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("and no red", "pay:colour", of(game, p, giant).shut);
+    }
+
+    @Test
+    public void aTriggerOnATapAddsItsManaToEachSourceThatTaps() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Mana Flare", p);
+        addCards("Mountain", 1, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("one Mountain under Mana Flare makes two", "pay:count", of(game, p, giant).shut);
+        addCards("Mountain", 1, p);
+        final V2Opt.Built b = of(game, p, giant);
+        AssertJUnit.assertNull("and two make four", b.shut);
+        AssertJUnit.assertNull(b.pay.open);
+        AssertJUnit.assertEquals(4, b.pay.have);
+    }
+
+    @Test
+    public void aReplacementOfProducedManaLeavesEveryCastOpen() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Contamination", p);
+        addCards("Mountain", 1, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, giant);
+        AssertJUnit.assertNull("the bound does not read what the mana becomes", b.shut);
+        AssertJUnit.assertEquals("board:replace", b.pay.open);
+    }
+
+    @Test
+    public void convokeIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Grizzly Bears", 4, p);
+        final Card stoke = addCardToZone("Stoke the Flames", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, stoke);
+        AssertJUnit.assertNull(b.shut);
+        AssertJUnit.assertEquals("keyword", b.pay.open);
+    }
+
+    @Test
+    public void aSpellWithNoTargetIsClosedAndWithOneIsOpen() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Forest", 1, p);
+        final Card growth = addCardToZone("Giant Growth", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("tgt:targets", of(game, p, growth).shut);
+        addCard("Grizzly Bears", game.getPlayers().get(0));
+        AssertJUnit.assertNull(of(game, p, growth).shut);
+    }
+
+    @Test
+    public void aKeywordCostsCountIsBoundedByWhatTheManaLeaves() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 5, p);
+        final Card chalice = addCardToZone("Everflowing Chalice", p, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility sa = chalice.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final forge.game.cost.Cost two = new forge.game.cost.Cost("2", false);
+        AssertJUnit.assertEquals("five lands pay a cost of two twice over a cost of nothing", 2,
+                V2Opt.most(game, p, sa, two));
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility cast = giant.getFirstSpellAbility();
+        cast.setActivatingPlayer(p);
+        AssertJUnit.assertEquals("and no times over a cost of four", 0, V2Opt.most(game, p, cast, two));
+        addCard("Contamination", p);
+        AssertJUnit.assertEquals("a board the bound does not read gives no maximum", -1,
+                V2Opt.most(game, p, cast, two));
+    }
+
+    @Test
+    public void aLandWithTwoAbilitiesIsTappedOnce() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Volcanic Island", p);
+        addCard("Island", p);
+        final Card clique = addCardToZone("Vendilion Clique", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, clique);
+        AssertJUnit.assertEquals("two lands make two mana, whatever each could make", "pay:count", b.shut);
+        AssertJUnit.assertEquals(2, b.pay.have);
+        final Card bolt = addCardToZone("Shock", p, ZoneType.Hand);
+        AssertJUnit.assertNull("and the dual land's red pays for a red spell", of(game, p, bolt).shut);
+    }
+
+    @Test
+    public void aCountedAmountIsReadAndAnAmountNotReadLeavesEveryCastOpen() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Gaea's Cradle", p);
+        addCards("Grizzly Bears", 3, p);
+        final Card giant = addCardToZone("Juggernaut", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, giant);
+        AssertJUnit.assertEquals("three creatures make three", "pay:count", b.shut);
+        AssertJUnit.assertEquals(3, b.pay.have);
+        final Card colossus = addCardToZone("Darksteel Colossus", p, ZoneType.Hand);
+        addCard("Bloom Tender", p).setSickness(false);
+        AssertJUnit.assertNull("four creatures make four", of(game, p, giant).shut);
+        final V2Opt.Built open = of(game, p, colossus);
+        AssertJUnit.assertNull("a source whose amount is not its script's leaves the cast open", open.shut);
+        AssertJUnit.assertEquals("board:amount", open.pay.open);
+    }
+
+    @Test
+    public void aFilterLandAloneMakesOnlyItsColourlessMana() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Mystic Gate", p);
+        final Card lions = addCardToZone("Savannah Lions", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("the filter needs a mana no other card makes", "pay:colour", of(game, p, lions).shut);
+        addCard("Forest", p);
+        AssertJUnit.assertNull("and with a second land it makes white", of(game, p, lions).shut);
+    }
+
+    @Test
+    public void aCostThatFallsByWhatTheCastSacrificesIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 3, p);
+        addCards("Grizzly Bears", 2, p);
+        final Card dargo = addCardToZone("Dargo, the Shipwrecker", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, dargo);
+        AssertJUnit.assertNull("seven mana less two for each creature sacrificed is three", b.shut);
+        AssertJUnit.assertEquals("x:cost", b.pay.open);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("and Dargo's own static leaves another card's cost read", "pay:count",
+                of(game, p, giant).shut);
+    }
+
+    @Test
+    public void floatingManaCounts() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 3, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:count", of(game, p, giant).shut);
+        p.getManaPool().addMana(new forge.game.mana.Mana((byte) forge.card.mana.ManaAtom.RED, giant, null, p));
+        AssertJUnit.assertNull(of(game, p, giant).shut);
+    }
+}

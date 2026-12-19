@@ -61,6 +61,9 @@ import forge.util.collect.FCollectionView;
  */
 public class V2Recorder extends PlayerControllerAi {
     private SpellAbility pending;
+    /** Why the listing's tests had closed the heuristic's last pick; null when they had not. */
+    private String pickedShut;
+    private static int shutStood;
 
     public V2Recorder(Game game, Player p, LobbyPlayer lp) {
         super(game, p, lp);
@@ -97,7 +100,7 @@ public class V2Recorder extends PlayerControllerAi {
             pending = null;
         }
         String obs = obs();
-        List<V2Opt.Built> opts = V2Opt.listing(getGame(), getPlayer());
+        List<V2Opt.Built> opts = V2Opt.listingAll(getGame(), getPlayer());
         List<SpellAbility> chosen;
         V2Probe.enterAll();     // the heuristic's own deliberation asks nothing, on whichever thread it runs
         try {
@@ -111,8 +114,17 @@ public class V2Recorder extends PlayerControllerAi {
         return chosen;
     }
 
-    private void priority(String obs, List<V2Opt.Built> opts, SpellAbility sa) {
+    /** `all` is the listing with what its two tests closed left in: the ask offers what is open, and a pick of
+     *  the heuristic among what is closed is counted, since a play that then stands shows a test closed a legal
+     *  option (the soundness count of O-072). */
+    private void priority(String obs, List<V2Opt.Built> all, SpellAbility sa) {
         Game g = getGame();
+        List<V2Opt.Built> opts = new ArrayList<>();
+        List<V2Opt.Built> shut = new ArrayList<>();
+        for (V2Opt.Built b : all) {
+            (b.shut == null ? opts : shut).add(b);
+        }
+        pickedShut = null;
         V2Ask a = new V2Ask("chooseSpellAbilityToPlay()", "one");
         a.priority = true;
         a.obs = obs;
@@ -131,8 +143,12 @@ public class V2Recorder extends PlayerControllerAi {
                 } catch (RuntimeException e) {
                     count("can_play_error");
                 }
+                int closed = V2Opt.indexOf(g, getPlayer(), shut, sa);
+                if (closed >= 0) {
+                    pickedShut = shut.get(closed).shut;
+                }
                 String kind = sa.isManaAbility() ? "stock_pick_mana" : refused ? "stock_pick_refused"
-                        : "stock_pick_unlisted";
+                        : closed >= 0 ? "stock_pick_shut:" + pickedShut : "stock_pick_unlisted";
                 V2Frame.note(g, kind, sa.getHostCard() + " in " + (sa.getHostCard() == null
                         || sa.getHostCard().getZone() == null ? null : sa.getHostCard().getZone().getZoneType())
                         + " | " + sa.getApi() + " | " + g.getPhaseHandler().getPhase() + " stack "
@@ -170,9 +186,11 @@ public class V2Recorder extends PlayerControllerAi {
         if (sa != pending) {
             // a second play from one answer of the heuristic: the priority ask it stands for
             count("extra_play");
-            priority(obs(), V2Opt.listing(g, getPlayer()), sa);
+            priority(obs(), V2Opt.listingAll(g, getPlayer()), sa);
         }
         pending = null;
+        final String wasShut = pickedShut;
+        pickedShut = null;
         V2Frame.openAction(g, getPlayer(), true);
         boolean failedBefore = getAi().hasFailedToCast(sa);
         boolean ok = false;
@@ -181,6 +199,15 @@ public class V2Recorder extends PlayerControllerAi {
         } finally {
             boolean failed = !failedBefore && getAi().hasFailedToCast(sa);
             V2Frame.closeAction(g, !failed, failed ? "not_played" : null);
+            if (wasShut != null) {
+                // the heuristic paid for, or aimed, what a test of the listing had closed
+                String what = sa.getHostCard() + " | " + V2Opt.trunc(String.valueOf(sa)) + " | cost "
+                        + sa.getPayCosts() + " | turn " + g.getPhaseHandler().getTurn();
+                V2Frame.note(g, (failed ? "shut_pick_failed:" : "shut_pick_stood:") + wasShut, what);
+                if (!failed && shutStood++ < 40) {
+                    System.err.println("[v2-check] SHUT_STOOD " + wasShut + " | " + what);
+                }
+            }
         }
         return ok;
     }
@@ -292,7 +319,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max);
         }
-        return asks.chooseNumberForKeywordCost(sa, max,
+        return asks.chooseNumberForKeywordCost(sa, cost, max,
                 () -> super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max));
     }
 

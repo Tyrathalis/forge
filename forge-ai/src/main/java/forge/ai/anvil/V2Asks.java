@@ -672,7 +672,14 @@ final class V2Asks {
         return numberOf("chooseNumber(SpellAbility,String,List,Player)", sa, options, stock);
     }
 
-    int chooseNumberForKeywordCost(SpellAbility sa, int max, IntSupplier stock) {
+    /** The count of a keyword's cost: the engine gives no maximum, and the ask's is the most the seat's mana
+     *  can pay beside the ability's own cost, where the payability bound says (O-072). */
+    int chooseNumberForKeywordCost(SpellAbility sa, forge.game.cost.Cost cost, int max, IntSupplier stock) {
+        int most = V2Opt.most(g(), me(), sa, cost);
+        if (most >= 0 && most < max) {
+            count("number_bound");
+            max = most;
+        }
         return number(about(V2Ask.number("chooseNumberForKeywordCost(SpellAbility,Cost,KeywordInterface,String,int)", 0,
                 max), sa), stock);
     }
