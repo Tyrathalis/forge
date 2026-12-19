@@ -82,8 +82,9 @@ import forge.game.zone.ZoneType;
  * spells on the stack anything but a keyword known to leave the cost alone, and a spell whose own cost static
  * works only on the stack is left open too ("stack:coststatic"). And a spell whose cast puts the card in another
  * face (a half of a split card, an adventure, a back face, a bestowed Aura, a prototype) is read by neither test
- * ("face"): the listing sees the whole card's types and colours, and the engine reads the face alone. Beyond
- * that the target test takes the card where it is.
+ * ("face"): the listing sees the whole card's types and colours, and the engine reads the face alone. The target
+ * test holds the same two things on the card for its count. A target that only becomes legal once the spell is
+ * on the stack would still be missed; no card is known.
  * <p>
  * <b>The engine chooses targets before it reads the cost</b> (rule 601.2c before 601.2f), and a listing holds
  * none. A cost static whose amount is not a number is read only where it counts the battlefield or a card there
@@ -394,16 +395,21 @@ final class V2Check {
     private static final java.util.Set<String> PLAIN_WORDS = java.util.Set.of("Card", "Self", "You", "Opponent",
             "Player", "Activated", "Spell", "Static", "YouCtrl", "YouOwn", "OppCtrl", "OppOwn", "Other",
             "Permanent", "Historic", "token", "Colorless", "MultiColor", "MonoColor", "White", "Blue", "Black",
-            "Red", "Green", "Equip", "Loyalty", "ManaAbility", "IsCommander");
+            "Red", "Green", "Equip", "Loyalty", "ManaAbility", "IsCommander", "Active");
+    /** Words that read what the static's own card chose as it entered: fixed while that card is in play. */
+    private static final java.util.Set<String> CHOSEN_WORDS = java.util.Set.of("ChosenType", "NamedCard");
 
     /** Whether a word of a filter reads only what the card is: a type, a colour, an owner, a controller. */
-    private static boolean plainWord(String word) {
+    private static boolean plainWord(String word, Card source) {
         String w = word.trim();
         if (w.startsWith("!")) {
             w = w.substring(1);
         }
         if (w.isEmpty() || PLAIN_WORDS.contains(w) || w.startsWith("wasCast")) {
             return true;
+        }
+        if (CHOSEN_WORDS.contains(w)) {
+            return source != null && source.isInPlay();
         }
         if (w.startsWith("non") && w.length() > 3) {
             w = w.substring(3);
@@ -450,7 +456,7 @@ final class V2Check {
                 continue;
             }
             for (String word : v.split("[,+.]")) {
-                if (!plainWord(word)) {
+                if (!plainWord(word, st.getHostCard())) {
                     return true;
                 }
             }
@@ -475,7 +481,7 @@ final class V2Check {
                     continue;
                 }
                 for (String word : r.split("[+.]")) {
-                    if (!plainWord(word)) {
+                    if (!plainWord(word, part.getSourceCard())) {
                         return false;
                     }
                 }
@@ -750,17 +756,24 @@ final class V2Check {
      *  such a spell may spend both read the two (an independent review's cases, 12-18: Gravebreaker Lamia, Altar
      *  of the Lost). Both are put back as they were. */
     private static void pay0(Board b, SpellAbility sa, Pay out) {
+        asCast(sa, () -> {
+            pay1(b, sa, out);
+            return null;
+        });
+    }
+
+    /** Runs a read with a spell's card holding the zone it is cast from and the ability that casts it. */
+    private static <T> T asCast(SpellAbility sa, java.util.function.Supplier<T> read) {
         final Card host = sa.getHostCard();
         if (host == null || !sa.isSpell() || host.isInZone(ZoneType.Stack)) {
-            pay1(b, sa, out);
-            return;
+            return read.get();
         }
         final Zone from = host.getCastFrom();
         final SpellAbility cast = host.getCastSA();
         host.setCastFrom(host.getLastKnownZone());
         host.setCastSA(sa);
         try {
-            pay1(b, sa, out);
+            return read.get();
         } finally {
             host.setCastFrom(from);
             host.setCastSA(cast);
@@ -1169,6 +1182,10 @@ final class V2Check {
      * cast would narrow the count, so an ability that holds any is left open and counted.
      */
     static String targets(Game g, Player p, SpellAbility sa) {
+        return asCast(sa, () -> targets0(g, p, sa));
+    }
+
+    private static String targets0(Game g, Player p, SpellAbility sa) {
         try {
             if (sa.isLandAbility()) {
                 return null;
@@ -1184,7 +1201,8 @@ final class V2Check {
             // what a cast sets before or while it targets, and a count taken now would not hold: a value it
             // announces, and the targets an earlier cast left anywhere on the chain (a node reads the others')
             final Cost cost = sa.getPayCosts();
-            if (sa.hasParam("Announce") || (cost != null && cost.hasXInAnyCostPart())) {
+            if (sa.hasParam("Announce") || sa.hasParam("AnnounceType")
+                    || (cost != null && cost.hasXInAnyCostPart())) {
                 V2Frame.count(g, "tgt_open:x");
                 return null;
             }
