@@ -85,6 +85,11 @@ import forge.game.zone.ZoneType;
  * ("face"): the listing sees the whole card's types and colours, and the engine reads the face alone. Beyond
  * that the target test takes the card where it is.
  * <p>
+ * <b>The engine chooses targets before it reads the cost</b> (rule 601.2c before 601.2f), and a listing holds
+ * none. A cost static whose amount is not a number is read only where it counts the battlefield or a card there
+ * (and, for a reduction, a graveyard); one that counts the spell's targets, or anything else the cast sets, is
+ * not read, and the option stays open ("coststatic").
+ * <p>
  * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses now is
  * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
  * counters) is read now, and only on a board where no source's cost or effect, and no cost of the option,
@@ -360,10 +365,52 @@ final class V2Check {
         }
     }
 
-    /** A static that changes a cost by a number its payer chooses, or by what the ability targets: the listing
-     *  holds no target and asks no number, so the cost it would read is not the cost of the cast. */
+    /** A static that changes a cost by a number its payer chooses, by what the ability targets, or by an amount
+     *  the listing cannot count as the cast will: the listing holds no target and asks no number, so the cost
+     *  it would read is not the cost of the cast. */
     private static boolean costStaticUnread(StaticAbility st) {
-        return st.hasParam("UpTo") || st.hasParam("ValidTarget") || st.hasParam("UnlessValidTarget");
+        return st.hasParam("UpTo") || st.hasParam("ValidTarget") || st.hasParam("UnlessValidTarget")
+                || (counts(st) && !costCountedNow(st));
+    }
+
+    /** What a cost static's amount may be counted from and still be, in the listing, what the cast will count. */
+    private static final String[] COST_COUNTS = {"Count$Valid ", "Count$Party", "Count$CardPower",
+        "Count$CardCounters.", "Count$Devotion.", "Count$Domain", "Count$StartingPlayer", "Number$"};
+    /** What an amount must not read: what the cast sets before the engine reads the cost (its targets, a chosen
+     *  value, what was paid), the stack the spell will be on, and another amount this does not follow. */
+    private static final String[] COST_READS = {"Target", "Chosen", "Remembered", "Stack", "Spell", "Cast", "Paid",
+        "Optional", "Kick", "SVar", "Compare"};
+
+    /** Whether a counted cost static's amount is the same in the listing as in the cast. The engine chooses a
+     *  spell's targets before it reads the cost, so an amount counted from them is nothing in a listing and
+     *  something in the cast (an independent review's cases, 12-18: Battlefield Thaumaturge and Hinata,
+     *  Dawn-Crowned take {1} off for each target). An amount the engine counts from the spell itself (Relative,
+     *  AffectedX) is not read, and any other is read only where it is a count of the battlefield or of a card
+     *  there. A reduction may also count a graveyard: the cast can only take the spell out of one, which
+     *  makes the true reduction no larger. A raise may not, for the same reason turned round. */
+    private static boolean costCountedNow(StaticAbility st) {
+        final String amount = st.getParam("Amount");
+        if ("Undaunted".equals(amount)) {
+            return true;
+        }
+        if ("AffectedX".equals(amount) || st.hasParam("Relative")) {
+            return false;
+        }
+        final String expr = st.hasSVar(amount) ? st.getSVar(amount) : null;
+        if (expr == null || expr.isEmpty()) {
+            return false;
+        }
+        for (String w : COST_READS) {
+            if (expr.contains(w)) {
+                return false;
+            }
+        }
+        for (String ok : COST_COUNTS) {
+            if (expr.startsWith(ok)) {
+                return true;
+            }
+        }
+        return !st.checkMode(StaticAbilityMode.RaiseCost) && expr.startsWith("Count$ValidGraveyard ");
     }
 
     private static Source source(Board b, Card host, SpellAbility ma) {

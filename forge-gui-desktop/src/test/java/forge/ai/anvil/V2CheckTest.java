@@ -230,7 +230,7 @@ public class V2CheckTest extends AITest {
         final Card dargo = addCardToZone("Dargo, the Shipwrecker", p, ZoneType.Hand);
         final V2Opt.Built b = of(game, p, dargo);
         AssertJUnit.assertNull("seven mana less two for each creature sacrificed is three", b.shut);
-        AssertJUnit.assertEquals("x:cost", b.pay.open);
+        AssertJUnit.assertEquals("an amount the engine counts from the spell itself", "coststatic", b.pay.open);
         final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
         AssertJUnit.assertEquals("and Dargo's own static leaves another card's cost read", "pay:count",
                 of(game, p, giant).shut);
@@ -373,6 +373,45 @@ public class V2CheckTest extends AITest {
         final Card fire = addCardToZone("Fire // Ice", p, ZoneType.Hand);
         final V2Opt.Built ice = face(game, p, fire, "Ice");
         AssertJUnit.assertNull("Ice is blue, and the Paladin's protection is from red", ice.shut);
+    }
+
+    /** A third round of the review, 12-18: the engine chooses a spell's targets before it reads the cost, and a
+     *  reduction counted from them was read as nothing. */
+    @Test
+    public void aReductionCountedFromTheSpellsTargetsIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Battlefield Thaumaturge", p);
+        final Card mountain = addCards("Mountain", 1, p).get(0);
+        addCard("Grizzly Bears", game.getPlayers().get(0));
+        final Card strike = addCardToZone("Lightning Strike", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, strike);
+        AssertJUnit.assertNull("it costs {R} at a creature beside the Thaumaturge", b.shut);
+        AssertJUnit.assertEquals("coststatic", b.pay.open);
+        AssertJUnit.assertFalse(mountain.isTapped());
+    }
+
+    @Test
+    public void aCommandersReductionForEachTargetIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Hinata, Dawn-Crowned", p);
+        addCards("Mountain", 1, p);
+        final Card strike = addCardToZone("Lightning Strike", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, strike);
+        AssertJUnit.assertNull("it costs {R} with one target beside Hinata", b.shut);
+        AssertJUnit.assertEquals("coststatic", b.pay.open);
+    }
+
+    @Test
+    public void aReductionCountedFromTheBattlefieldIsStillRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Island", 2, p);
+        final Card frogmite = addCardToZone("Frogmite", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("four mana, no artifact and two lands", "pay:count", of(game, p, frogmite).shut);
+        addCards("Ornithopter", 2, p);
+        AssertJUnit.assertNull("affinity for artifacts takes two off", of(game, p, frogmite).shut);
     }
 
 }
