@@ -1137,6 +1137,7 @@ final class ForkUndoMeasure {
     private static final int V2_ONLY = Integer.getInteger("anvil.v2.proof.only", 0);
     /** With them: the attempt is marked and undone with nothing played between. */
     private static final boolean V2_BARE = Boolean.getBoolean("anvil.v2.proof.markundo");
+    private static boolean bisecting;
     private static final int V2_DUMP = Integer.getInteger("anvil.v2.proof.dump", -1);
     /** At every nth marked action: the roads by which the walk reaches the cards a mark holds. */
     private static final int V2_ROADS = Integer.getInteger("anvil.v2.proof.roads", 0);
@@ -1294,14 +1295,18 @@ final class ForkUndoMeasure {
                     skipped++;
                     return SKIP;
                 }
-                // a bisection: this one attempt is played under a mark and undone, as the run it follows did
+                // a bisection: this one attempt is played under a mark and undone, as the run it follows did.
+                // Where the play stands here (the followed run refused it by an injection), it is refused at
+                // its end
+                bisecting = true;
                 if (V2_ASKS) {
                     System.err.println("[v2-attempt] " + idx + " candidate " + candidates + " at ask " + fresh + " "
                             + option + " " + sa.getHostCard() + " | " + sa);
                 }
             }
             marked++;
-            planMode = NONE;
+            planMode = bisecting ? END : NONE;
+            bisecting = false;
             planAt = null;
             through.clear();
             if (V2_PROOF.equals("inject") && marked % V2_EVERY == 0) {
@@ -1362,7 +1367,16 @@ final class ForkUndoMeasure {
         @Override
         public boolean stood(final Game g, final Player p) {
             if (planMode != END) {
-                return false;
+                if (planAt == null) {
+                    return false;
+                }
+                // The injection landed and the action stood all the same: the engine took the cancel for an
+                // answer (a charm with no mode chosen is cast with none) or caught the throw. The action stands
+                // on an answer the seat did not give and the other arm cannot follow, so it is refused here.
+                synchronized (V2P_FIELDS) {
+                    V2P_AT.merge("stood after " + planAt.replaceAll("depth \\d+ ", ""), 1, Integer::sum);
+                }
+                return true;
             }
             planAt = "end";
             synchronized (V2P_FIELDS) {
