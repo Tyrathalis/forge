@@ -212,7 +212,9 @@ final class V2Asks {
     void endVoid() {
         Game g = g();
         if (!"wire_void".equals(g.getAnvilCapReason())) {
-            count("wire_void:" + who.lost());
+            // by the kind of loss alone: what follows the first colon is the transport's own words
+            String how = String.valueOf(who.lost());
+            count("wire_void:" + (how.indexOf(':') < 0 ? how : how.substring(0, how.indexOf(':'))));
         }
         g.setAnvilCapReason("wire_void");
         if (!g.isGameOver()) {
