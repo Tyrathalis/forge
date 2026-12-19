@@ -198,7 +198,14 @@ public class V2Recorder extends PlayerControllerAi {
             ok = super.playChosenSpellAbility(sa);
         } finally {
             boolean failed = !failedBefore && getAi().hasFailedToCast(sa);
-            V2Frame.closeAction(g, !failed, failed ? "not_played" : null);
+            if (failed) {
+                // The engine returned the play to its owner by its own procedure, and no undo of ours ran: a tapped
+                // land or a mana ability's side effect can stand, and what the play showed stays shown. The mark
+                // says so, and the tracker is not put back (interface version 5, point 3; Anvil's registry O-169).
+                V2Frame.rollbackAction(g, "not_played");
+            } else {
+                V2Frame.closeAction(g, true, null);
+            }
             if (wasShut != null) {
                 // the heuristic paid for, or aimed, what a test of the listing had closed
                 String what = sa.getHostCard() + " | " + V2Opt.trunc(String.valueOf(sa)) + " | cost "
@@ -424,6 +431,14 @@ public class V2Recorder extends PlayerControllerAi {
     }
 
     @Override
+    public String chooseProtectionType(SpellAbility sa, List<String> choices) {
+        if (!live()) {
+            return super.chooseProtectionType(sa, choices);
+        }
+        return asks.chooseProtectionType(sa, choices, () -> super.chooseProtectionType(sa, choices));
+    }
+
+    @Override
     public String chooseSomeType(String kindOfType, SpellAbility sa, Collection<String> validTypes, boolean isOptional) {
         if (!live()) {
             return super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
@@ -589,7 +604,7 @@ public class V2Recorder extends PlayerControllerAi {
         if (!live()) {
             return super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
         }
-        return asks.assignCombatDamage(attacker, blockers, damageDealt, defender,
+        return V2Damage.record(asks, attacker, blockers, damageDealt, defender, overrideOrder,
                 () -> super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder));
     }
 

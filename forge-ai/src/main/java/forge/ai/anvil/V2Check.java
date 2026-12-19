@@ -731,6 +731,8 @@ final class V2Check {
         /** The units a caller wants counted beyond the cost's own (a number ask's maximum): a source is counted
          *  for as many activations as could matter. */
         int room;
+        /** With `room`, for a cost with X: the parts that need mana at the least X plus `room`; -1 where not read. */
+        int needFar = -1;
     }
 
     /** Whether `sa`, an option of the listing with its additional and optional costs chosen, can be paid. */
@@ -816,6 +818,24 @@ final class V2Check {
                 }
                 final int x = Math.max(0, AbilityUtils.getAnnouncementBounds(sa, "X").getMinimum());
                 toPay.setXManaCostPaid(x, sa.getXColor());
+                if (out.room > 0) {
+                    // the same cost at an X far out, where every reduction has something to come off: what the
+                    // least X needs can understate what a greater X needs by less than the X (a reduction of
+                    // generic mana with no generic mana to reduce)
+                    try {
+                        final ManaCostBeingPaid far = new ManaCostBeingPaid(mana);
+                        far.setXManaCostPaid(x + out.room, sa.getXColor());
+                        if (CostAdjustment.adjust(far, sa, p, new CardCollection(), true, false)) {
+                            int n = 0;
+                            for (ManaCostShard sh : far.getUnpaidShards()) {
+                                n += sh.isPhyrexian() ? 0 : 1;
+                            }
+                            out.needFar = n;
+                        }
+                    } catch (RuntimeException e) {
+                        out.needFar = -1;
+                    }
+                }
             }
             if (!CostAdjustment.adjust(toPay, sa, p, new CardCollection(), true, false)) {
                 out.open = "adjust";
@@ -843,15 +863,56 @@ final class V2Check {
                 }
             }
         }
-        final boolean tapsHost = base.hasTapCost();
-        final int most = Math.max(shards.size(), out.room);
-        // what the seat can make: a unit is the set of types it could be
         final List<Integer> units = new ArrayList<>();
+        final int reach = units(b, sa, host, base.hasTapCost(), Math.max(shards.size(), out.room), null, units);
+        out.have = units.size();
+        out.reach = reach;
+        if (shards.isEmpty()) {
+            return;
+        }
+        // too few once each source's own mana cost is taken off
+        if (reach < shards.size()) {
+            out.shut = "count";
+            return;
+        }
+        if (!covers(shards, units)) {
+            out.shut = "colour";
+        }
+    }
+
+    /**
+     * The units the seat can make for `sa`, added to `units`, each the set of types it could be: its floating
+     * mana, then each source's. Returns how many it can have at once, with what each source costs to activate
+     * taken off. `only`: a source that is to be used, so that no other way of tapping its card is counted.
+     */
+    private static int units(Board b, SpellAbility sa, Card host, boolean tapsHost, int most, Source only,
+            List<Integer> units) {
+        return units(b, sa, host, tapsHost, most, only, false, units);
+    }
+
+    /** `spent`: the source `only` has been used already, so no way of tapping its card is counted at all. */
+    private static int units(Board b, SpellAbility sa, Card host, boolean tapsHost, int most, Source only,
+            boolean spent, List<Integer> units) {
+        final Player p = b.p;
+        // what the seat can make: a unit is the set of types it could be
         int reach = 0;
+        // Mana that may not be spent on the option can still pay what a source costs to activate (a filter land
+        // paid with mana that casts no spell, registry O-182): each such unit, floating or to be made, is taken
+        // off every source's cost. That counts it once for each source, which can only leave more open.
+        int away = 0;
         for (Mana m : p.getManaPool()) {
             if (m.meetsManaRestrictions(sa) || !believed(m.getManaAbility())) {
                 units.add(m.getColor() & ALL);
                 reach++;
+            } else {
+                away++;
+            }
+        }
+        for (Source s : b.sources) {
+            for (int k = 0; k < s.parts.size() && away < 4096; k++) {
+                if (!s.parts.get(k).meetsManaRestrictions(sa) && believed(s.parts.get(k))) {
+                    away += s.units.get(k) * Math.max(1, Math.min(s.times, most));
+                }
             }
         }
         // each source's units for this option: its parts whose mana may be spent on it, as often as its cost allows
@@ -890,9 +951,12 @@ final class V2Check {
                 once += s.extra;
             }
             mine.add(u);
-            costs[i] = b.reducers || s.ma.hasParam("ReduceCost") ? 0 : s.costs;
+            costs[i] = b.reducers || s.ma.hasParam("ReduceCost") ? 0 : Math.max(0, s.costs - away);
             made[i] = Math.max(0, (once - costs[i]) * times);       // what it leaves once its own mana cost is paid
             use[i] = once > 0 && !(s.taps && tapsHost && s.host == host);   // the option taps its own card as a cost
+            if (only != null && (spent || only != s) && only.taps && s.taps && s.host == only.host) {
+                use[i] = false;         // its card is tapped another way, or is tapped already
+            }
             if (!use[i]) {
                 continue;
             }
@@ -954,18 +1018,50 @@ final class V2Check {
             }
             units.addAll(merged);
         }
-        out.have = units.size();
-        out.reach = reach;
+        return reach;
+    }
+
+    /**
+     * Whether what is left of a cost in payment can still be covered once `used` is the way its card is tapped
+     * (null: any way): the listing's bound, on the cost as it stands. True wherever the bound does not hold on
+     * this board, and true where nothing but mana is left to read.
+     */
+    static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used) {
+        return rest(b, sa, left, used, false);
+    }
+
+    /** A source that taps its card for one unit of mana and nothing else, at no cost in mana: what it does to a
+     *  cost can be read ahead, since the engine puts its one unit on one part. */
+    static boolean simple(Source s) {
+        return s.taps && s.costs == 0 && s.extra == 0 && !s.computed && !s.power && s.parts.size() == 1
+                && s.units.get(0) == 1 && s.masks.get(0).length == 1;
+    }
+
+    /** `spent`: `used` has paid its unit, `left` is the cost after it, and its card makes nothing more. */
+    static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used, boolean spent) {
+        if (b.wild != null || b.computed || b.power) {
+            return true;
+        }
+        final List<ManaCostShard> shards = new ArrayList<>();
+        for (ManaCostShard sh : left) {
+            if (sh == ManaCostShard.X) {
+                return true;
+            }
+            if (!sh.isPhyrexian()) {
+                shards.add(sh);
+            }
+        }
         if (shards.isEmpty()) {
-            return;
+            return true;
         }
-        // too few once each source's own mana cost is taken off
-        if (reach < shards.size()) {
-            out.shut = "count";
-            return;
-        }
-        if (!covers(shards, units)) {
-            out.shut = "colour";
+        try {
+            final Cost base = sa.getPayCosts();
+            final List<Integer> units = new ArrayList<>();
+            final int reach = units(b, sa, sa.getHostCard(), base != null && base.hasTapCost(), shards.size(), used,
+                    spent, units);
+            return reach >= shards.size() && covers(shards, units);
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 

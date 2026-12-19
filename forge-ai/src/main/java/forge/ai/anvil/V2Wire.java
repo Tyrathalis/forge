@@ -19,6 +19,16 @@ import forge.game.player.Player;
  *   a loss (a deadline's expiry, a stream that ended, another ask's answer, a count of records the server
  *   says it holds that is not the count sent), which voids the game. A loss ends the session, and the worker opens another before its next game.
  * A session holds one game at a time, and every seat of the game that the model plays answers through it.
+ *
+ * At interface version 5 the server's hello names the network it serves, and a game's record names a seat's
+ * generating network from it ({@link #network()}); and a game's close has a reply, the count of the game's records
+ * the server holds. A close comes to one of four things, each counted, and none of them voids the game (the
+ * user's ruling, 12-19: every answer of the game was the server's and the frame the worker wrote is whole):
+ *   confirmed, the server holds the worker's own count;
+ *   another count, the server holds more or fewer (a game it read no further after the fault `record`);
+ *   no reply inside the deadline an answer has;
+ *   the session lost, the close not sent or the stream ended before its reply.
+ * After the last two the stream is dropped, so that a late reply is never read on the next game.
  */
 public final class V2Wire implements V2Frame.Tap {
     /** The wire itself: gRPC in forge-gui-desktop, a stand-in in the tests. Every call blocks. */
@@ -32,8 +42,18 @@ public final class V2Wire implements V2Frame.Tap {
         /** An Ask and its Answer. `first` is the place of the first of `records` in the game's frame. */
         Reply ask(String gameId, long seq, byte[] records, long first);
 
-        /** GameClose. Returns null, or why the session is lost. */
-        String close(String gameId, byte[] records, long first);
+        /** GameClose and its Closed, waited for as an answer is. */
+        Closed close(String gameId, byte[] records, long first);
+
+        /** The network the server's hello named: the served iteration's name, "" where it named none. */
+        default String checkpoint() {
+            return "";
+        }
+
+        /** The SHA-256 of that iteration's manifest; "" for a server that holds no network. */
+        default String checkpointSha256() {
+            return "";
+        }
 
         /** Ends the session's stream, after a loss. */
         void drop();
@@ -64,6 +84,33 @@ public final class V2Wire implements V2Frame.Tap {
         }
     }
 
+    /** What came of a close. `lost`: why the session is lost (the close was not sent, the stream ended, another
+     *  message came in the reply's place). `late`: no reply inside the deadline. Else `held` is the count of the
+     *  game's records the server holds once it has taken the close. */
+    public static final class Closed {
+        public String lost;
+        public boolean late;
+        public long held;
+
+        public static Closed lost(String why) {
+            Closed c = new Closed();
+            c.lost = why;
+            return c;
+        }
+
+        public static Closed late() {
+            Closed c = new Closed();
+            c.late = true;
+            return c;
+        }
+
+        public static Closed held(long held) {
+            Closed c = new Closed();
+            c.held = held;
+            return c;
+        }
+    }
+
     private final Transport transport;
     private final String name;
     private final ByteArrayOutputStream pending = new ByteArrayOutputStream(1 << 16);
@@ -76,9 +123,15 @@ public final class V2Wire implements V2Frame.Tap {
     private String lost;
     private boolean session;
     private int lostGames;
-    private int lostCloses;
+    private int closesConfirmed;
+    private int closesDiffer;
+    private int closesLate;
+    private int closesLost;
+    /** The network the session's server serves, from its hello; null where the hello named none. */
+    private volatile String network;
 
-    /** `name`: what a game's record names as the generating network of a seat this session answers. */
+    /** `name`: what a game's record names as the generating network of a seat this session answers, where the
+     *  server's hello names none. */
     public V2Wire(Transport transport, String name) {
         this.transport = transport;
         this.name = name;
@@ -88,7 +141,22 @@ public final class V2Wire implements V2Frame.Tap {
     public String connect() {
         String err = transport.connect(V2Frame.INTERFACE_VERSION, V2Frame.SCHEMA_VERSION, V2Frame.CATALOGUE_SHA256);
         session = err == null;
+        if (session) {
+            String ckpt = transport.checkpoint();
+            String sha = transport.checkpointSha256();
+            network = ckpt == null || ckpt.isEmpty() ? null : sha == null || sha.isEmpty() ? ckpt : ckpt + "@" + sha;
+        }
         return err;
+    }
+
+    /**
+     * What a game's record names as the generating network of a seat this session answers (the record's `ckpt`):
+     * "<checkpoint>@<checkpoint_sha256>" from the hello of the session the game is played on, the checkpoint
+     * alone where the server sent no hash (one that holds no network names itself), and the worker's own name
+     * where the hello named nothing.
+     */
+    public String network() {
+        return network != null ? network : name;
     }
 
     public boolean ready() {
@@ -108,11 +176,26 @@ public final class V2Wire implements V2Frame.Tap {
         return lostGames;
     }
 
-    /** The games whose last records could not be sent. Such a game stands: every answer of it was the
-     *  server's, and the frame the worker wrote is whole. The wire has no reply to a close, so a close that
-     *  was sent into a stream already ending is not in this count. */
-    public int lostCloses() {
-        return lostCloses;
+    /** The closes the server answered with the worker's own count of the game's records. */
+    public int closesConfirmed() {
+        return closesConfirmed;
+    }
+
+    /** The closes the server answered with another count: it holds more or fewer of the game's records than the
+     *  worker wrote. Such a game stands. */
+    public int closesDiffer() {
+        return closesDiffer;
+    }
+
+    /** The closes that had no reply inside the deadline. Such a game stands. */
+    public int closesLate() {
+        return closesLate;
+    }
+
+    /** The closes whose session was lost: the close could not be sent, or the stream ended before its reply.
+     *  Such a game stands: every answer of it was the server's, and the frame the worker wrote is whole. */
+    public int closesLost() {
+        return closesLost;
     }
 
     /** Between games: a session whose stream has ended while the worker was not asking is ended here, so that
@@ -174,14 +257,32 @@ public final class V2Wire implements V2Frame.Tap {
     @Override
     public synchronized void end() {
         if (gameId != null && opened && lost == null) {
-            String err = transport.close(gameId, pending.toByteArray(), sent);
-            if (err != null) {
-                lostCloses++;
-                System.err.println("[v2-wire] game " + gameId + ": its close was not sent (" + err + ")");
+            // the worker's own count of the game's records: what it has sent and what the close carries
+            final long wrote = sent + pendingRecords;
+            Closed c = transport.close(gameId, pending.toByteArray(), sent);
+            if (c == null) {
+                c = Closed.lost("no reply from the transport");
+            }
+            if (c.lost != null || c.late) {
+                if (c.late) {
+                    closesLate++;
+                    System.err.println("[v2-wire] game " + gameId + ": its close had no reply in time; the game stands");
+                } else {
+                    closesLost++;
+                    System.err.println("[v2-wire] game " + gameId + ": its close was lost with the session ("
+                            + c.lost + "); the game stands");
+                }
+                // the stream is dropped, so that a reply that comes late is never read in another game
                 if (session) {
                     session = false;
                     transport.drop();
                 }
+            } else if (c.held != wrote) {
+                closesDiffer++;
+                System.err.println("[v2-wire] game " + gameId + ": the server holds " + c.held
+                        + " of its records and the worker wrote " + wrote + "; the game stands");
+            } else {
+                closesConfirmed++;
             }
         }
         gameId = null;
@@ -286,9 +387,10 @@ public final class V2Wire implements V2Frame.Tap {
             return "model";
         }
 
+        /** The network the session's server named in its hello, read when the game's record is written. */
         @Override
         public String name() {
-            return name;
+            return network();
         }
 
         /** The server draws each answer from the ask's own place, so an undone action leaves the seat no state

@@ -3,7 +3,6 @@ package forge.ai.anvil;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,7 +31,11 @@ import forge.trackable.TrackableObject;
  *
  * A record names engine ids and is not yet what a seat may read: which seats see each identity is the
  * hidden-card tracker's to add (v2-interface.md). A collection with no order of its own is written in the
- * order of its written members, so that one game is one frame.
+ * order of its members' ids (a card by its id, a seat by its number; anything else by its written text), so
+ * that one game is one frame. Three fields the engine declares as lists are filled from sets and are ordered
+ * the same way (V2Bus.SET_FIELDS says where each comes from).
+ *
+ * This is the subscriber of the old store (Obs, -Danvil.v2.ev=1). The v2 frame's is V2Bus.
  */
 final class V2Events {
     static final boolean ENABLED = "1".equals(System.getProperty("anvil.v2.ev"));
@@ -58,7 +61,9 @@ final class V2Events {
                     }
                     first = false;
                     f.append('"').append(part.getName()).append("\":");
-                    ref(f, part.getAccessor().invoke(ev), 0);
+                    String kind = ev.getClass().getSimpleName();
+                    ref(f, part.getAccessor().invoke(ev), 0, V2Bus.SET_FIELDS.contains(
+                            (kind.startsWith("GameEvent") ? kind.substring(9) : kind) + "." + part.getName()));
                 }
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -70,7 +75,33 @@ final class V2Events {
         Obs.ev(g, kind.startsWith("GameEvent") ? kind.substring(9) : kind, count++, f);
     }
 
-    private void ref(StringBuilder f, Object v, int depth) {
+    private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile("^\\[?\\{\"(e|pi)\":(-?\\d+)\\}");
+
+    /** Members in the order of the frame's ids: a seat before a card, each by its number, then by text. */
+    private static void inOrder(List<String> parts) {
+        parts.sort((a, b) -> {
+            java.util.regex.Matcher ma = ID.matcher(a);
+            java.util.regex.Matcher mb = ID.matcher(b);
+            boolean fa = ma.find();
+            boolean fb = mb.find();
+            if (fa && fb) {
+                int ra = ma.group(1).equals("pi") ? 0 : 1;
+                int rb = mb.group(1).equals("pi") ? 0 : 1;
+                if (ra != rb) {
+                    return Integer.compare(ra, rb);
+                }
+                int c = Long.compare(Long.parseLong(ma.group(2)), Long.parseLong(mb.group(2)));
+                if (c != 0) {
+                    return c;
+                }
+            } else if (fa != fb) {
+                return fa ? -1 : 1;
+            }
+            return a.compareTo(b);
+        });
+    }
+
+    private void ref(StringBuilder f, Object v, int depth, boolean set) {
         if (v == null) {
             f.append("null");
         } else if (v instanceof CardView) {
@@ -94,30 +125,30 @@ final class V2Events {
             String s = String.valueOf(v);
             f.append(Obs.q(s.length() > 120 ? s.substring(0, 120) : s));
         } else if (v instanceof Multimap && depth < 2) {
-            ref(f, ((Multimap<?, ?>) v).asMap(), depth);
+            ref(f, ((Multimap<?, ?>) v).asMap(), depth, true);
         } else if (v instanceof Map && depth < 2) {
             List<String> parts = new ArrayList<>();
             for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
                 StringBuilder one = new StringBuilder("[");
-                ref(one, e.getKey(), depth + 1);
+                ref(one, e.getKey(), depth + 1, false);
                 one.append(',');
-                ref(one, e.getValue(), depth + 1);
+                ref(one, e.getValue(), depth + 1, false);
                 parts.add(one.append(']').toString());
             }
-            if (!(v instanceof SortedMap || v instanceof LinkedHashMap || v instanceof ImmutableMap)) {
-                Collections.sort(parts);
+            if (set || !(v instanceof SortedMap || v instanceof LinkedHashMap || v instanceof ImmutableMap)) {
+                inOrder(parts);
             }
             f.append('[').append(String.join(",", parts)).append(']');
         } else if (v instanceof Collection && depth < 3) {
             List<String> parts = new ArrayList<>();
             for (Object o : (Collection<?>) v) {
                 StringBuilder one = new StringBuilder();
-                ref(one, o, depth + 1);
+                ref(one, o, depth + 1, false);
                 parts.add(one.toString());
             }
-            if (!(v instanceof List || v instanceof SortedSet || v instanceof LinkedHashSet
+            if (set || !(v instanceof List || v instanceof SortedSet || v instanceof LinkedHashSet
                     || v instanceof ImmutableCollection)) {
-                Collections.sort(parts);
+                inOrder(parts);
             }
             f.append('[').append(String.join(",", parts)).append(']');
         } else {

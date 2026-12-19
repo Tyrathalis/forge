@@ -15,6 +15,8 @@ import org.testng.annotations.Test;
 import forge.anvil.V2GrpcTransport;
 import forge.anvil.bridge.v2.Answer;
 import forge.anvil.bridge.v2.Ask;
+import forge.anvil.bridge.v2.Closed;
+import forge.anvil.bridge.v2.GameClose;
 import forge.anvil.bridge.v2.FaultReason;
 import forge.anvil.bridge.v2.Picks;
 import forge.anvil.bridge.v2.Sampling;
@@ -32,7 +34,8 @@ import io.grpc.stub.StreamObserver;
  * that is scripted in the test, and the gRPC transport on a scripted server. What is pinned: an ask carries
  * every record of the frame since the last message and the cursor counts them; a fault is no loss and a loss is
  * no fault; a reply the ask does not take is the fault `invalid_reply`; and an answer that comes after its
- * deadline is never read as the answer to another ask.
+ * deadline is never read as the answer to another ask. At interface version 5: a game's record names the network
+ * the server's hello named, and a close has a reply whose four outcomes are counted apart and void no game.
  */
 public class V2WireTest {
 
@@ -56,8 +59,22 @@ public class V2WireTest {
         boolean right = true;       // whether the reply's count is set to the true one
         boolean alive = true;
         String closeError;
+        boolean closeLate;
+        Long closeHeld;             // the count the reply to a close holds; null: the true one
+        String checkpoint = "";
+        String checkpointSha256 = "";
         int drops;
         int connects;
+
+        @Override
+        public String checkpoint() {
+            return checkpoint;
+        }
+
+        @Override
+        public String checkpointSha256() {
+            return checkpointSha256;
+        }
 
         @Override
         public String connect(final int iv, final int sv, final String catalogue) {
@@ -84,13 +101,18 @@ public class V2WireTest {
         }
 
         @Override
-        public String close(final String gameId, final byte[] records, final long first) {
+        public V2Wire.Closed close(final String gameId, final byte[] records, final long first) {
             if (closeError != null) {
-                return closeError;
+                return V2Wire.Closed.lost(closeError);
             }
-            sent.add("close:" + new String(records, StandardCharsets.UTF_8));
+            final String text = new String(records, StandardCharsets.UTF_8);
+            sent.add("close:" + text);
             firsts.add(first);
-            return null;
+            if (closeLate) {
+                return V2Wire.Closed.late();
+            }
+            return V2Wire.Closed.held(closeHeld != null ? closeHeld
+                    : first + (text.isEmpty() ? 0 : text.split("\n").length));
         }
 
         @Override
@@ -155,6 +177,83 @@ public class V2WireTest {
                 List.of(1L, 3L, 5L), t.firsts);
         AssertJUnit.assertNull(w.lost());
         AssertJUnit.assertTrue(w.ready());
+        AssertJUnit.assertEquals("the server holds the seven records the worker wrote", 1, w.closesConfirmed());
+    }
+
+    /** Interface version 5, point 24: a close has a reply, and what comes of it is one of four things, each
+     *  counted and none of them the game's loss (the user's ruling: a game whose close could not be confirmed
+     *  stands, and is counted). */
+    @Test
+    public void aCloseIsConfirmedOrCountedAsOneOfThreeOtherThingsAndTheGameStands() {
+        final Scripted t = new Scripted();
+        final V2Wire w = new V2Wire(t, "test");
+        AssertJUnit.assertNull(w.connect());
+        // confirmed, another count, no reply in time, the session lost
+        final int[][] want = {{1, 0, 0, 0}, {1, 1, 0, 0}, {1, 1, 1, 0}, {1, 1, 1, 1}};
+        for (int game = 0; game < 4; game++) {
+            if (!w.ready()) {
+                AssertJUnit.assertNull(w.connect());
+            }
+            t.closeHeld = game == 1 ? Long.valueOf(2) : null;
+            t.closeLate = game == 2;
+            t.closeError = game == 3 ? "stream: gone" : null;
+            w.start("g" + game);
+            w.wrote(line("{\"k\":\"game\"}"));
+            w.wrote(line("{\"k\":\"dec\",\"s\":0}"));
+            t.next = picks(1);
+            AssertJUnit.assertEquals(List.of(1), w.seat().answer(null, null, ask("one", 3), 0));
+            w.wrote(line("{\"k\":\"ret\",\"s\":0}"));
+            w.wrote(line("{\"k\":\"end\"}"));
+            w.end();
+            AssertJUnit.assertNull("game " + game + " stands", w.lost());
+            AssertJUnit.assertEquals("game " + game, want[game][0], w.closesConfirmed());
+            AssertJUnit.assertEquals("game " + game, want[game][1], w.closesDiffer());
+            AssertJUnit.assertEquals("game " + game, want[game][2], w.closesLate());
+            AssertJUnit.assertEquals("game " + game, want[game][3], w.closesLost());
+            // a count that differs leaves the stream in step; a reply that did not come may come late, and a
+            // lost session is lost, so the next game is played on a new one
+            AssertJUnit.assertEquals("game " + game, game < 2, w.ready());
+        }
+        AssertJUnit.assertEquals(0, w.lostGames());
+        AssertJUnit.assertEquals("the stream was dropped after the late reply and after the loss", 2, t.drops);
+    }
+
+    /** A game the server read no further (its fault `record`) is closed with the records it did not take: the
+     *  server answers with what it held, the counts differ, and the close is counted so. */
+    @Test
+    public void theCloseOfAGameTheServerReadNoFurtherIsCountedAsAnotherCount() {
+        final Scripted t = new Scripted();
+        final V2Wire w = game(t);
+        w.wrote(line("{\"k\":\"dec\",\"s\":0}"));
+        t.next = fault("record");
+        AssertJUnit.assertNull(w.seat().answer(null, null, ask("one", 3), 0));
+        w.wrote(line("{\"k\":\"ret\",\"s\":0}"));
+        w.wrote(line("{\"k\":\"end\"}"));
+        t.closeHeld = 1L;       // the game record alone
+        w.end();
+        AssertJUnit.assertEquals(1, w.closesDiffer());
+        AssertJUnit.assertEquals(0, w.closesConfirmed());
+        AssertJUnit.assertNull(w.lost());
+        AssertJUnit.assertTrue(w.ready());
+    }
+
+    /** Interface version 5, point 23: the game record's `ckpt` of a wire seat is the network the server's hello
+     *  named, with its hash; the worker's own name only where the hello names none. */
+    @Test
+    public void aSeatsNetworkIsTheOneTheServersHelloNamed() {
+        final Scripted t = new Scripted();
+        final V2Wire w = new V2Wire(t, "from-the-command-line");
+        AssertJUnit.assertNull(w.connect());
+        AssertJUnit.assertEquals("a hello that names nothing", "from-the-command-line", w.seat().name());
+        t.checkpoint = "fit-a/iter-0003";
+        t.checkpointSha256 = "5f0c".repeat(16);
+        AssertJUnit.assertNull(w.connect());
+        AssertJUnit.assertEquals("fit-a/iter-0003@" + "5f0c".repeat(16), w.seat().name());
+        t.checkpoint = "replay:run-7";
+        t.checkpointSha256 = "";
+        AssertJUnit.assertNull(w.connect());
+        AssertJUnit.assertEquals("a server that holds no network names itself and sends no hash", "replay:run-7",
+                w.seat().name());
     }
 
     @Test
@@ -219,7 +318,7 @@ public class V2WireTest {
         w.wrote(line("{\"k\":\"end\"}"));
         w.end();
         AssertJUnit.assertNull("every answer of the game was the server's: it stands", w.lost());
-        AssertJUnit.assertEquals(1, w.lostCloses());
+        AssertJUnit.assertEquals(1, w.closesLost());
         AssertJUnit.assertEquals(0, w.lostGames());
         AssertJUnit.assertFalse("the session is over all the same", w.ready());
 
@@ -312,6 +411,9 @@ public class V2WireTest {
     private V2GrpcTransport transport;
     private final ScheduledExecutorService later = Executors.newSingleThreadScheduledExecutor();
 
+    /** What the scripted server does with a close; null: it answers with the count a whole game has. */
+    private BiConsumer<GameClose, StreamObserver<ServerMsg>> onClose;
+
     private V2GrpcTransport serve(final String catalogue, final BiConsumer<Ask, StreamObserver<ServerMsg>> onAsk)
             throws Exception {
         final SeatBridgeGrpc.SeatBridgeImplBase svc = new SeatBridgeGrpc.SeatBridgeImplBase() {
@@ -326,11 +428,18 @@ public class V2WireTest {
                         } else if (msg.hasHello()) {
                             resp.onNext(ServerMsg.newBuilder().setHello(ServerHello.newBuilder()
                                     .setInterfaceVersion(msg.getHello().getInterfaceVersion())
-                                    .setCatalogueSha256(catalogue).setDefaultDeadlineMs(300)).build());
+                                    .setCatalogueSha256(catalogue).setDefaultDeadlineMs(300)
+                                    .setCheckpoint("fit-a/iter-0003").setCheckpointSha256("ab".repeat(32))).build());
                         } else if (msg.hasPing()) {
                             resp.onNext(ServerMsg.newBuilder().setPing(msg.getPing()).build());
                         } else if (msg.hasAsk()) {
                             onAsk.accept(msg.getAsk(), resp);
+                        } else if (msg.hasGameClose() && onClose != null) {
+                            onClose.accept(msg.getGameClose(), resp);
+                        } else if (msg.hasGameClose()) {
+                            final GameClose c = msg.getGameClose();
+                            resp.onNext(ServerMsg.newBuilder().setClosed(Closed.newBuilder().setGameId(c.getGameId())
+                                    .setHeld(c.getFirst() + c.getRecords().toStringUtf8().split("\n").length)).build());
                         }
                     }
 
@@ -352,6 +461,7 @@ public class V2WireTest {
 
     @AfterMethod
     public void tearDown() throws Exception {
+        onClose = null;
         if (transport != null) {
             transport.shutdown();
             transport = null;
@@ -374,7 +484,7 @@ public class V2WireTest {
         final V2GrpcTransport t = serve("cat", (ask, resp) -> resp.onNext(ask.getSeq() == 0 ? answer(ask, 2)
                 : ServerMsg.newBuilder().setAnswer(Answer.newBuilder().setGameId(ask.getGameId())
                         .setSeq(ask.getSeq()).setFault(FaultReason.MODEL_ERROR).setHeld(9)).build()));
-        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
         AssertJUnit.assertNull(t.open("g0", line("{}")));
         final V2Wire.Reply r = t.ask("g0", 0, line("{}"), 1);
         AssertJUnit.assertNull(r.lost);
@@ -392,7 +502,7 @@ public class V2WireTest {
     @Test
     public void aStreamIsAliveWhileItsServerAnswersAPingAndNotAfter() throws Exception {
         final V2GrpcTransport t = serve("cat", (ask, resp) -> resp.onNext(answer(ask, 1)));
-        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
         AssertJUnit.assertTrue(t.alive());
         AssertJUnit.assertTrue(t.alive());
         AssertJUnit.assertEquals("a ping leaves nothing an ask would read", List.of(1),
@@ -405,7 +515,7 @@ public class V2WireTest {
     @Test
     public void aServerWithAnotherCatalogueGivesNoSession() throws Exception {
         final V2GrpcTransport t = serve("cat", (ask, resp) -> { });
-        final String err = t.connect(4, 4, "another");
+        final String err = t.connect(5, 5, "another");
         AssertJUnit.assertNotNull(err);
         AssertJUnit.assertTrue(err, err.contains("another catalogue"));
         AssertJUnit.assertNotNull("with no session nothing is sent", t.open("g0", line("{}")));
@@ -425,13 +535,13 @@ public class V2WireTest {
                 resp.onNext(answer(ask, 1));
             }
         });
-        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
         final V2Wire.Reply lost = t.ask("g0", 0, line("{}"), 1);
         AssertJUnit.assertNotNull(lost.lost);
         AssertJUnit.assertTrue(lost.lost, lost.lost.startsWith("deadline"));
         // the session's logic drops the stream on a loss and opens another for the next game
         t.drop();
-        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
         Thread.sleep(600);      // the late answer has been sent by now, on the stream that was dropped
         final V2Wire.Reply next = t.ask("g1", 5, line("{}"), 1);
         AssertJUnit.assertNull(next.lost);
@@ -448,13 +558,64 @@ public class V2WireTest {
                 resp.onError(Status.UNAVAILABLE.withDescription("going away").asRuntimeException());
             }
         });
-        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
         final V2Wire.Reply wrong = t.ask("g0", 0, line("{}"), 1);
         AssertJUnit.assertTrue(String.valueOf(wrong.lost), wrong.lost != null && wrong.lost.startsWith("desync"));
         t.drop();
-        AssertJUnit.assertNull(t.connect(4, 4, "cat"));
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
         final V2Wire.Reply ended = t.ask("g0", 1, line("{}"), 1);
         AssertJUnit.assertTrue(String.valueOf(ended.lost), ended.lost != null && ended.lost.startsWith("stream"));
         AssertJUnit.assertNotNull("a stream that has ended takes no more", t.open("g1", line("{}")));
+    }
+
+    /** Interface version 5, points 23 and 24, on the transport: the hello's network is kept, and a close waits
+     *  for its Closed inside the deadline an answer has. */
+    @Test
+    public void theHelloNamesTheNetworkAndACloseComesBackWithTheCountTheServerHolds() throws Exception {
+        final V2GrpcTransport t = serve(V2Frame.CATALOGUE_SHA256, (ask, resp) -> resp.onNext(answer(ask, 1)));
+        AssertJUnit.assertNull(t.connect(5, 5, V2Frame.CATALOGUE_SHA256));
+        AssertJUnit.assertEquals("fit-a/iter-0003", t.checkpoint());
+        AssertJUnit.assertEquals("ab".repeat(32), t.checkpointSha256());
+        AssertJUnit.assertNull(t.open("g0", line("{}")));
+        final V2Wire.Closed c = t.close("g0", "{}\n{}\n".getBytes(StandardCharsets.UTF_8), 1);
+        AssertJUnit.assertNull(c.lost);
+        AssertJUnit.assertFalse(c.late);
+        AssertJUnit.assertEquals(3, c.held);
+
+        final V2Wire w = new V2Wire(t, "test");
+        AssertJUnit.assertNull(w.connect());
+        AssertJUnit.assertEquals("fit-a/iter-0003@" + "ab".repeat(32), w.seat().name());
+        w.start("g1");
+        w.wrote(line("{\"k\":\"game\"}"));
+        w.wrote(line("{\"k\":\"end\"}"));
+        w.end();
+        AssertJUnit.assertEquals("a game no server was asked about is opened, closed and confirmed", 1,
+                w.closesConfirmed());
+        AssertJUnit.assertTrue(w.ready());
+    }
+
+    @Test
+    public void aCloseWithNoReplyInTimeIsLateAndOneWhoseStreamEndsOrAnswersAnotherGameIsLost() throws Exception {
+        final V2GrpcTransport t = serve("cat", (ask, resp) -> resp.onNext(answer(ask, 1)));
+        onClose = (close, resp) -> { };
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
+        AssertJUnit.assertNull(t.open("g0", line("{}")));
+        final V2Wire.Closed late = t.close("g0", line("{}"), 1);
+        AssertJUnit.assertTrue("the scripted server's deadline is 300 ms", late.late);
+        AssertJUnit.assertNull(late.lost);
+
+        t.drop();
+        onClose = (close, resp) -> resp.onNext(ServerMsg.newBuilder().setClosed(Closed.newBuilder()
+                .setGameId("another").setHeld(2)).build());
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
+        final V2Wire.Closed wrong = t.close("g1", line("{}"), 1);
+        AssertJUnit.assertTrue(String.valueOf(wrong.lost), wrong.lost != null && wrong.lost.startsWith("desync"));
+
+        t.drop();
+        onClose = (close, resp) -> resp.onError(Status.UNAVAILABLE.withDescription("going away").asRuntimeException());
+        AssertJUnit.assertNull(t.connect(5, 5, "cat"));
+        final V2Wire.Closed ended = t.close("g2", line("{}"), 1);
+        AssertJUnit.assertTrue(String.valueOf(ended.lost), ended.lost != null && ended.lost.startsWith("stream"));
+        AssertJUnit.assertFalse(ended.late);
     }
 }

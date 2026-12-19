@@ -1,0 +1,575 @@
+package forge.ai.anvil;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+import forge.card.ColorSet;
+import forge.card.MagicColor;
+import forge.card.mana.ManaAtom;
+import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
+import forge.game.Game;
+import forge.game.GameActionUtil;
+import forge.game.card.Card;
+import forge.game.card.CardCollection;
+import forge.game.card.CardCollectionView;
+import forge.game.mana.Mana;
+import forge.game.mana.ManaConversionMatrix;
+import forge.game.mana.ManaCostBeingPaid;
+import forge.game.mana.ManaPool;
+import forge.game.player.PlaySpellAbility;
+import forge.game.player.Player;
+import forge.game.spellability.AbilityManaPart;
+import forge.game.spellability.SpellAbility;
+import forge.game.spellability.SpellAbilityStackInstance;
+
+/**
+ * The model's seat pays mana as a person does (v2 interface, version 5, points 13 to 16): one ask for each source,
+ * on the engine's own road for a person's payment ({@code applyManaToCost}). A source is a mana ability the seat
+ * may activate that makes mana some unpaid part of the cost takes, floating mana of one colour, or life for a
+ * part that life may pay. The engine puts the mana on the cost's parts, as it does for a person. There is no
+ * cancel: a payment with no source left fails, and where it is the payment of an action the seat chose, the
+ * action is undone and the option closed, as after any refusal.
+ *
+ * This is the screenless twin of forge-gui's {@code InputPayMana} and {@code InputPayManaOfCostPayment}; where it
+ * differs from them it says so.
+ */
+final class V2Pay {
+    /** The asks are filed under the callback the engine asks for a payment by; its one caller of
+     *  {@code applyManaToCost} makes one invocation of either one invocation of the other. */
+    static final String CB = "payManaCost(ManaCost,CostPartMana,SpellAbility,String,ManaConversionMatrix,boolean)";
+    static final String CONVOKE =
+            "chooseCardsForConvokeOrImprovise(SpellAbility,ManaCost,CardCollectionView,boolean,boolean,Integer)";
+    static final String DELVE = "chooseCardsToDelve(int,CardCollection)";
+
+    /** Sources alike in everything the seat is shown are one option (point 14); off: one option a source. */
+    private static final boolean MERGE = !Boolean.getBoolean("anvil.v2.pay.nomerge");
+    /** A source is offered only while the bound of the listing's mana test says the rest can be covered (15). */
+    private static final boolean BOUND = !Boolean.getBoolean("anvil.v2.pay.nobound");
+
+    private V2Pay() {
+    }
+
+    private static final class Opt {
+        /** 'a': a mana ability; 'f': floating mana of a colour; 'l': life for a Phyrexian part; 'b': life for a
+         *  black part (a static that lets its player pay life for black mana). */
+        char kind;
+        SpellAbility ma;
+        byte color;
+        V2Opt.Built built;
+        String same;
+        int n = 1;
+        String json;
+        /** For a source read ahead: the colours it may make that leave the rest of the cost coverable; 0, any. */
+        byte viable;
+    }
+
+    /**
+     * What is left of a cost once one unit of `color` from a card is put on it, by the engine's own choice of the
+     * part a colour pays ({@code ManaCostBeingPaid.getShardToPayByPriority}); null where the colour pays nothing.
+     * Mana of a card that is not snow pays no snow part.
+     */
+    private static List<ManaCostShard> after(ManaCostBeingPaid cost, byte color, ManaPool pool, boolean snow) {
+        final ManaCostBeingPaid sim = new ManaCostBeingPaid(cost);
+        final int kept = snow ? 0 : sim.getUnpaidShards(ManaCostShard.S);
+        if (kept > 0) {
+            sim.decreaseShard(ManaCostShard.S, kept);
+        }
+        if (sim.isPaid() || !sim.ai_payMana(MagicColor.toShortString(color), pool)) {
+            return null;
+        }
+        final List<ManaCostShard> left = new ArrayList<>(sim.getUnpaidShards());
+        for (int i = 0; i < kept; i++) {
+            left.add(ManaCostShard.S);
+        }
+        return left;
+    }
+
+    /** What is left of a cost, as identities: each part that is not generic as a symbol, then the generic count. */
+    static String need(ManaCostBeingPaid cost) {
+        StringBuilder sb = new StringBuilder("[");
+        int generic = 0;
+        for (ManaCostShard sh : cost.getUnpaidShards()) {
+            if (sh == ManaCostShard.GENERIC) {
+                generic++;
+                continue;
+            }
+            String name = sh.toString().replace("{", "").replace("}", "");
+            sb.append(sb.length() > 1 ? "," : "").append("{\"sy\":").append(Obs.q(name)).append(",\"sp\":\"mana\"}");
+        }
+        if (generic > 0) {
+            sb.append(sb.length() > 1 ? "," : "").append("{\"num\":").append(generic).append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    /** -Danvil.v2.pay.noahead: a simple source's unit is not read ahead (a diagnostic). */
+    static boolean ahead = !Boolean.getBoolean("anvil.v2.pay.noahead");
+
+    private static final String[] MANA_NAMES = {"W", "U", "B", "R", "G", "C"};
+
+    /** The mana abilities of a card that its player may activate now, with their alternative costs: forge-gui's
+     *  {@code InputPayMana.getAllManaAbilities}. */
+    private static List<SpellAbility> abilities(Card card, Player p) {
+        List<SpellAbility> out = new ArrayList<>();
+        for (SpellAbility ma : card.getManaAbilities()) {
+            out.add(ma);
+            out.addAll(GameActionUtil.getAlternativeCosts(ma, p, false));
+        }
+        out.removeIf(ma -> {
+            ma.setActivatingPlayer(p);
+            return !ma.canPlay(true);
+        });
+        return out;
+    }
+
+    /** What the seat is shown of a permanent beside which permanent it is; null where it is like no other: it is
+     *  not in play, something is attached to it or it to something, it is in combat, or the stack names it. */
+    private static String shown(Game g, Card c) {
+        if (!c.isInPlay() || c.hasCardAttachments() || c.getAttachedTo() != null || c.isFaceDown()) {
+            return null;
+        }
+        if (g.getCombat() != null && (g.getCombat().isAttacking(c) || g.getCombat().isBlocking(c))) {
+            return null;
+        }
+        for (SpellAbilityStackInstance si : g.getStack()) {
+            SpellAbility on = si.getSpellAbility();
+            if (on != null && on.getHostCard() == c) {
+                return null;
+            }
+            if (si.getTargetChoices() != null) {
+                for (Object t : si.getTargetChoices()) {
+                    if (t == c) {
+                        return null;
+                    }
+                }
+            }
+        }
+        forge.game.card.CardView v = c.getView();
+        if (v != null && ((v.getChosenColors() != null && !v.getChosenColors().isEmpty())
+                || (v.getChosenType() != null && !v.getChosenType().isEmpty())
+                || (v.getChosenType2() != null && !v.getChosenType2().isEmpty())
+                || (v.getChosenNumber() != null && !v.getChosenNumber().isEmpty()) || v.getChosenPlayer() != null
+                || (v.getChosenCards() != null && !v.getChosenCards().isEmpty())
+                || (v.getNamedCard() != null && !v.getNamedCard().isEmpty()))) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(64);
+        sb.append(V2Know.nameOf(c)).append('|').append(c.getController().getId()).append('|')
+                .append(c.getOwner().getId()).append('|').append(c.isToken() || c.isTokenCard() ? 't' : '-')
+                .append(c.isTapped() ? 'T' : '-').append(c.isSick() ? 's' : '-').append('|').append(c.getDamage());
+        if (c.isCreature()) {
+            sb.append('|').append(c.getNetPower()).append('/').append(c.getNetToughness());
+        }
+        sb.append('|').append(c.getCounters()).append('|').append(c.getType()).append('|')
+                .append(c.getKeywords()).append('|').append(c.getHiddenExtrinsicKeywords());
+        for (SpellAbility ab : c.getAllSpellAbilities()) {
+            sb.append('|').append(V2Opt.key(g, ab));
+        }
+        sb.append('|').append(c.getStaticAbilities().size()).append('|').append(c.getTriggers().size()).append('|')
+                .append(c.getReplacementEffects().size());
+        return sb.toString();
+    }
+
+    private static List<Opt> options(V2Controller seat, Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa,
+            int life, boolean effect, java.util.Set<SpellAbility> shut) {
+        final ManaPool pool = p.getManaPool();
+        final List<Opt> out = new ArrayList<>();
+        byte canUse = 0;
+        for (final byte color : ManaAtom.MANATYPES) {
+            if (cost.isAnyPartPayableWith(color, pool)) {
+                canUse |= color;
+            }
+        }
+        if (cost.isAnyPartPayableWith((byte) ManaAtom.GENERIC, pool)) {
+            canUse |= ManaAtom.GENERIC;
+        }
+        // floating mana, by colour: the pool spends the first of the colour that may be spent on this
+        for (int i = 0; i < ManaAtom.MANATYPES.length; i++) {
+            final byte color = ManaAtom.MANATYPES[i];
+            for (Mana m : pool) {
+                if (m.getColor() != color || !m.meetsManaRestrictions(sa)
+                        || !sa.allowsPayingWithShard(m.getSourceCard(), color)) {
+                    continue;
+                }
+                if (cost.isNeeded(m, pool)) {
+                    Opt o = new Opt();
+                    o.kind = 'f';
+                    o.color = color;
+                    o.json = V2Opt.sym("mana", MANA_NAMES[i]);
+                    out.add(o);
+                }
+                break;
+            }
+        }
+        // life, as a person pays it by choosing their own life total
+        if (p.canPayLife(life + 2, effect, sa)) {
+            if (cost.containsPhyrexianMana()) {
+                Opt o = new Opt();
+                o.kind = 'l';
+                o.json = V2Opt.lit("life");
+                out.add(o);
+            } else if (p.hasKeyword("PayLifeInsteadOf:B") && cost.hasAnyKind(ManaAtom.BLACK)) {
+                Opt o = new Opt();
+                o.kind = 'b';
+                o.json = V2Opt.lit("life");
+                out.add(o);
+            }
+        }
+        if (canUse == 0) {
+            return out;
+        }
+        final Card host = sa.getHostCard();
+        final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
+        final List<Card> cards = V2Opt.sources(g, p);
+        final List<Opt> sources = new ArrayList<>();
+        for (Card c : cards) {
+            if (c.getManaAbilities().isEmpty()) {
+                continue;
+            }
+            for (SpellAbility ma : abilities(c, p)) {
+                ma.setActivatingPlayer(p);
+                if (!ma.isManaAbilityFor(sa, canUse) || shut.contains(ma)) {
+                    continue;
+                }
+                // the ability paid for taps its own card as a cost: tapping it for mana leaves that cost unpaid
+                if (tapsHost && c == host && ma.getPayCosts() != null && ma.getPayCosts().hasTapCost()) {
+                    continue;
+                }
+                Opt o = new Opt();
+                o.kind = 'a';
+                o.ma = ma;
+                o.built = V2Opt.build(g, p, ma, false);
+                String shown = MERGE ? shown(g, c) : null;
+                String id = o.built.id;
+                int e = id.indexOf(",\"e\":");
+                o.same = shown == null ? null
+                        : (e < 0 ? id : id.substring(0, e)) + "|" + o.built.occ + "|" + o.built.cost + "|" + shown;
+                sources.add(o);
+            }
+        }
+        // the bound: a source after whose use the rest cannot be covered is not offered. Where it would close
+        // every source it is not believed, and all are offered.
+        if (BOUND && !sources.isEmpty()) {
+            final V2Check.Board b = V2Check.board(g, p, cards);
+            final List<ManaCostShard> left = cost.getUnpaidShards();
+            final List<Opt> open = new ArrayList<>();
+            for (Opt o : sources) {
+                V2Check.Source used = null;
+                for (V2Check.Source s : b.sources) {
+                    if (s.ma == o.ma) {
+                        used = s;
+                        break;
+                    }
+                }
+                boolean ok;
+                if (used != null && ahead && V2Check.simple(used)) {
+                    // its one unit goes on the part the engine picks for its colour: the rest is read after that,
+                    // colour by colour, and the colours that strand the rest are not made
+                    final int mask = used.masks.get(0)[0];
+                    byte viable = 0;
+                    try {
+                        for (final byte color : ManaAtom.MANATYPES) {
+                            if ((mask & color) == 0 || !cost.isAnyPartPayableWith(color, pool)) {
+                                continue;
+                            }
+                            final List<ManaCostShard> then = after(cost, color, pool, used.host.isSnow());
+                            if (then != null && V2Check.rest(b, sa, then, used, true)) {
+                                viable |= color;
+                            }
+                        }
+                        ok = viable != 0;
+                        o.viable = viable;
+                    } catch (RuntimeException e) {
+                        ok = V2Check.rest(b, sa, left, used);
+                    }
+                } else {
+                    ok = V2Check.rest(b, sa, left, used);
+                }
+                if (ok) {
+                    open.add(o);
+                } else {
+                    V2Frame.count(g, "pay_source_closed");
+                }
+            }
+            if (open.isEmpty() && out.isEmpty() && !V2Check.rest(b, sa, left, null)) {
+                // no source, and the whole of what is left cannot be covered by everything the seat can make:
+                // the payment ends here, before anything more is tapped for it
+                V2Frame.count(g, "pay_unpayable");
+                return out;
+            }
+            if (open.isEmpty()) {
+                V2Frame.count(g, "pay_bound_closed_all");
+                for (Opt o : sources) {
+                    o.viable = 0;
+                }
+            } else {
+                sources.retainAll(open);
+            }
+        }
+        // sources alike in everything the seat is shown are one option, which is the first of them
+        final Map<String, Opt> firsts = new LinkedHashMap<>();
+        for (Opt o : sources) {
+            Opt first = o.same == null ? null : firsts.get(o.same);
+            if (first != null) {
+                first.n++;
+                continue;
+            }
+            if (o.same != null) {
+                firsts.put(o.same, o);
+            }
+            out.add(o);
+        }
+        for (Opt o : out) {
+            if (o.kind == 'a') {
+                if (o.n > 1) {
+                    o.built.f = (o.built.f.isEmpty() ? "" : o.built.f + ",") + "\"n\":" + o.n;
+                    V2Frame.count(g, "pay_sources_merged");
+                }
+                o.json = o.built.json();
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Pays `cost` for `sa` from the seat's answers. `rest`: the heuristic pays what is left, which is what
+     * happens at a fault of a step (a step has no stock answer of its own) and in a game that is void.
+     */
+    static boolean pay(V2Controller seat, V2Asks asks, ManaCostBeingPaid cost, SpellAbility sa,
+            ManaConversionMatrix matrix, boolean effect, boolean marked, BooleanSupplier rest) {
+        final Player p = seat.getPlayer();
+        final Game g = seat.getGame();
+        final ManaPool pool = p.getManaPool();
+        if (matrix != null) {
+            pool.applyCardMatrix(matrix);
+        }
+        p.pushPaidForSA(sa);
+        sa.setManaCostBeingPaid(cost);
+        int life = 0;
+        int stalls = 0;
+        // a source whose activation the engine refused, or that put nothing toward the cost, is closed for the
+        // rest of this payment, as a refused action is closed for the rest of its priority
+        final java.util.Set<SpellAbility> shut = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        try (V2Asks.Call call = asks.call(CB)) {
+            while (!cost.isPaid()) {
+                if (matrix != null) {
+                    pool.applyCardMatrix(matrix);
+                }
+                final List<Opt> opts = options(seat, g, p, cost, sa, life, effect, shut);
+                if (opts.isEmpty() || stalls > 2) {
+                    V2Frame.count(g, opts.isEmpty() ? "pay_dead_end" : "pay_stalled");
+                    if (AUDIT) {
+                        audit(g, p, cost, sa, effect, opts.isEmpty() ? "dead_end" : "stalled");
+                    }
+                    if (marked) {
+                        return false;       // the action is undone and its option closed
+                    }
+                    // no mark stands (a payment at resolution): what was paid stays paid, so the heuristic pays
+                    // what is left where it can, and the seat's asks so far stand as a refused invocation
+                    asks.redo(call, "dead_end");
+                    V2Frame.count(g, "pay_rest_stock");
+                    final boolean ok = asks.asFault(() -> rest.getAsBoolean());
+                    if (!ok) {
+                        V2Frame.count(g, "pay_failed_unmarked");
+                    }
+                    return ok;
+                }
+                V2Ask a = asks.about(new V2Ask(CB, "one"), sa);
+                a.step = "source";
+                a.need = need(cost);
+                for (Opt o : opts) {
+                    a.opts.add(o.json);
+                }
+                final Opt o;
+                try {
+                    o = opts.get(asks.step(a).get(0));
+                } catch (V2Asks.StepFault e) {
+                    if (asks.lost()) {
+                        return asks.voided(() -> rest.getAsBoolean());
+                    }
+                    final String why = e.why == null ? "record" : e.why;
+                    asks.redo(call, "fault:" + why);
+                    asks.count("fault:" + CB + ":" + why);
+                    return asks.asFault(() -> rest.getAsBoolean());
+                }
+                final int before = cost.getUnpaidShards().size();
+                final int floating = pool.totalMana();
+                if (o.kind == 'f') {
+                    pool.tryPayCostWithColor(o.color, sa, cost, sa.getPayingMana());
+                } else if (o.kind == 'l') {
+                    if (cost.payPhyrexian()) {
+                        sa.setSpendPhyrexianMana(true);
+                        life += 2;
+                    }
+                } else if (o.kind == 'b') {
+                    cost.decreaseShard(ManaCostShard.BLACK, 1);
+                    life += 2;
+                } else {
+                    activate(seat, p, pool, cost, sa, o.ma, o.viable);
+                }
+                final boolean moved = cost.getUnpaidShards().size() < before || pool.totalMana() != floating;
+                if (!moved && o.kind == 'a') {
+                    shut.add(o.ma);
+                    V2Frame.count(g, "pay_source_refused");
+                }
+                stalls = moved || o.kind == 'a' ? 0 : stalls + 1;
+            }
+            if (life > 0) {
+                p.payLife(life, sa, effect);
+            }
+            return true;
+        } finally {
+            sa.setManaCostBeingPaid(null);
+            p.popPaidForSA();
+        }
+    }
+
+    /** A person's click on a source: the colours it may make are those the cost needs, its ability is played on
+     *  the engine's road, and its mana is put on the cost where the mana may be spent on it. */
+    /** A diagnostic (-Danvil.v2.pay.audit): whether the heuristic could pay what the seat's payment could not
+     *  go on with. It runs the heuristic's payment test, which may write the heuristic's memory, so a game
+     *  played with it on is no proof's game. */
+    private static final boolean AUDIT = Boolean.getBoolean("anvil.v2.pay.audit");
+    private static int printed;
+
+    private static void audit(Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa, boolean effect,
+            String what) {
+        boolean can;
+        try {
+            can = V2Opt.quiet(g, "pay_audit", () -> forge.ai.ComputerUtilMana.canPayManaCost(
+                    new ManaCostBeingPaid(cost), sa, p, effect));
+        } catch (RuntimeException e) {
+            V2Frame.count(g, "pay_audit:" + what + ":error");
+            return;
+        }
+        V2Frame.count(g, "pay_audit:" + what + (can ? ":heuristic_can" : ":heuristic_cannot"));
+        if (can && printed++ < 60) {
+            int untapped = 0;
+            final StringBuilder lands = new StringBuilder();
+            for (Card c : V2Opt.sources(g, p)) {
+                if (!c.getManaAbilities().isEmpty() && !c.isTapped()) {
+                    untapped++;
+                    lands.append(c.getName()).append("; ");
+                }
+            }
+            System.err.println("[v2 pay audit] " + what + " left=" + cost + " for " + sa.getHostCard() + " :: " + sa
+                    + " pool=" + p.getManaPool() + " untapped=" + untapped + " [" + lands + "]");
+        }
+    }
+
+    private static void activate(V2Controller seat, Player p, ManaPool pool, ManaCostBeingPaid cost, SpellAbility sa,
+            SpellAbility chosen, byte viable) {
+        byte canUse = 0;
+        byte needed = 0;
+        for (final byte color : ManaAtom.MANATYPES) {
+            if (cost.isAnyPartPayableWith(color, pool)) {
+                canUse |= color;
+            }
+            if (cost.needsColor(color, pool)) {
+                needed |= color;
+            }
+        }
+        if (cost.isAnyPartPayableWith((byte) ManaAtom.GENERIC, pool)) {
+            canUse |= ManaAtom.GENERIC;
+        }
+        final ColorSet colors = ColorSet.fromMask(0 == needed ? canUse : needed);
+        int produced = 0;
+        for (final byte color : ManaAtom.MANATYPES) {
+            if (chosen.canProduce(MagicColor.toShortString(color)) && colors.hasAnyColor(color)) {
+                produced |= color;
+            }
+        }
+        if (viable != 0 && (produced & viable) != 0) {
+            produced &= viable;         // of the colours the cost takes, those that leave the rest coverable
+        }
+        chosen.setManaExpressChoice(ColorSet.fromMask(produced));
+        if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
+            return;
+        }
+        for (AbilityManaPart part : chosen.getAllManaParts()) {
+            if (!part.meetsManaRestrictions(sa)) {
+                return;
+            }
+        }
+        pool.payManaFromAbility(sa, cost, chosen);
+    }
+
+    // ------------------------------------------------------------------
+    // what lowers a cost before it is paid
+
+    /** Convoke and improvise: a set of the cards that may be tapped, each then paying the part its colour pays
+     *  (a card of several colours the cost still takes is asked which, as a person is). A card whose colour pays
+     *  nothing that is left is not tapped. */
+    static Map<Card, ManaCostShard> convoke(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCost manaCost,
+            CardCollectionView untapped, boolean artifacts, boolean creatures, Integer maxReduction,
+            java.util.function.Supplier<Map<Card, ManaCostShard>> stock) {
+        final List<Card> can = new ArrayList<>();
+        for (Card c : untapped) {
+            can.add(c);
+        }
+        can.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
+        int max = Math.min(manaCost.getCMC(), can.size());
+        if (maxReduction != null) {
+            max = Math.min(max, maxReduction);
+        }
+        final Map<Card, ManaCostShard> out = new LinkedHashMap<>();
+        final List<Card> chosen;
+        try {
+            chosen = asks.set(CONVOKE, null, asks.obs(), can, 0, max, sa, null, false, V2Asks.<List<Card>>noStock());
+        } catch (V2Asks.StepFault e) {
+            return fault(asks, CONVOKE, e, stock);
+        }
+        final ManaCostBeingPaid left = new ManaCostBeingPaid(manaCost);
+        for (Card c : chosen) {
+            byte color;
+            if (artifacts) {
+                color = ManaCostShard.COLORLESS.getColorMask();
+            } else {
+                ColorSet colors = c.getColor();
+                if (colors.isMulticolor()) {
+                    colors = ColorSet.fromMask(colors.getColor() & left.getUnpaidColors());
+                }
+                color = colors.isMulticolor()
+                        ? seat.chooseColorAllowColorless("Convoke " + c + " for which color?", c, colors)
+                        : colors.getColor();
+            }
+            final ManaCostShard shard = left.payManaViaConvoke(color);
+            if (shard == null) {
+                asks.count("convoke_pays_nothing");
+                continue;
+            }
+            out.put(c, shard);
+        }
+        return out;
+    }
+
+    /** Delve: a set of the cards of the graveyard, as many as the generic part takes at the most. */
+    static CardCollectionView delve(V2Asks asks, int generic, CardCollection grave,
+            java.util.function.Supplier<CardCollectionView> stock) {
+        final List<Card> can = new ArrayList<>(grave);
+        can.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
+        final int max = Math.min(generic, can.size());
+        if (max <= 0) {
+            return CardCollection.EMPTY;
+        }
+        try {
+            return new CardCollection(asks.set(DELVE, null, asks.obs(), can, 0, max, null, null, false,
+                    V2Asks.<List<Card>>noStock()));
+        } catch (V2Asks.StepFault e) {
+            return fault(asks, DELVE, e, stock);
+        }
+    }
+
+    /** A callback that is one ask and has a stock answer: at a fault the stock answer is applied once. */
+    static <T> T fault(V2Asks asks, String cb, V2Asks.StepFault e, java.util.function.Supplier<T> stock) {
+        if (asks.lost()) {
+            return asks.voided(stock);
+        }
+        asks.count("fault:" + cb + ":" + (e.why == null ? "record" : e.why));
+        return asks.asFault(stock);
+    }
+}

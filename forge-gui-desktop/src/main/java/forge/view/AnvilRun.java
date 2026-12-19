@@ -1073,6 +1073,8 @@ public final class AnvilRun {
                 v2transport = new forge.anvil.V2GrpcTransport(addr.substring(0, colon),
                         Integer.parseInt(addr.substring(colon + 1)),
                         "v2-worker-r" + rangeStart + "-" + ProcessHandle.current().pid(), forkCommit);
+                // a game record names the seat's network from the server's hello (interface version 5); -v2ckpt, or
+                // the server's address, is written only where the hello names none
                 v2wire = new forge.ai.anvil.V2Wire(v2transport,
                         params.containsKey("v2ckpt") ? params.get("v2ckpt").get(0) : "wire:" + addr);
                 final String err = v2connect();
@@ -1464,8 +1466,13 @@ public final class AnvilRun {
                     MC_LEAK_DECISIONS.get());
         }
         if (v2wire != null) {
-            System.out.printf("v2_wire                  %d games void for a lost session, %d closes not sent%n",
-                    v2wire.lostGames(), v2wire.lostCloses());
+            // the first line keeps its form for the readers that hold it (Anvil's scripts/b1_wire_report.py): a
+            // close "not sent" is now every close whose session was lost, sent or not
+            System.out.printf("v2_wire                  %d games void for a lost session, %d closes not sent or cut "
+                    + "off before their reply%n", v2wire.lostGames(), v2wire.closesLost());
+            System.out.printf("v2_wire_closes           %d confirmed, %d of another count, %d with no reply in time, "
+                    + "%d with the session lost%n", v2wire.closesConfirmed(), v2wire.closesDiffer(),
+                    v2wire.closesLate(), v2wire.closesLost());
         }
         System.out.printf("wall=%ds%n", wallS);
         System.out.flush();

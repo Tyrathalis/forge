@@ -37,6 +37,16 @@ final class V2Ask {
     /** A model's answer: the temperature it was drawn at, and whether it was taken without a draw. */
     double temp = 1.0;
     boolean greedy;
+    /** The invocation of the callback the ask belongs to, counted from 0 for the game, the ask's place in it, and
+     *  how often the invocation was refused whole before (interface version 5, point 1). -1: the writer gives the
+     *  ask an invocation of its own. */
+    int call = -1;
+    int ci;
+    int catt;
+    /** The invocation this ask's invocation was made inside (a colour asked while a payment is open); -1: none. */
+    int par = -1;
+    /** A payment ask: what is left to pay, as a list of identities (point 10). */
+    String need;
 
     V2Ask(String cb, String form) {
         this.cb = cb;

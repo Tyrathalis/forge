@@ -100,7 +100,9 @@ final class V2Opt {
         }
     }
 
-    /** A static ability or a replacement effect as an option. */
+    /** A static ability or a replacement effect as an option: its identity and its label. It holds no engine
+     *  object id (interface version 5, point 9), so two of them alike in identity are alike in everything the
+     *  frame holds but the label, which is for people ({@link #same}). */
     static String trait(Game g, CardTraitBase t, String tag) {
         String k = traitKey(g, t, tag);
         Card host = t.getHostCard();
@@ -109,10 +111,18 @@ final class V2Opt {
         if (host != null) {
             sb.append(",\"e\":").append(host.getId());
         }
-        int eng = t instanceof StaticAbility ? ((StaticAbility) t).getId()
-                : t instanceof forge.game.replacement.ReplacementEffect ? ((forge.game.replacement.ReplacementEffect) t).getId() : -1;
-        sb.append("},\"eng\":").append(eng).append(",\"lbl\":").append(Obs.q(trunc(String.valueOf(t)))).append('}');
+        sb.append('}').append(LBL).append(Obs.q(trunc(String.valueOf(t)))).append('}');
         return sb.toString();
+    }
+
+    /** What begins an option's label, the last thing {@link #trait} writes before it. */
+    private static final String LBL = ",\"lbl\":";
+
+    /** What a seat is given of an option {@link #trait} wrote: everything before its label. Two options with one
+     *  such text are one option. */
+    static String same(String option) {
+        int at = option.indexOf(LBL);
+        return at < 0 ? option : option.substring(0, at);
     }
 
     // ------------------------------------------------------------------
@@ -153,7 +163,8 @@ final class V2Opt {
             if (!o.isEmpty()) {
                 sb.append(",\"occ\":{").append(o).append('}');
             }
-            sb.append(",\"eng\":").append(sa.getId()).append(",\"lbl\":").append(Obs.q(trunc(String.valueOf(sa))));
+            // no engine object id (interface version 5, point 9): the ability's id counts up over a worker's life
+            sb.append(",\"lbl\":").append(Obs.q(trunc(String.valueOf(sa))));
             if (!f.isEmpty()) {
                 sb.append(",\"f\":{").append(f).append('}');
             }
@@ -399,7 +410,8 @@ final class V2Opt {
      * and leaves open what it cannot tell, and an open option the engine then refuses is undone. No heuristic
      * code runs: not its listing, not its payer and not its memory of failed casts.
      *
-     * A mana ability is not an option at priority: mana is made inside a payment.
+     * A mana ability that is a plain tap for mana is not an option at priority: its mana is made inside a
+     * payment ({@link #plainTap}).
      *
      * A callback the engine reaches inside is a probe (the mark is up), and nothing inside may draw from the
      * game's random stream (the scratch stream is in place).
@@ -587,6 +599,23 @@ final class V2Opt {
         return sa.isLandAbility() || CastPlanRealizer.passesRestrictions(g, p, sa);
     }
 
+    /** A mana ability whose whole cost is tapping its card and whose whole effect is mana: it is made inside a
+     *  payment and is no option at priority, unless the game's `plain_taps` is on (interface version 5, point
+     *  22). Every other mana ability is an option at priority as well: one with a cost beside the tap or an
+     *  effect beside the mana (a sacrifice, a payment, damage, a card drawn). */
+    static boolean plainTap(SpellAbility sa) {
+        final forge.game.cost.Cost cost = sa.getPayCosts();
+        if (cost == null || cost.getCostParts().size() != 1
+                || !(cost.getCostParts().get(0) instanceof forge.game.cost.CostTap)) {
+            return false;
+        }
+        return (sa.getApi() == forge.game.ability.ApiType.Mana
+                || sa.getApi() == forge.game.ability.ApiType.ManaReflected) && sa.getSubAbility() == null;
+    }
+
+    /** A diagnostic: no mana ability is listed at priority, as at version 4 (-Danvil.v2.skip=mana). */
+    private static final boolean NO_MANA = off("mana");
+
     private static List<Built> listing0(Game g, Player p) {
         List<Map.Entry<SpellAbility, Way>> found = new ArrayList<>();
         final List<Card> cards = sources(g, p);
@@ -599,7 +628,7 @@ final class V2Opt {
                 continue;
             }
             for (SpellAbility base : bases) {
-                if (base == null || base.isManaAbility()) {
+                if (base == null || (base.isManaAbility() && (plainTap(base) ? !V2Frame.plainTaps() : NO_MANA))) {
                     continue;
                 }
                 try {

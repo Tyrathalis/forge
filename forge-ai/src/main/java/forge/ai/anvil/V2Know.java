@@ -210,6 +210,65 @@ final class V2Know {
         return p == null ? -1 : seats.indexOf(p);
     }
 
+    // ------------------------------------------------------------------
+    // the commanders of the game
+
+    /** A commander's card id to its owner's seat and its place in the owner's `cmd` list of the game record
+     *  (V2Frame.startGame writes that list from the registered player's commanders, in their order). Read once,
+     *  when the engine has made the cards, and never again: a card keeps its id wherever it moves and whatever it
+     *  becomes, and a card that an effect makes a commander later is in no seat's list. It is no part of what a
+     *  mark saves, since an undo does not change which cards the game began with. */
+    private final Map<Integer, int[]> commanders = new HashMap<>();
+    private boolean commandersRead;
+
+    /** Reads the commanders once the engine has made their cards (it makes them after the frame begins). */
+    void readCommanders() {
+        if (commandersRead) {
+            return;
+        }
+        Map<Integer, int[]> found = new HashMap<>();
+        for (int o = 0; o < n; o++) {
+            forge.game.player.RegisteredPlayer rp = seats.get(o).getRegisteredPlayer();
+            List<forge.item.PaperCard> named = rp == null ? List.of() : rp.getCommanders();
+            if (named.isEmpty()) {
+                continue;
+            }
+            List<Card> made = new ArrayList<>(seats.get(o).getCommanders());
+            if (made.isEmpty()) {
+                return;         // not made yet: read at a later observation
+            }
+            boolean[] used = new boolean[made.size()];
+            for (int k = 0; k < named.size(); k++) {
+                // the engine makes them in the list's order; a name is checked so that a list an effect has
+                // changed since is still read by what each card is
+                int at = -1;
+                for (int pass = 0; pass < 2 && at < 0; pass++) {
+                    for (int i = pass == 0 ? k : 0; i < (pass == 0 ? Math.min(k + 1, made.size()) : made.size()); i++) {
+                        Card c = made.get(i);
+                        if (!used[i] && c.getPaperCard() != null
+                                && c.getPaperCard().getName().equals(named.get(k).getName())) {
+                            at = i;
+                            break;
+                        }
+                    }
+                }
+                if (at >= 0) {
+                    used[at] = true;
+                    found.put(made.get(at).getId(), new int[] {o, k});
+                }
+            }
+        }
+        commanders.putAll(found);
+        commandersRead = true;
+    }
+
+    /** The seat that owns a commander and its place among that seat's commanders in the game record; null for a
+     *  card that is no commander the game began with. */
+    int[] commander(Card c) {
+        readCommanders();
+        return c == null ? null : commanders.get(c.getId());
+    }
+
     K of(int id) {
         return cards.get(id);
     }
@@ -258,8 +317,8 @@ final class V2Know {
             for (int o = 0; o < n; o++) {
                 int i = 0;
                 // with the permanents that are phased out: such a card is still where it was, and a seat that
-                // knew it has not lost it. The observation leaves it out while it is phased out, since the frame
-                // at interface version 4 has no word for it (registry O-163).
+                // knew it has not lost it. The observation walks the same cards and marks such a one `ph`
+                // (V2Snap; interface version 5, point 6).
                 for (Card c : seats.get(o).getCardsIn(z, false)) {
                     now.put(c.getId(), new Object[] {z, o, i, c});
                     if (z == ZoneType.Library) {

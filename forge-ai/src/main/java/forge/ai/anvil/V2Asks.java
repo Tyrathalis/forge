@@ -109,7 +109,7 @@ final class V2Asks {
                 a.by = "fault";
                 a.why = faulting;
             }
-            long s = first ? V2Frame.ask(g(), me(), a) : -1;
+            long s = first ? write(a) : -1;
             T r = stock.get();
             List<Integer> p = encode.apply(r);
             if (p == null) {
@@ -117,7 +117,7 @@ final class V2Asks {
             } else if (first) {
                 answer(s, a, p);
             } else {
-                answer(V2Frame.ask(g(), me(), a), a, p);
+                answer(write(a), a, p);
             }
             return r;
         }
@@ -134,7 +134,11 @@ final class V2Asks {
             count("no_answer:" + a.cb);
             return fault(a.cb, "record", stock);
         }
-        long s = V2Frame.ask(g(), me(), a);
+        puts++;
+        if (before != null) {
+            before.accept(a.cb, n > 1);
+        }
+        long s = write(a);
         List<Integer> picks;
         if (n == 1) {
             a.forced = true;
@@ -167,7 +171,9 @@ final class V2Asks {
         try {
             r = stock.get();
         } catch (StepFault e) {
+            // the step has no stock answer: its row says who failed it and holds no answer (version 5, point 4)
             e.why = a.why;
+            V2Frame.answer(g(), s, a, null, null);
             throw e;
         } finally {
             unwritten--;
@@ -175,7 +181,9 @@ final class V2Asks {
         count("fault:" + a.cb + ":" + a.why);
         List<Integer> p = encode.apply(r);
         if (p == null) {
+            // the stock answer is none the ask can hold: the row says who failed it and holds no answer
             count("unrepresented:" + a.cb);
+            V2Frame.answer(g(), s, a, null, null);
         } else {
             answer(s, a, p);
         }
@@ -275,7 +283,7 @@ final class V2Asks {
 
     /** A recorded seat's ask and answer, written as they are. */
     void written(V2Ask a, List<Integer> picks) {
-        answer(V2Frame.ask(g(), me(), a), a, picks);
+        answer(write(a), a, picks);
     }
 
     /** A fault of the model's seat that has no row: the stock answer, once, counted by callback and reason. */
@@ -321,6 +329,125 @@ final class V2Asks {
         return fault(cb, "record", stock);
     }
 
+    // ------------------------------------------------------------------
+    // calls: one invocation of a callback, which may be several asks (interface version 5, points 1 and 2)
+
+    /** One invocation of a callback that puts several asks. Its id is taken when its first ask is written. */
+    final class Call implements AutoCloseable {
+        final String cb;
+        final int att;
+        int id = -1;
+        int ci;
+        int par = -1;
+
+        Call(String cb, int att) {
+            this.cb = cb;
+            this.att = att;
+        }
+
+        @Override
+        public void close() {
+            calls.remove(this);
+        }
+    }
+
+    private final java.util.ArrayDeque<Call> calls = new java.util.ArrayDeque<>();
+
+    /** Opens an invocation of `cb`: the asks of that callback written until it is closed are its asks, in order.
+     *  An ask of another callback beneath it (a colour a source makes, a cost a source has) is its own. */
+    Call call(String cb) {
+        return call(cb, 0);
+    }
+
+    /** `att`: how often this invocation was refused whole and asked again. */
+    Call call(String cb, int att) {
+        Call c = new Call(cb, att);
+        calls.push(c);
+        return c;
+    }
+
+    /** Opens `c` again, so that asks put after a helper closed it are still its asks (a division that follows
+     *  the targets it divides among); null opens a new invocation of `cb`. */
+    Call reopen(Call c, String cb) {
+        if (c == null) {
+            return call(cb);
+        }
+        calls.push(c);
+        return c;
+    }
+
+    /** The invocation was refused whole (or a step of it faulted): its asks so far stand as asked, and what is
+     *  asked after is a new invocation. */
+    boolean redo(Call c, String why) {
+        if (c.id >= 0) {
+            V2Frame.redo(g(), me(), c.id, c.att, why);
+            return true;
+        }
+        return false;
+    }
+
+    /** The attempts a declaration made before the stock one that a fault put in its place. */
+    private int stockAtt;
+
+    private long write(V2Ask a) {
+        Call c = calls.peek();
+        final boolean joins = c != null && c.cb.equals(a.cb);
+        // the invocation it was made inside: the nearest open one beneath that has put an ask
+        int par = -1;
+        for (Call up : calls) {
+            if (!(joins && up == c) && up.id >= 0) {
+                par = up.id;
+                break;
+            }
+        }
+        if (joins) {
+            if (c.id < 0) {
+                c.id = V2Frame.newCall(g());
+                c.par = par;
+            }
+            a.call = c.id;
+            a.ci = c.ci++;
+            a.catt = c.att;
+            a.par = c.par;
+        } else {
+            a.par = par;
+        }
+        return V2Frame.ask(g(), me(), a);
+    }
+
+    /** What the model's seat runs before each of its asks is put, with whether the ask is a choice (it has more
+     *  than one answer): the proof's injections (O-167), and the name a refusal is counted under. */
+    java.util.function.BiConsumer<String, Boolean> before;
+    /** The asks of the model's seat so far, forced ones among them. */
+    int puts;
+
+    /** A yes or no that decides a payment or a play, with what the payment needs where it is mana. Where
+     *  `canYes` is false the payment cannot be made: the seat has no decision, nothing is asked and the answer
+     *  is no. */
+    boolean decide(String cb, SpellAbility sa, String need, boolean canYes, BooleanSupplier stock) {
+        if (!canYes && !stockAnswers() && !lost()) {
+            count("cannot_pay:" + cb);
+            return false;
+        }
+        V2Ask a = about(V2Ask.yesNo(cb), sa);
+        a.need = need;
+        return yesNo(a, stock);
+    }
+
+    /** A step of the model's seat whose options its caller wrote: the picks, by place. It has no stock answer of
+     *  its own, so a fault of it is a {@link StepFault} for its caller. */
+    List<Integer> step(V2Ask a) {
+        return put(a, false, V2Asks.<List<Integer>>noStock(), r -> r, p -> p);
+    }
+
+    int stepNumber(V2Ask a) {
+        if ((long) a.hi - a.lo > NUMBER_SPAN) {
+            a.hi = a.lo + NUMBER_SPAN;
+            count("number_cut:" + a.cb);
+        }
+        return put(a, false, V2Asks.<Integer>noStock(), r -> List.of(r), p -> p.get(0));
+    }
+
     private void answer(long s, V2Ask a, List<Integer> picks) {
         if (a.form.equals("number")) {
             V2Frame.answer(g(), s, a, null, picks.get(0));
@@ -346,11 +473,15 @@ final class V2Asks {
             a.hi = a.lo + NUMBER_SPAN;
             count("number_cut:" + a.cb);
         }
-        return put(a, true, () -> stock.getAsInt(), r -> {
+        // A stock answer outside the range the ask states is not written clamped (version 5, point 12): a
+        // recorded seat's ask is then not written, and a fault's row holds no answer. The ask is written once
+        // the stock answer is known, which a number's never changes the game before.
+        return put(a, false, () -> stock.getAsInt(), r -> {
             if (r < a.lo || r > a.hi) {
                 count("number_outside:" + a.cb);
+                return null;
             }
-            return List.of(Math.max(a.lo, Math.min(a.hi, r)));
+            return List.of(r);
         }, p -> p.get(0));
     }
 
@@ -414,7 +545,7 @@ final class V2Asks {
     }
 
     /** The same as a step of a callback that is several asks, about a subject and judged whole or not. */
-    private <T> T one(String cb, String step, String subj, boolean whole, String obs, List<T> options,
+    <T> T one(String cb, String step, String subj, boolean whole, String obs, List<T> options,
             boolean optional, SpellAbility sa, Supplier<T> stock0) {
         Once<T> stock = first(stock0);
         V2Ask a = about(new V2Ask(cb, "one"), sa);
@@ -537,7 +668,7 @@ final class V2Asks {
         List<Integer> place = new ArrayList<>();
         for (T t : options) {
             String o = V2Opt.trait(g(), t, tag);
-            String same = o.substring(0, o.indexOf(",\"eng\""));
+            String same = V2Opt.same(o);
             int at = seen.indexOf(same);
             if (at >= 0) {
                 count("options_merged");    // alike in everything the frame holds: one option
@@ -667,6 +798,13 @@ final class V2Asks {
             shown(opts, ZoneType.Library, seat(opts.get(0).getZone().getPlayer()), "look");
         }
         String obs = obs();
+        try (Call call = call(cb)) {
+            return arrange(cb, opts, obs, orderRest, stock);
+        }
+    }
+
+    private ImmutablePair<CardCollection, CardCollection> arrange(String cb, List<Card> opts, String obs,
+            boolean orderRest, Supplier<ImmutablePair<CardCollection, CardCollection>> stock) {
         // the stock answer is taken once, at the first step that wants it, and serves the steps that follow
         Once<ImmutablePair<CardCollection, CardCollection>> once = new Once<>(stock);
         List<Card> top = set(cb, "keep", obs, opts, 0, opts.size(), null, null, false,
@@ -841,6 +979,11 @@ final class V2Asks {
                 stock);
     }
 
+    /** What a permanent gets protection from: one of the names the effect lists. */
+    String chooseProtectionType(SpellAbility sa, List<String> choices, Supplier<String> stock) {
+        return symbol("chooseProtectionType(SpellAbility,List)", "protection", new ArrayList<>(choices), sa, stock);
+    }
+
     /** A set of cards: the stock answer itself where it was taken, the picks as a collection otherwise. */
     private <R extends Iterable<Card>> R cards(String cb, String obs, List<Card> options, int min, int max,
             SpellAbility sa, Supplier<R> stock, Function<List<Card>, R> made) {
@@ -978,17 +1121,17 @@ final class V2Asks {
     static final int REASKS = Integer.getInteger("anvil.v2.reasks", 4);
 
     /** A step of a declaration could not be put: the whole declaration is the stock one, as a fault. */
-    private static final class StepFault extends RuntimeException {
+    static final class StepFault extends RuntimeException {
         private static final long serialVersionUID = 1L;
         /** The reason of the fault that raised it, where an answerer gave one. */
-        private String why;
+        String why;
 
         StepFault() {
             super("a step of a declaration has no stock answer of its own", null, false, false);
         }
     }
 
-    private static <T> Supplier<T> noStock() {
+    static <T> Supplier<T> noStock() {
         return () -> {
             throw new StepFault();
         };
@@ -1028,24 +1171,28 @@ final class V2Asks {
                 return;
             }
             List<Card> declared = chosen;
-            set(cb, "attackers", obs, can, 0, can.size(), null, null, true, () -> declared);
-            if (defenders.size() < 2) {
-                return;
-            }
-            for (Card c : chosen) {
-                List<GameEntity> may = mayAttack(c, defenders);
-                GameEntity d = combat.getDefenderByAttacker(c);
-                if (may.size() < 2 || !may.contains(d)) {
-                    continue;
+            try (Call call = call(cb, stockAtt)) {
+                set(cb, "attackers", obs, can, 0, can.size(), null, null, true, () -> declared);
+                if (defenders.size() < 2) {
+                    return;
                 }
-                one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null, () -> d);
+                for (Card c : chosen) {
+                    List<GameEntity> may = mayAttack(c, defenders);
+                    GameEntity d = combat.getDefenderByAttacker(c);
+                    if (may.size() < 2 || !may.contains(d)) {
+                        continue;
+                    }
+                    one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null, () -> d);
+                }
             }
             return;
         }
         String why = "reask_exhausted";
+        int att = 0;
         for (int tries = 0; tries <= REASKS; tries++) {
             List<Card> declared = new ArrayList<>();
-            try {
+            try (Call call = call(cb, att)) {
+              try {
                 List<Card> chosen = byId(set(cb, "attackers", tries == 0 ? obs : null, can, 0, can.size(), null, null,
                         true, V2Asks.<List<Card>>noStock()));
                 for (Card c : chosen) {
@@ -1063,9 +1210,12 @@ final class V2Asks {
                     return;
                 }
                 count("whole_refused:" + cb);
-            } catch (StepFault e) {
+                att += redo(call, "refused") ? 1 : 0;
+              } catch (StepFault e) {
                 tries = REASKS;
                 why = e.why == null ? why : e.why;
+                att += !lost() && redo(call, "fault:" + (e.why == null ? "record" : e.why)) ? 1 : 0;
+              }
             }
             for (Card c : declared) {
                 combat.removeFromCombat(c);
@@ -1078,10 +1228,15 @@ final class V2Asks {
             });
             return;
         }
-        faulted(cb, why, () -> {
-            declareAttackers(attacker, combat, stock);
-            return null;
-        });
+        stockAtt = att;
+        try {
+            faulted(cb, why, () -> {
+                declareAttackers(attacker, combat, stock);
+                return null;
+            });
+        } finally {
+            stockAtt = 0;
+        }
     }
 
     private static List<GameEntity> mayAttack(Card c, List<GameEntity> defenders) {
@@ -1118,23 +1273,27 @@ final class V2Asks {
         if (stockAnswers()) {
             stock.run();
             boolean firstAsk = true;
-            for (int i = 0; i < blockers.size(); i++) {
-                Card b = blockers.get(i);
-                List<Card> blocked = list(combat.getAttackersBlockedBy(b));
-                if (!may.get(i).containsAll(blocked)) {
-                    count("unrepresented:" + cb);
-                    continue;
+            try (Call call = call(cb, stockAtt)) {
+                for (int i = 0; i < blockers.size(); i++) {
+                    Card b = blockers.get(i);
+                    List<Card> blocked = list(combat.getAttackersBlockedBy(b));
+                    if (!may.get(i).containsAll(blocked)) {
+                        count("unrepresented:" + cb);
+                        continue;
+                    }
+                    set(cb, "blocker", firstAsk ? obs : null, may.get(i), 0, Math.max(1, blocked.size()), null,
+                            "{\"e\":" + b.getId() + "}", true, () -> blocked);
+                    firstAsk = false;
                 }
-                set(cb, "blocker", firstAsk ? obs : null, may.get(i), 0, Math.max(1, blocked.size()), null,
-                        "{\"e\":" + b.getId() + "}", true, () -> blocked);
-                firstAsk = false;
             }
             return;
         }
         String why = "reask_exhausted";
+        int att = 0;
         for (int tries = 0; tries <= REASKS; tries++) {
             List<Card> declared = new ArrayList<>();
-            try {
+            try (Call call = call(cb, att)) {
+              try {
                 for (int i = 0; i < blockers.size(); i++) {
                     Card b = blockers.get(i);
                     int most = b.canBlockAny() ? may.get(i).size() : 1 + Math.max(0, b.canBlockAdditional());
@@ -1151,9 +1310,12 @@ final class V2Asks {
                     return;
                 }
                 count("whole_refused:" + cb);
-            } catch (StepFault e) {
+                att += redo(call, "refused") ? 1 : 0;
+              } catch (StepFault e) {
                 tries = REASKS;
                 why = e.why == null ? why : e.why;
+                att += !lost() && redo(call, "fault:" + (e.why == null ? "record" : e.why)) ? 1 : 0;
+              }
             }
             for (Card b : declared) {
                 combat.undoBlockingAssignment(b);
@@ -1166,51 +1328,21 @@ final class V2Asks {
             });
             return;
         }
-        faulted(cb, why, () -> {
-            declareBlockers(defender, combat, stock);
-            return null;
-        });
+        stockAtt = att;
+        try {
+            faulted(cb, why, () -> {
+                declareBlockers(defender, combat, stock);
+                return null;
+            });
+        } finally {
+            stockAtt = 0;
+        }
     }
 
-    /**
-     * Combat damage divided among the recipients: a number for each recipient but the last. A recorded seat's
-     * alone: the engine takes any division, the rules do not, and the ask states no condition yet, so the model's
-     * seat is not asked it.
-     */
-    Map<Card, Integer> assignCombatDamage(Card attacker, CardCollectionView blockers, int damageDealt,
-            GameEntity defender, Supplier<Map<Card, Integer>> stock) {
-        String cb = "assignCombatDamage(Card,CardCollectionView,CardCollectionView,int,GameEntity,boolean)";
-        String obs = obs();
-        Map<Card, Integer> r = stock.get();
-        if (r == null) {
-            return r;
-        }
-        // the recipients in the engine's order: the blockers, then the defender where the map names it (a null key)
-        List<Card> recipients = new ArrayList<>();
-        for (Card b : blockers) {
-            recipients.add(b);
-        }
-        if (r.containsKey(null)) {
-            recipients.add(null);
-        }
-        int left = damageDealt;
-        boolean firstAsk = true;
-        for (int i = 0; i + 1 < recipients.size(); i++) {
-            Card to = recipients.get(i);
-            int n = r.getOrDefault(to, 0);
-            V2Ask a = V2Ask.number(cb, 0, Math.max(0, left));
-            a.step = "amount";
-            a.host = attacker;
-            a.obs = firstAsk ? obs : null;
-            a.subj = to != null ? "{\"e\":" + to.getId() + "}"
-                    : defender instanceof Player ? "{\"pi\":" + seat((Player) defender) + "}"
-                    : defender instanceof Card ? "{\"e\":" + ((Card) defender).getId() + "}" : null;
-            firstAsk = false;
-            long s = V2Frame.ask(g(), me(), a);
-            V2Frame.answer(g(), s, a, null, Math.max(0, Math.min(left, n)));
-            left -= n;
-        }
-        return r;
+    /** A number row of a recorded seat whose answer its caller holds. */
+    void recorded(V2Ask a, int n) {
+        long s = write(a);
+        V2Frame.answer(g(), s, a, null, n);
     }
 
     // ------------------------------------------------------------------

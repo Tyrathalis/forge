@@ -24,13 +24,19 @@ import forge.game.zone.ZoneType;
 import forge.util.collect.FCollectionView;
 
 /**
- * The observation of a version-4 ask (store.schema.json, obs): the whole
+ * The observation of an ask (store.schema.json, obs): the whole
  * state, with for each card the seats that know it. It is ObsSnapshot's
  * walk with the hidden-card tracker's knowledge in place of the engine's
  * look permission: `vis` is a list of seats, a library card some seat can
  * place is written with its place (`top`), and `rest` lists what each seat
  * has identified and cannot place. A card a card names (a chosen card, a
  * target) is a reference with `see`.
+ *
+ * <p>At interface version 5: a phased-out permanent is listed in its zone
+ * with `ph` (point 6), commander damage names the commander by its owner and
+ * its place among the owner's commanders (point 7), a stack entry holds no
+ * engine id and names a target that is another entry by that entry's place
+ * from the bottom of the stack (points 8 and 9).
  */
 final class V2Snap {
     private static final ZoneType[] ZONES = {
@@ -63,6 +69,7 @@ final class V2Snap {
             sb.append(",\"day\":\"night\"");
         }
         sb.append("},\"players\":[");
+        know.readCommanders();
         for (int i = 0; i < players.size(); i++) {
             Player p = players.get(i);
             sb.append(i > 0 ? "," : "").append("{\"life\":").append(p.getLife());
@@ -94,17 +101,7 @@ final class V2Snap {
                 }
                 sb.append(']');
             }
-            boolean dmg = false;
-            for (Map.Entry<Card, Integer> e : p.getCommanderDamage()) {
-                if (e.getValue() != null && e.getValue() > 0) {
-                    sb.append(dmg ? "," : ",\"cdmg\":[").append("{\"e\":").append(e.getKey().getId())
-                            .append(",\"n\":").append(e.getValue()).append('}');
-                    dmg = true;
-                }
-            }
-            if (dmg) {
-                sb.append(']');
-            }
+            commanderDamage(sb, g, p, know);
             sb.append('}');
         }
         sb.append(']');
@@ -131,7 +128,8 @@ final class V2Snap {
         for (ZoneType z : ZONES) {
             List<Card> cards = new ArrayList<>();
             for (Player p : players) {
-                for (Card c : p.getCardsIn(z)) {
+                // with the permanents that are phased out, as the tracker walks them (V2Know.detect)
+                for (Card c : p.getCardsIn(z, false)) {
                     cards.add(c);
                 }
             }
@@ -159,15 +157,19 @@ final class V2Snap {
         }
         sb.append(']');
 
-        if (!g.getStack().isEmpty()) {
+        // the stack from the top, as the engine walks it: the first entry resolves next
+        List<SpellAbilityStackInstance> stack = new ArrayList<>();
+        for (SpellAbilityStackInstance si : g.getStack()) {
+            stack.add(si);
+        }
+        if (!stack.isEmpty()) {
             sb.append(",\"stack\":[");
-            int i = 0;
-            for (SpellAbilityStackInstance si : g.getStack()) {
+            for (int i = 0; i < stack.size(); i++) {
+                SpellAbilityStackInstance si = stack.get(i);
                 SpellAbility sa = si.getSpellAbility();
-                Card host = sa == null ? null : sa.getHostCard();
-                sb.append(i++ > 0 ? "," : "").append("{\"e\":").append(host == null ? -1 : host.getId())
+                // no engine id of the entry (point 9): an entry is named by its place (point 8)
+                sb.append(i > 0 ? "," : "").append("{\"e\":").append(stackHost(si))
                         .append(",\"c\":").append(Math.max(0, players.indexOf(si.getActivatingPlayer())))
-                        .append(",\"si\":").append(si.getId())
                         .append(",\"lbl\":").append(Obs.q(V2Opt.trunc(String.valueOf(sa == null ? si : sa))));
                 String k = sa == null ? null : V2Opt.key(g, sa);
                 if (k != null) {
@@ -182,6 +184,16 @@ final class V2Snap {
                             know.ref(sb, ((Card) tgt).getId(), null);
                         } else if (tgt instanceof Player) {
                             sb.append(j++ > 0 ? "," : "").append("{\"pi\":").append(players.indexOf(tgt)).append('}');
+                        } else if (tgt instanceof SpellAbility) {
+                            // a spell or an ability on the stack: its host and its place from the bottom
+                            int at = stackPlace(stack, (SpellAbility) tgt);
+                            if (at < 0) {
+                                V2Frame.count(g, "stack_target_gone");      // it has left the stack: nothing to name
+                            } else {
+                                sb.append(j++ > 0 ? "," : "").append("{\"e\":")
+                                        .append(stackHost(stack.get(stack.size() - 1 - at)))
+                                        .append(",\"ns\":\"stack\",\"at\":").append(at).append('}');
+                            }
                         }
                     }
                     sb.append(']');
@@ -192,6 +204,60 @@ final class V2Snap {
         }
         know.rest(sb, knowsList);
         sb.append('}');
+    }
+
+    /** A stack entry's host as the observation names it: its ability's card, -1 where it has none. */
+    static int stackHost(SpellAbilityStackInstance si) {
+        SpellAbility sa = si.getSpellAbility();
+        Card host = sa == null ? null : sa.getHostCard();
+        return host == null ? -1 : host.getId();
+    }
+
+    /** The place of an ability's entry in a stack listed from the top, counted from the bottom (the identity's
+     *  `at`: an entry keeps its place while others are put above it); -1 when it is not on the stack. The entry
+     *  is found as the engine finds it (MagicStack.getInstanceMatchingSpellAbilityID). */
+    static int stackPlace(List<SpellAbilityStackInstance> fromTop, SpellAbility sa) {
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < fromTop.size(); i++) {
+                SpellAbility on = fromTop.get(i).getSpellAbility();
+                if (on != null && (pass == 0 ? on == sa : on.getId() == sa.getId())) {
+                    return fromTop.size() - 1 - i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The combat damage a player has taken from each commander, as {o, k, n}: the seat that owns the commander,
+     * the commander's place in that seat's `cmd` list of the game record, and the damage. It names no card, so it
+     * never names one a seat has lost sight of (point 7). In the order of owner and place. A card that was made a
+     * commander after the game began is in no seat's `cmd`; its damage has no entry and is counted.
+     */
+    private static void commanderDamage(StringBuilder sb, Game g, Player p, V2Know know) {
+        List<int[]> rows = new ArrayList<>();
+        for (Map.Entry<Card, Integer> e : p.getCommanderDamage()) {
+            if (e.getValue() == null || e.getValue() <= 0) {
+                continue;
+            }
+            int[] place = know.commander(e.getKey());
+            if (place == null) {
+                V2Frame.count(g, "cdmg_unplaced");
+                continue;
+            }
+            rows.add(new int[] {place[0], place[1], e.getValue()});
+        }
+        if (rows.isEmpty()) {
+            return;
+        }
+        rows.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
+        sb.append(",\"cdmg\":[");
+        for (int i = 0; i < rows.size(); i++) {
+            int[] r = rows.get(i);
+            sb.append(i > 0 ? "," : "").append("{\"o\":").append(r[0]).append(",\"k\":").append(r[1])
+                    .append(",\"n\":").append(r[2]).append('}');
+        }
+        sb.append(']');
     }
 
     private static void entity(StringBuilder sb, Card c, ZoneType z, int zoneSeat, List<Player> players, V2Know know,
@@ -218,6 +284,9 @@ final class V2Snap {
         boolean fd = c.isFaceDown() && !hidden;
         if (fd) {
             sb.append(",\"fd\":1");
+        }
+        if (z == ZoneType.Battlefield && c.isPhasedOut()) {
+            sb.append(",\"ph\":1");       // phased out: still where it was, and every seat knows it (point 6)
         }
         if (c.getDamage() > 0) {
             sb.append(",\"dmg\":").append(c.getDamage());

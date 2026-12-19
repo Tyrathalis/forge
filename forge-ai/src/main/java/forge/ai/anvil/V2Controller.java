@@ -168,6 +168,46 @@ public class V2Controller extends V2Base {
         this.ai = new PlayerControllerAi(game, p, lp);
         this.answerer = answerer;
         this.asks = new V2Asks(this, answerer);
+        this.asks.before = this::injectAtAsk;
+    }
+
+    /** The undo point's proof injects at the seat's own asks inside an open action as it does at the heuristic's
+     *  callbacks (O-167): a throw there unwinds the engine's procedure from inside a step the model answers. An
+     *  ask has no cancel of its own to inject. */
+    private void injectAtAsk(String callback, boolean choice) {
+        if (open != null && stockDepth == 0) {
+            last = callback;        // what a refusal of the open action is counted after
+        }
+        Proof pr = proof;
+        if (choice && pr != null && open != null && !injected && stockDepth == 0 && !V2Probe.on()) {
+            if (pr.inject(getGame(), ++calls, callback, false) == Proof.THROW) {
+                injected = true;
+                throw new Refused("injected throw at " + callback);
+            }
+        }
+    }
+
+    /** The proof's injection at a callback of the seat's own that the engine reads a cancel from (a cost part
+     *  declined, no number announced, no target chosen, a payment given up): true says cancel now, and a throw
+     *  is thrown. */
+    private boolean cancelInjected(String callback) {
+        if (open != null && stockDepth == 0) {
+            last = callback;
+        }
+        Proof pr = proof;
+        if (pr == null || open == null || injected || stockDepth != 0 || V2Probe.on()) {
+            return false;
+        }
+        int mode = pr.inject(getGame(), ++calls, callback, true);
+        if (mode == Proof.THROW) {
+            injected = true;
+            throw new Refused("injected throw at " + callback);
+        }
+        if (mode == Proof.CANCEL) {
+            injected = true;
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -447,7 +487,10 @@ public class V2Controller extends V2Base {
             // a land play asks nothing and cannot be refused once the play test passes: no mark
             V2Frame.openAction(g, p, true);
             boolean ok = PlaySpellAbility.playSpellAbility(this, p, sa);
-            V2Frame.closeAction(g, true, null);
+            V2Frame.closeAction(g, ok, ok ? null : "refused");
+            if (!ok) {
+                count("land_refused");
+            }
             listed = null;
             closed.clear();
             return ok;
@@ -742,6 +785,11 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.getAbilityToPlay(hostCard, abilities, triggerEvent);
         }
+        if (abilities.size() == 1) {
+            // one way to play it is no ask, as for a person: the cast procedure asks this of every play, a mana
+            // ability tapped inside a payment among them
+            return abilities.get(0);
+        }
         return asks.getAbilityToPlay(abilities, () -> super.getAbilityToPlay(hostCard, abilities, triggerEvent));
     }
 
@@ -768,9 +816,446 @@ public class V2Controller extends V2Base {
     public forge.game.cost.CostDecisionMakerBase getCostDecisionMaker(Player player, SpellAbility ability,
             boolean effect, String orString) {
         // the heuristic's maker decides later, when the engine pays each part: each decision takes the road
-        forge.game.cost.CostDecisionMakerBase maker = stock("getCostDecisionMaker(Player,SpellAbility,boolean,String)",
-                () -> ai.getCostDecisionMaker(player, ability, effect, orString));
-        return new V2Costs(this, player, effect, ability, ability.getHostCard(), maker);
+        // Making the heuristic's maker decides nothing: where the parts are the seat's own it is made off the
+        // road, and each part it does decide (a fault, a probe) is counted under the part's name.
+        forge.game.cost.CostDecisionMakerBase maker = !STOCK_COSTS && asksCosts()
+                ? ai.getCostDecisionMaker(player, ability, effect, orString)
+                : stock("getCostDecisionMaker(Player,SpellAbility,boolean,String)",
+                        () -> ai.getCostDecisionMaker(player, ability, effect, orString));
+        forge.game.cost.CostDecisionMakerBase mine = STOCK_COSTS ? null
+                : new V2CostDecision(new V2CostAsks(asks), this, player, effect, ability, ability.getHostCard(),
+                        orString);
+        return new V2Costs(this, player, effect, ability, ability.getHostCard(), maker, mine);
+    }
+
+    // ------------------------------------------------------------------
+    // costs, payment and targets: a person's procedures, put as asks (interface version 5)
+
+    /** The parts of version 5 switched back to the heuristic, to find which one moves a game
+     *  (-Danvil.v2.stock=costs,pay,targets,damage,plays). A frame written with any part off is not a frame. */
+    private static final Set<String> STOCK = new java.util.HashSet<>(
+            java.util.Arrays.asList(System.getProperty("anvil.v2.stock", "").split(",")));
+    private static final boolean STOCK_COSTS = STOCK.contains("costs");
+    private static final boolean STOCK_PAY = STOCK.contains("pay");
+    private static final boolean STOCK_TARGETS = STOCK.contains("targets");
+
+    /** Whether a cost part decided now is the seat's own. */
+    boolean asksCosts() {
+        return !V2Probe.on() && stockDepth == 0;
+    }
+
+    /** One part of a cost: the seat's own decision where the callback is an ask of the seat's, the heuristic's
+     *  beneath a listing or a cost test, and at a fault of a step. */
+    forge.game.cost.PaymentDecision cost(String name, Supplier<forge.game.cost.PaymentDecision> mine,
+            Supplier<forge.game.cost.PaymentDecision> heuristic) {
+        if (mine == null || !asksCosts()) {
+            return stock(name, heuristic);
+        }
+        live();
+        if (cancelInjected(name)) {
+            return null;
+        }
+        try {
+            return mine.get();
+        } catch (V2Asks.StepFault e) {
+            return V2Pay.fault(asks, V2CostAsks.CB, e, () -> stock(name, heuristic));
+        }
+    }
+
+    /** A person's controller pays the parts of a cost in the engine's order outside full control, and so does
+     *  the seat (the game record's asks.cost_order). */
+    @Override
+    public List<forge.game.cost.CostPart> orderCosts(List<forge.game.cost.CostPart> costs) {
+        if (STOCK_COSTS || !live()) {
+            return super.orderCosts(costs);
+        }
+        return costs;
+    }
+
+    /** The seat chose to pay before any part is decided: a part's own confirmation repeats that choice. */
+    @Override
+    public boolean confirmPayment(forge.game.cost.CostPart costPart, String string, SpellAbility sa) {
+        if (STOCK_COSTS || !live()) {
+            return super.confirmPayment(costPart, string, sa);
+        }
+        count("cost_confirmed:" + V2CostDecision.name(costPart));
+        return true;
+    }
+
+    @Override
+    public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana,
+            SpellAbility sa, String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        if (STOCK_PAY || !live()) {
+            return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
+        }
+        return PlaySpellAbility.payManaCost(this, toPay, costPartMana, sa, getPlayer(), prompt, matrix, effect);
+    }
+
+    @Override
+    public boolean applyManaToCost(forge.game.mana.ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
+            forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        if (STOCK_PAY || !live()) {
+            return super.applyManaToCost(toPay, ability, prompt, matrix, effect);
+        }
+        final Player p = getPlayer();
+        if (cancelInjected(V2Pay.CB)) {
+            return false;
+        }
+        final java.util.function.BooleanSupplier rest = () -> stock(V2Pay.CB,
+                () -> forge.ai.ComputerUtilMana.payManaCost(toPay, ability, p, effect));
+        // an action the seat chose is undone when its payment fails; elsewhere nothing is, and the heuristic
+        // pays what is left where it can
+        return V2Pay.pay(this, asks, toPay, ability, matrix, effect, open != null, rest);
+    }
+
+    /** An announced number, X among them. The most X is bounded as a person's is (what the cost's other parts
+     *  can take) and by the listing's count of the mana the seat can make, which never hides an X that can be
+     *  paid; where that count does not hold the range is cut at the span of a number ask. */
+    @Override
+    public Integer announceRequirements(SpellAbility ability, int min, int max0, String announce) {
+        if (STOCK_COSTS || !live()) {
+            return super.announceRequirements(ability, min, max0, announce);
+        }
+        final String cb = "announceRequirements(SpellAbility,int,int,String)";
+        final Player p = getPlayer();
+        if (cancelInjected(cb)) {
+            return null;
+        }
+        final Cost cost = ability.getPayCosts();
+        int max = max0;
+        if ("X".equals(announce) && cost != null) {
+            final Integer costX = cost.getMaxForNonManaX(ability, p, false);
+            if (costX != null) {
+                max = Math.min(max, costX);
+            }
+            final forge.game.cost.CostPartMana mc = cost.getCostMana();
+            if (mc != null && mc.getAmountOfX() > 0) {
+                final V2Check.Pay pay = V2Opt.quiet(getGame(), "x_bound", () -> V2Check.pay(
+                        V2Check.board(getGame(), p, V2Opt.sources(getGame(), p)), ability, V2Asks.NUMBER_SPAN));
+                if (pay.open == null && pay.shut == null) {
+                    final int per = mc.getAmountOfX();
+                    long most = Math.max(0, (pay.reach - pay.need) / per);
+                    if (pay.needFar >= 0) {
+                        // read from far out, where a reduction has all of its generic mana to come off
+                        final int over = pay.needFar - pay.reach;
+                        most = Math.max(most, over <= 0 ? V2Asks.NUMBER_SPAN : V2Asks.NUMBER_SPAN - (over + per - 1) / per);
+                    }
+                    max = (int) Math.min(max, (long) min + most);
+                    count("x_bound");
+                } else {
+                    count("x_unbound:" + (pay.shut != null ? "shut" : pay.open));
+                }
+            }
+        }
+        if (min > max) {
+            return null;        // as for a person: nothing can be announced, and the cast is refused
+        }
+        final V2Ask a = asks.about(V2Ask.number(cb, min, max), ability);
+        a.q = announce;
+        final V2Asks.Once<Integer> stock = new V2Asks.Once<>(
+                () -> super.announceRequirements(ability, min, max0, announce));
+        final int n = asks.number(a, () -> {
+            final Integer r = stock.get();
+            return r == null ? a.lo : r;
+        });
+        return stock.taken() ? stock.get() : Integer.valueOf(n);
+    }
+
+    @Override
+    public List<Card> chooseCardsForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
+            CardCollection fetchList, int min, int max, DelayedReveal delayedReveal, String selectPrompt,
+            Player decider) {
+        if (!live()) {
+            return super.chooseCardsForZoneChange(destination, origin, sa, fetchList, min, max, delayedReveal,
+                    selectPrompt, decider);
+        }
+        final V2Asks.Once<List<Card>> stock = new V2Asks.Once<>(() -> super.chooseCardsForZoneChange(destination,
+                origin, sa, fetchList, min, max, delayedReveal, selectPrompt, decider));
+        final List<Card> picked = asks.set(
+                "chooseCardsForZoneChange(ZoneType,List,SpellAbility,CardCollection,int,int,DelayedReveal,String,Player)",
+                null, asks.obs(fetchList, delayedReveal), V2Asks.<Card>list(fetchList), min, max, sa, null, false,
+                stock);
+        return stock.taken() ? stock.get() : picked;
+    }
+
+    /** The cards a part of a cost paid while an effect resolves takes: exactly as many as the part needs, as a
+     *  person picks them. The seat said yes to the payment before, so there is no declining here. */
+    @Override
+    public CardCollectionView chooseCardsForCost(CardCollectionView optionList, SpellAbility sa,
+            forge.game.cost.CostPartWithList cpl, int amount, boolean isOptional, String prompt) {
+        if (STOCK_COSTS || !live()) {
+            return super.chooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt);
+        }
+        if (optionList.size() < amount) {
+            return null;
+        }
+        try {
+            final List<Card> chosen = new V2CostAsks(asks).cards(V2CostDecision.name(cpl), "cards", sa,
+                    V2Asks.<Card>list(optionList), amount, amount, false, null);
+            return chosen == null ? null : new CardCollection(chosen);
+        } catch (V2Asks.StepFault e) {
+            return V2Pay.fault(asks, V2CostAsks.CB, e,
+                    () -> super.chooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt));
+        }
+    }
+
+    /** The colours of a source that makes several mana in any combination: one number for each colour but the
+     *  last, in the engine's order of colours, as a person's dialog divides the amount. */
+    @Override
+    public Map<Byte, Integer> specifyManaCombo(SpellAbility sa, ColorSet colorSet, int manaAmount,
+            boolean different) {
+        if (STOCK_PAY || !live()) {
+            return super.specifyManaCombo(sa, colorSet, manaAmount, different);
+        }
+        final String cb = "specifyManaCombo(SpellAbility,ColorSet,int,boolean)";
+        final List<forge.card.MagicColor.Color> colors = new ArrayList<>();
+        for (forge.card.MagicColor.Color c : colorSet.getOrderedColors()) {
+            if (c != forge.card.MagicColor.Color.COLORLESS) {
+                colors.add(c);
+            }
+        }
+        final int each = different ? 1 : manaAmount;
+        final Map<Byte, Integer> out = new java.util.LinkedHashMap<>();
+        try (V2Asks.Call call = asks.call(cb)) {
+            try {
+                int left = Math.min(manaAmount, each * colors.size());
+                for (int i = 0; i < colors.size(); i++) {
+                    final int after = each * (colors.size() - 1 - i);
+                    final int lo = Math.max(0, left - after);
+                    final int hi = Math.min(each, left);
+                    int n = lo;
+                    if (hi > lo) {
+                        final V2Ask a = asks.about(V2Ask.number(cb, lo, hi), sa);
+                        a.subj = "{\"sy\":\"" + colors.get(i).getShortName() + "\",\"sp\":\"mana\"}";
+                        n = asks.stepNumber(a);
+                    }
+                    if (n > 0) {
+                        out.put(colors.get(i).getColorMask(), n);
+                    }
+                    left -= n;
+                }
+                return out;
+            } catch (V2Asks.StepFault e) {
+                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                return V2Pay.fault(asks, cb, e, () -> super.specifyManaCombo(sa, colorSet, manaAmount, different));
+            }
+        }
+    }
+
+    /** Which of the pool's mana pays a shard when several can: the first, as for a person outside full control
+     *  (PlayerControllerHuman.chooseManaFromPool). The seat's choice is the colour, in the payment's ask. */
+    @Override
+    public forge.game.mana.Mana chooseManaFromPool(List<forge.game.mana.Mana> manaChoices) {
+        if (STOCK_PAY || !live()) {
+            return super.chooseManaFromPool(manaChoices);
+        }
+        count("pool_mana_first");
+        return manaChoices.get(0);
+    }
+
+    @Override
+    public Map<Card, forge.card.mana.ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa,
+            forge.card.mana.ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures,
+            Integer maxReduction) {
+        if (STOCK_PAY || !live()) {
+            return super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
+                    maxReduction);
+        }
+        return V2Pay.convoke(this, asks, sa, manaCost, untappedCards, artifacts, creatures, maxReduction,
+                () -> super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
+                        maxReduction));
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDelve(int genericAmount, forge.game.card.CardCollection grave) {
+        if (STOCK_PAY || !live()) {
+            return super.chooseCardsToDelve(genericAmount, grave);
+        }
+        return V2Pay.delve(asks, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
+    }
+
+    // ------------------------------------------------------------------
+    // plays and payments outside a priority action: a person's roads (version 5, points 20 and 21)
+
+    private static final boolean STOCK_PLAYS = STOCK.contains("plays");
+    private static final boolean STOCK_DAMAGE = STOCK.contains("damage");
+    /** The count of the seat's asks when it last said yes to a confirmation of an effect. */
+    private int confirmedAt = -1;
+
+    @Override
+    public void playSpellAbilityNoStack(SpellAbility effectSA, boolean mayChoseNewTargets) {
+        if (STOCK_PLAYS || !live()) {
+            super.playSpellAbilityNoStack(effectSA, mayChoseNewTargets);
+            return;
+        }
+        PlaySpellAbility.playSpellAbilityNoStack(this, getPlayer(), effectSA, !mayChoseNewTargets);
+    }
+
+    @Override
+    public boolean playTrigger(Card host, WrappedAbility wrapperAbility, boolean isMandatory) {
+        if (STOCK_PLAYS || !live()) {
+            return super.playTrigger(host, wrapperAbility, isMandatory);
+        }
+        return PlaySpellAbility.playSpellAbilityNoStack(this, getPlayer(), wrapperAbility, false);
+    }
+
+    /** A person's: the order is the seat's ask, and each is put on the stack by the engine's cast procedure,
+     *  which asks the seat its targets and costs. Two-player: nothing is played by a teammate. */
+    @Override
+    public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        if (STOCK_PLAYS || !live()) {
+            super.orderAndPlaySimultaneousSa(activePlayerSAs);
+            return;
+        }
+        final Player p = getPlayer();
+        final List<SpellAbility> ordered = orderSimultaneousSa(activePlayerSAs);
+        for (int i = ordered.size() - 1; i >= 0; i--) {
+            final SpellAbility next = ordered.get(i);
+            if (next.isTrigger() && !next.isCopied()) {
+                PlaySpellAbility.playSpellAbility(this, p, next);
+                continue;
+            }
+            if (next.isCopied()) {
+                if (next.isSpell()) {
+                    // a copied spell is always put on the stack
+                    if (!next.getHostCard().isInZone(ZoneType.Stack)) {
+                        next.setHostCard(p.getGame().getAction().moveToStack(next.getHostCard(), next));
+                    } else {
+                        p.getGame().getStackZone().add(next.getHostCard());
+                    }
+                }
+                if (next.isMayChooseNewTargets()) {
+                    next.setupNewTargets(p);
+                }
+            }
+            p.getGame().getStack().add(next);
+        }
+    }
+
+    /** Play it or not, then the engine's cast procedure. An effect that asked the seat whether to play just
+     *  before is not asked twice. */
+    @Override
+    public boolean playSaFromPlayEffect(SpellAbility tgtSA) {
+        if (STOCK_PLAYS || !live()) {
+            return super.playSaFromPlayEffect(tgtSA);
+        }
+        if (confirmedAt != asks.puts) {
+            final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(() -> super.playSaFromPlayEffect(tgtSA));
+            final boolean yes = asks.decide("playSaFromPlayEffect(SpellAbility)", tgtSA, null, true, stock::get);
+            if (stock.taken() || !yes) {
+                return yes;         // a fault or a void game: the heuristic decided, and played
+            }
+        }
+        return PlaySpellAbility.playSpellAbility(this, getPlayer(), tgtSA);
+    }
+
+    /** Whether a cost can be paid, by the engine's own test of its parts and the listing's bound on its mana.
+     *  True wherever neither can tell. */
+    private boolean payable(Cost cost, SpellAbility sa) {
+        final Player p = getPlayer();
+        return V2Opt.quiet(getGame(), "payable", () -> {
+            try {
+                if (!cost.canPay(sa, p, true)) {
+                    return false;
+                }
+                final forge.game.cost.CostPartMana mc = cost.getCostMana();
+                if (mc == null) {
+                    return true;
+                }
+                final forge.game.mana.ManaCostBeingPaid left =
+                        new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
+                final List<Card> cards = V2Opt.sources(getGame(), p);
+                return V2Check.rest(V2Check.board(getGame(), p, cards), sa, left.getUnpaidShards(), null);
+            } catch (RuntimeException e) {
+                return true;
+            }
+        });
+    }
+
+    private static String need(Cost cost, SpellAbility sa) {
+        try {
+            final forge.game.cost.CostPartMana mc = cost.getCostMana();
+            return mc == null ? null : V2Pay.need(new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa)));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Pay or not, then a person's payment at resolution, each part and the mana by the seat's asks. */
+    private boolean payOrNot(String cb, Cost cost, SpellAbility sa, String prompt,
+            java.util.function.BooleanSupplier heuristic) {
+        final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(heuristic::getAsBoolean);
+        final boolean yes = asks.decide(cb, sa, need(cost, sa), payable(cost, sa), stock::get);
+        if (stock.taken() || !yes) {
+            return yes;
+        }
+        return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
+    }
+
+    @Override
+    public boolean payCostToPreventEffect(Cost cost, SpellAbility sa, boolean alreadyPaid,
+            FCollectionView<Player> allPayers) {
+        if (STOCK_PLAYS || !live()) {
+            return super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
+        }
+        if (alreadyPaid) {
+            count("unless_already_paid");       // another player paid: paying again changes nothing
+            return false;
+        }
+        return payOrNot("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)", cost, sa, null,
+                () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+    }
+
+    @Override
+    public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
+        if (STOCK_PLAYS || !live()) {
+            return super.payCombatCost(card, cost, sa, prompt);
+        }
+        if (cost.isOnlyManaCost() && cost.getTotalMana().isZero()) {
+            return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
+        }
+        return payOrNot("payCombatCost(Card,Cost,SpellAbility,String)", cost, sa, prompt,
+                () -> super.payCombatCost(card, cost, sa, prompt));
+    }
+
+    @Override
+    public boolean payCostDuringRoll(Cost cost, SpellAbility sa) {
+        if (STOCK_PLAYS || !live()) {
+            return super.payCostDuringRoll(cost, sa);
+        }
+        return payOrNot("payCostDuringRoll(Cost,SpellAbility)", cost, sa, null,
+                () -> super.payCostDuringRoll(cost, sa));
+    }
+
+    @Override
+    public Map<Card, Integer> assignCombatDamage(Card attacker, CardCollectionView blockers,
+            CardCollectionView remaining, int damageDealt, GameEntity defender, boolean overrideOrder) {
+        if (STOCK_DAMAGE || !live()) {
+            return super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
+        }
+        return V2Damage.assign(asks, attacker, blockers, damageDealt, defender, overrideOrder,
+                () -> super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder));
+    }
+
+    @Override
+    public boolean chooseTargetsFor(SpellAbility currentAbility) {
+        if (STOCK_TARGETS || !live()) {
+            return super.chooseTargetsFor(currentAbility);
+        }
+        if (cancelInjected(V2Targets.CB)) {
+            return false;
+        }
+        return V2Targets.choose(this, asks, currentAbility, () -> super.chooseTargetsFor(currentAbility));
+    }
+
+    @Override
+    public forge.game.spellability.TargetChoices chooseNewTargetsFor(SpellAbility ability,
+            java.util.function.Predicate<GameObject> filter, boolean optional) {
+        if (STOCK_TARGETS || !live()) {
+            return super.chooseNewTargetsFor(ability, filter, optional);
+        }
+        return V2Targets.chooseNew(this, asks, ability, filter, optional,
+                () -> super.chooseNewTargetsFor(ability, filter, optional));
     }
 
     // ------------------------------------------------------------------
@@ -790,13 +1275,23 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
-        return asks.confirmAction(sa, mode, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+        final boolean yes = asks.confirmAction(sa, mode,
+                () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+        confirmedAt = yes ? asks.puts : -1;
+        return yes;
     }
 
     @Override
     public boolean confirmTrigger(WrappedAbility wrapper) {
         if (!live()) {
             return super.confirmTrigger(wrapper);
+        }
+        // a trigger that is paid for as it resolves: where the cost cannot be paid a yes is a no, so none is asked
+        final SpellAbility wrapped = wrapper.getWrappedAbility();
+        final Cost cost = wrapped == null || STOCK_PLAYS ? null : wrapped.getPayCosts();
+        if (cost != null && !payable(cost, wrapped)) {
+            count("cannot_pay:confirmTrigger(WrappedAbility)");
+            return false;
         }
         return asks.confirmTrigger(wrapper, () -> super.confirmTrigger(wrapper));
     }
@@ -955,6 +1450,14 @@ public class V2Controller extends V2Base {
             return super.chooseCounterType(options, sa, prompt, params);
         }
         return asks.chooseCounterType(options, sa, () -> super.chooseCounterType(options, sa, prompt, params));
+    }
+
+    @Override
+    public String chooseProtectionType(SpellAbility sa, List<String> choices) {
+        if (!live()) {
+            return super.chooseProtectionType(sa, choices);
+        }
+        return asks.chooseProtectionType(sa, choices, () -> super.chooseProtectionType(sa, choices));
     }
 
     @Override

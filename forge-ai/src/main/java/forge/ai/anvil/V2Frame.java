@@ -26,12 +26,17 @@ import forge.game.player.RegisteredPlayer;
 import forge.item.PaperCard;
 
 /**
- * The version-4 frame writer of the v2 interface freeze (Anvil's
- * docs/design/v2-interface.md and anvil/v2/contract/store.schema.json). A
- * prototype: it writes what the frozen files describe from games the stock
- * heuristic plays on every seat, so that the reference reader runs on real
- * frames. It stands beside Obs, which writes version 3 and is not touched,
- * and it is off unless AnvilRun is given -v2frame.
+ * The frame writer of the v2 interface, at interface version 5 (Anvil's
+ * docs/design/v2-interface.md and anvil/v2/contract/store.schema.json). It
+ * writes what those files describe: the asks of a seat the model plays
+ * (V2Controller) and of a seat the stock heuristic plays (V2Recorder), the
+ * events between them and the marks that close an action or a call. It stands
+ * beside Obs, which writes version 3 and is not touched, and it is off unless
+ * AnvilRun is given -v2frame.
+ *
+ * <p>A frame holds no engine object id that counts up over a worker's life
+ * (point 9): a game's frame is the same bytes in any two launches of one jar,
+ * but for its wall time and the names a launch gives it.
  *
  * <p>One zstd frame a game, JSON lines inside, and a sidecar index, as in
  * version 3. Static and synchronized like Obs: one worker plays one game at a
@@ -39,12 +44,24 @@ import forge.item.PaperCard;
  * the hidden-card tracker up to the moment and writes the events it held.
  */
 public final class V2Frame {
-    public static final int SCHEMA_VERSION = 4;
-    public static final int INTERFACE_VERSION = 4;
+    public static final int SCHEMA_VERSION = 5;
+    public static final int INTERFACE_VERSION = 5;
     private static final int ZSTD_LEVEL = 3;
     /** The SHA-256 of Anvil's anvil/v2/contract/callbacks.yaml as this fork was built with it: the wire's hello
      *  carries it, and a server built with another catalogue ends the session (wire.proto, WorkerHello). */
-    public static final String CATALOGUE_SHA256 = "7a85cc2161be831c26f7d73a38499345bf5f798fe61f27e3e770a8ae7c9c9e78";
+    public static final String CATALOGUE_SHA256 = "6f40214454e06bed40471ca3fba181d19dbf3a30279550d65969ebf1629345b2";
+
+    /** The game record's `asks.plain_taps` (point 11): whether a priority ask lists every mana ability, one whose
+     *  whole cost is a tap and whose whole effect is mana among them. Off unless -Danvil.v2.plain_taps=true. The
+     *  setting is read when a game's frame begins and holds for that game, so that the record is true of every ask
+     *  of it; with no frame open it is the property as it stands. */
+    public static final String PLAIN_TAPS_PROPERTY = "anvil.v2.plain_taps";
+    private static volatile boolean plainTaps;
+    private static volatile boolean plainTapsHeld;
+
+    public static boolean plainTaps() {
+        return plainTapsHeld ? plainTaps : Boolean.getBoolean(PLAIN_TAPS_PROPERTY);
+    }
 
     /** Who is handed every record of a game's frame as it is written: the wire, which sends a served seat's
      *  server the frame's own bytes (interface, point 1). */
@@ -98,6 +115,8 @@ public final class V2Frame {
     private static long seq;
     private static long evCount;
     private static int nextAct;
+    /** The next invocation of a seat's callback (interface version 5, point 1). */
+    private static int nextCall;
     private static boolean[] knowsList;
     private static int[] attempts;
     private static final ArrayDeque<Action> actions = new ArrayDeque<>();
@@ -161,6 +180,7 @@ public final class V2Frame {
         seq = 0;
         evCount = 0;
         nextAct = 1;
+        nextCall = 0;
         loopCb = null;
         loopStreak = 0;
         nAsks = 0;
@@ -179,6 +199,8 @@ public final class V2Frame {
             return;
         }
         game = g;
+        plainTaps = Boolean.getBoolean(PLAIN_TAPS_PROPERTY);
+        plainTapsHeld = true;
         if (tap != null) {
             tap.start("g" + idx0);
         }
@@ -215,6 +237,8 @@ public final class V2Frame {
                 sb.append(",\"profile\":").append(Obs.q(((LobbyPlayerAi) lp).getAiProfile()));
             }
             if (p.getController() instanceof V2Controller) {
+                // the seat's generating network, as its answerer names it: on the wire the network the server's
+                // hello named, "<checkpoint>@<checkpoint_sha256>" (V2Wire.network; point 23)
                 sb.append(",\"ans\":\"model\",\"ckpt\":").append(Obs.q(((V2Controller) p.getController()).answererName()))
                         .append(",\"knows_list\":true}");
             } else {
@@ -223,7 +247,9 @@ public final class V2Frame {
         }
         sb.append("],\"caps\":{\"turn\":").append(g.getRules().getAnvilTurnCap())
                 .append(",\"windows\":").append(g.getRules().getAnvilWindowCap())
-                .append(",\"loop\":999,\"stack\":0},\"handover\":[],\"events\":true");
+                .append(",\"loop\":999,\"stack\":0},\"handover\":[],\"events\":true")
+                // the two settings of what a seat is asked (point 11); the parts of a cost are paid in the engine's order
+                .append(",\"asks\":{\"plain_taps\":").append(plainTaps).append(",\"cost_order\":false}");
         if (V2Stops.on()) {
             sb.append(",\"stops\":").append(V2Stops.json());
         }
@@ -416,6 +442,20 @@ public final class V2Frame {
         if (a.whole) {
             sb.append(",\"cond\":{\"whole\":true}");
         }
+        if (a.call < 0) {
+            a.call = nextCall++;        // an ask that is the whole of its callback's invocation
+            a.ci = 0;
+        }
+        sb.append(",\"call\":").append(a.call).append(",\"ci\":").append(a.ci);
+        if (a.catt > 0) {
+            sb.append(",\"catt\":").append(a.catt);
+        }
+        if (a.par >= 0) {
+            sb.append(",\"par\":").append(a.par);
+        }
+        if (a.need != null) {
+            sb.append(",\"need\":").append(a.need);
+        }
         Action act = actions.peek();
         if (a.priority && !passOnly && !stopped) {
             sb.append(",\"act\":").append(nextAct).append(",\"ai\":0,\"att\":").append(attempts[seat]);
@@ -463,17 +503,35 @@ public final class V2Frame {
         if (!a.forced && "fault".equals(a.by) && a.why != null) {
             sb.append(",\"why\":\"").append(a.why).append('"');
         }
-        sb.append(",\"ans\":");
         if (picks != null) {
-            sb.append("{\"picks\":").append(picks.toString().replace(" ", "")).append('}');
-        } else {
-            sb.append("{\"num\":").append(num).append('}');
-        }
+            sb.append(",\"ans\":{\"picks\":").append(picks.toString().replace(" ", "")).append('}');
+        } else if (num != null) {
+            sb.append(",\"ans\":{\"num\":").append(num).append('}');
+        }           // neither: a step that faulted and has no stock answer of its own (version 5, point 4)
         if (!a.forced && "model".equals(a.by) && a.logp != null) {
             sb.append(",\"mdl\":{\"logp\":").append(java.util.Arrays.toString(a.logp).replace(" ", ""))
                     .append(",\"temp\":").append(a.temp).append(a.greedy ? ",\"greedy\":true}" : "}");
         }
         sb.append('}');
+        write(sb);
+    }
+
+    /** The id of a new invocation of a seat's callback; -1 when the game is not written. */
+    static synchronized int newCall(Game g) {
+        return on(g) ? nextCall++ : -1;
+    }
+
+    /** An invocation of a callback was refused whole, or a step of it faulted: its asks stand as they were asked,
+     *  and what is asked after them is another invocation (version 5, point 2). */
+    static synchronized void redo(Game g, Player p, int call, int catt, String why) {
+        if (!on(g) || call < 0) {
+            return;
+        }
+        flush();
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"k\":\"mark\",\"m\":\"redo\",\"s\":").append(seq - 1).append(",\"t\":").append(turn())
+                .append(",\"call\":").append(call).append(",\"p\":").append(g.getRegisteredPlayers().indexOf(p))
+                .append(",\"why\":").append(Obs.q(why == null ? "refused" : why)).append('}');
         write(sb);
     }
 
@@ -588,7 +646,23 @@ public final class V2Frame {
         return null;
     }
 
+    /** Closes the open action: it stood (`commit`), or it was undone whole (`undo`), which says that the game and
+     *  what each seat knows are as they were before it. */
     static synchronized void closeAction(Game g, boolean committed, String why) {
+        close(g, committed ? "commit" : "undo", why);
+    }
+
+    /**
+     * Closes the open action with the mark `rollback` (version 5, point 3): the engine returned the action to its
+     * owner by its own procedure, and no undo of ours ran. The action did not happen, and what it showed stays
+     * shown, so the tracker is not put back and a reader keeps its knowledge where an `undo` puts it back. A
+     * recorded heuristic seat's play that failed is this (V2Recorder).
+     */
+    static synchronized void rollbackAction(Game g, String why) {
+        close(g, "rollback", why);
+    }
+
+    private static void close(Game g, String m, String why) {
         if (!on(g) || actions.isEmpty()) {
             return;
         }
@@ -598,8 +672,9 @@ public final class V2Frame {
             counts.merge("action_without_ask", 1, Integer::sum);
             return;
         }
+        boolean committed = m.equals("commit");
         StringBuilder sb = new StringBuilder(96);
-        sb.append("{\"k\":\"mark\",\"m\":\"").append(committed ? "commit" : "undo").append("\",\"s\":").append(seq - 1)
+        sb.append("{\"k\":\"mark\",\"m\":\"").append(m).append("\",\"s\":").append(seq - 1)
                 .append(",\"t\":").append(turn()).append(",\"act\":").append(a.id).append(",\"att\":").append(a.att)
                 .append(",\"p\":").append(a.seat);
         if (!committed && why != null) {
@@ -863,6 +938,7 @@ public final class V2Frame {
         counting = null;
         game = null;
         know = null;
+        plainTapsHeld = false;
         if (tap != null) {
             tap.end();
         }

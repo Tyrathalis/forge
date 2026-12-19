@@ -1,10 +1,19 @@
 package forge.ai.anvil;
 
 import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.SortedSet;
+
+import com.google.common.collect.ImmutableCollection;
+import com.google.common.collect.ImmutableMap;
 
 import com.google.common.collect.Multimap;
 import com.google.common.eventbus.Subscribe;
@@ -35,11 +44,29 @@ import forge.game.zone.ZoneView;
  * ability is its host's reference with the ability key; a zone is its type
  * and its seat. The bus dispatches on the posting thread, so an event's place
  * among the asks is exact.
+ *
+ * <p>A collection the game gives no order is written in the order of the
+ * frame's own ids (interface version 5, point 9; Anvil's registry O-173): a
+ * seat before a card, seats by their number and cards by their id. The engine
+ * holds such a collection in a hash table, whose order follows ids that count
+ * up over a worker's life, so that written as it stood one game was two
+ * frames. A list the game orders is written as it stands ({@link #ordered}).
  */
 final class V2Bus {
     /** events.yaml, store: false. */
     private static final Set<String> NOT_STORED = Set.of(
             "CombatChanged", "CombatUpdate", "GameFinished", "GameOutcome", "PlayerPriority", "SnapshotRestored");
+
+    /**
+     * The fields the engine declares as a list and fills from a set, each as "Kind.field":
+     * CardStatsChanged.cards is copied from a hash set of the cards whose characteristics a pass of the static
+     * abilities or of the state-based actions changed (GameAction.checkStaticAbilities, checkStateEffects;
+     * PhaseHandler's check before priority); CombatEnded.attackers is the combat's attackers read defender by
+     * defender, the defenders in a hash table's order, and CombatEnded.blockers its blockers read band by band,
+     * the bands in the order of their identity hashes (Combat.getAttackers, getAllBlockers).
+     */
+    static final Set<String> SET_FIELDS = Set.of(
+            "CardStatsChanged.cards", "CombatEnded.attackers", "CombatEnded.blockers");
 
     private final Game g;
 
@@ -83,7 +110,7 @@ final class V2Bus {
                     }
                     pe.f.add((first ? "\"" : ",\"") + part.getName() + "\":");
                     first = false;
-                    value(pe.f, v, 0);
+                    value(pe.f, v, 0, SET_FIELDS.contains(kind + "." + part.getName()));
                 }
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -141,7 +168,82 @@ final class V2Bus {
         return null;
     }
 
-    private void value(List<Object> f, Object v, int depth) {
+    /** Whether the game gives a collection's members an order: a list, and a set or a map of a class that keeps
+     *  one. Any other is a hash table's, and is written in the order of the frame's own ids. */
+    private static boolean ordered(Object v) {
+        if (v instanceof Map) {
+            return v instanceof SortedMap || v instanceof LinkedHashMap || v instanceof ImmutableMap
+                    || v instanceof EnumMap;
+        }
+        return v instanceof List || v instanceof SortedSet || v instanceof LinkedHashSet
+                || v instanceof ImmutableCollection || !(v instanceof Collection);
+    }
+
+    /** One member of a collection as it will be written, with what it is ordered by where the game gives no
+     *  order: a seat (0) before a card (1) before anything else (2), then the seat's number or the card's id,
+     *  then its written text. */
+    private static final class Member implements Comparable<Member> {
+        final List<Object> f = new ArrayList<>();
+        int rank = 2;
+        long id;
+        private String text;
+
+        String text() {
+            if (text == null) {
+                StringBuilder sb = new StringBuilder();
+                for (Object o : f) {
+                    sb.append(o instanceof Object[] ? ((Object[]) o)[0] + String.valueOf(((Object[]) o)[1]) : o);
+                }
+                text = sb.toString();
+            }
+            return text;
+        }
+
+        @Override
+        public int compareTo(Member o) {
+            if (rank != o.rank) {
+                return Integer.compare(rank, o.rank);
+            }
+            if (id != o.id) {
+                return Long.compare(id, o.id);
+            }
+            return text().compareTo(o.text());
+        }
+    }
+
+    /** What a member is ordered by: the member itself, or a map entry's key. */
+    private void orderBy(Member m, Object v) {
+        if (v instanceof PlayerView) {
+            m.rank = 0;
+            m.id = seat((PlayerView) v);
+        } else if (v instanceof CardView) {
+            m.rank = 1;
+            m.id = ((CardView) v).getId();
+        } else if (v instanceof Enum) {
+            m.id = ((Enum<?>) v).ordinal();
+        } else if (v instanceof Number) {
+            m.id = ((Number) v).longValue();
+        }
+    }
+
+    private void members(List<Object> f, List<Member> members, boolean sort) {
+        if (sort) {
+            members.sort(null);
+        }
+        f.add("[");
+        boolean first = true;
+        for (Member m : members) {
+            if (!first) {
+                f.add(",");
+            }
+            first = false;
+            f.addAll(m.f);
+        }
+        f.add("]");
+    }
+
+    /** `set`: the field is one the engine fills from a set, whatever its class ({@link #SET_FIELDS}). */
+    private void value(List<Object> f, Object v, int depth, boolean set) {
         if (v == null) {
             f.add("null");
         } else if (v instanceof CardView) {
@@ -174,30 +276,31 @@ final class V2Bus {
         } else if (v instanceof Enum || v instanceof CharSequence) {
             f.add(Obs.q(V2Opt.trunc(String.valueOf(v))));
         } else if (v instanceof Multimap && depth < 2) {
-            value(f, ((Multimap<?, ?>) v).asMap(), depth);
+            // a multimap's keys are a hash table's in every one the engine posts (HashMultimap; ArrayListMultimap
+            // too), so they are always put in order; a key's values are a set or a list, and are taken as such
+            value(f, ((Multimap<?, ?>) v).asMap(), depth, true);
         } else if (v instanceof Map && depth < 2) {
-            f.add("[");
-            boolean first = true;
+            List<Member> members = new ArrayList<>();
             for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
-                f.add(first ? "[" : ",[");
-                first = false;
-                value(f, e.getKey(), depth + 1);
-                f.add(",");
-                value(f, e.getValue(), depth + 1);
-                f.add("]");
+                Member m = new Member();
+                orderBy(m, e.getKey());
+                m.f.add("[");
+                value(m.f, e.getKey(), depth + 1, false);
+                m.f.add(",");
+                value(m.f, e.getValue(), depth + 1, false);
+                m.f.add("]");
+                members.add(m);
             }
-            f.add("]");
+            members(f, members, set || !ordered(v));
         } else if (v instanceof Iterable && depth < 3) {
-            f.add("[");
-            boolean first = true;
+            List<Member> members = new ArrayList<>();
             for (Object o : (Iterable<?>) v) {
-                if (!first) {
-                    f.add(",");
-                }
-                first = false;
-                value(f, o, depth + 1);
+                Member m = new Member();
+                orderBy(m, o);
+                value(m.f, o, depth + 1, false);
+                members.add(m);
             }
-            f.add("]");
+            members(f, members, set || !ordered(v));
         } else if (v instanceof Collection) {
             f.add("[]");
         } else if (v instanceof forge.game.card.CounterType) {

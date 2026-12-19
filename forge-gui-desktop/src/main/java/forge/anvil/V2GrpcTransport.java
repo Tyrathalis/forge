@@ -10,6 +10,7 @@ import com.google.protobuf.ByteString;
 import forge.ai.anvil.V2Wire;
 import forge.anvil.bridge.v2.Answer;
 import forge.anvil.bridge.v2.Ask;
+import forge.anvil.bridge.v2.Closed;
 import forge.anvil.bridge.v2.GameClose;
 import forge.anvil.bridge.v2.GameOpen;
 import forge.anvil.bridge.v2.SeatBridgeGrpc;
@@ -31,6 +32,10 @@ import io.grpc.stub.StreamObserver;
  * ask's are each a loss: the game is void and the stream is dropped, so that no late answer is ever read as the
  * answer to a later ask (the old bridge's issue #9). The deadline is the server's default from its hello;
  * -Danvil.v2.deadline.ms sets another, and it is an operational knob and no part of a correctness argument.
+ *
+ * A game's close waits for its Closed as an ask waits for its answer, inside the same deadline. The hello's
+ * `checkpoint` and `checkpoint_sha256` are kept for the session, and the game record's `ckpt` is written from
+ * them (V2Wire.network).
  */
 public final class V2GrpcTransport implements V2Wire.Transport {
     /** The stream ended: by the server, by the network, or by an abort that says why. */
@@ -52,6 +57,8 @@ public final class V2GrpcTransport implements V2Wire.Transport {
     private StreamObserver<WorkerMsg> out;
     private LinkedBlockingQueue<Object> in;
     private int deadlineMs;
+    private String checkpoint = "";
+    private String checkpointSha256 = "";
     /** Why the session's stream has ended, once it has been read to have. */
     private String ended;
     private volatile boolean draining;
@@ -106,6 +113,8 @@ public final class V2GrpcTransport implements V2Wire.Transport {
             }
             deadlineMs = deadlineOverride > 0 ? deadlineOverride
                     : h.getDefaultDeadlineMs() > 0 ? h.getDefaultDeadlineMs() : 30000;
+            checkpoint = h.getCheckpoint();
+            checkpointSha256 = h.getCheckpointSha256();
             out = stream;
             in = q;
             ended = null;
@@ -232,9 +241,50 @@ public final class V2GrpcTransport implements V2Wire.Transport {
     }
 
     @Override
-    public String close(String gameId, byte[] records, long first) {
-        return send(WorkerMsg.newBuilder().setGameClose(GameClose.newBuilder().setGameId(gameId)
+    public String checkpoint() {
+        return checkpoint;
+    }
+
+    @Override
+    public String checkpointSha256() {
+        return checkpointSha256;
+    }
+
+    /** The close and its reply. No ask is outstanding when a game closes, so nothing else can be on the stream
+     *  but an older ping's answer; anything else in the reply's place is a loss of the session, as it is for an
+     *  ask. */
+    @Override
+    public V2Wire.Closed close(String gameId, byte[] records, long first) {
+        String err = send(WorkerMsg.newBuilder().setGameClose(GameClose.newBuilder().setGameId(gameId)
                 .setRecords(ByteString.copyFrom(records)).setFirst(first)).build());
+        if (err != null) {
+            return V2Wire.Closed.lost(err);
+        }
+        final long until = System.nanoTime() + deadlineMs * 1000000L;
+        while (true) {
+            long left = (until - System.nanoTime()) / 1000000L;
+            Object m = left <= 0 ? null : poll(in, left);
+            if (m == null) {
+                return V2Wire.Closed.late();
+            }
+            if (m instanceof Ended) {
+                ended = ((Ended) m).why;
+                return V2Wire.Closed.lost("stream: " + ended);
+            }
+            ServerMsg msg = (ServerMsg) m;
+            if (msg.hasPing()) {
+                continue;               // a ping's answer that came after its own wait
+            }
+            if (!msg.hasClosed()) {
+                return V2Wire.Closed.lost("desync: a message that is no reply to a close");
+            }
+            Closed c = msg.getClosed();
+            if (!c.getGameId().equals(gameId)) {
+                return V2Wire.Closed.lost("desync: the reply to the close of " + c.getGameId() + " where "
+                        + gameId + " was closed");
+            }
+            return V2Wire.Closed.held(c.getHeld());
+        }
     }
 
     @Override
