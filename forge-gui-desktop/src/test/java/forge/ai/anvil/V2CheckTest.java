@@ -323,4 +323,56 @@ public class V2CheckTest extends AITest {
         AssertJUnit.assertEquals(life - 2, p.getLife());
     }
 
+    /** The option of a card that casts the named face (an adventure's name, a split half's). */
+    private static V2Opt.Built face(final Game game, final Player p, final Card host, final String name) {
+        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
+            if (b.way.base.getHostCard() == host && b.sa.getCardState() != null
+                    && name.equals(b.sa.getCardState().getName())) {
+                return b;
+            }
+        }
+        throw new AssertionError("no option casts " + name);
+    }
+
+    /** A second round of the review, 12-18: the cast puts the card in the face being cast before it reads a cost
+     *  or asks a target, and the listing read the whole card. */
+    @Test
+    public void anAdventureIsNotReadAsTheCreatureItsCardIs() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Goblin Electromancer", p);
+        final Card mountain = addCards("Mountain", 1, p).get(0);
+        final Card giant = addCardToZone("Bonecrusher Giant", p, ZoneType.Hand);
+        addCard("Grizzly Bears", game.getPlayers().get(0));
+        final V2Opt.Built stomp = face(game, p, giant, "Stomp");
+        AssertJUnit.assertNull("an instant of {1}{R} costs {R} beside the Electromancer", stomp.shut);
+        AssertJUnit.assertEquals("face", stomp.pay.open);
+        final V2Opt.Built creature = face(game, p, giant, "Bonecrusher Giant");
+        AssertJUnit.assertEquals("the creature is read: three mana and one Mountain", "pay:count", creature.shut);
+    }
+
+    @Test
+    public void aSplitHalfIsNotReadWithTheOtherHalfsColour() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Mountain", 2, p);
+        addCard("Gloom", game.getPlayers().get(0));
+        addCard("Ornithopter", game.getPlayers().get(0));
+        final Card wear = addCardToZone("Wear // Tear", p, ZoneType.Hand);
+        final V2Opt.Built b = face(game, p, wear, "Wear");
+        AssertJUnit.assertNull("Wear is red alone, and Gloom raises white spells", b.shut);
+        AssertJUnit.assertEquals("face", b.pay.open);
+    }
+
+    @Test
+    public void aSplitHalfsTargetsAreNotCountedWithTheOtherHalfsColour() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Island", 2, p);
+        addCard("Paladin en-Vec", game.getPlayers().get(0));
+        final Card fire = addCardToZone("Fire // Ice", p, ZoneType.Hand);
+        final V2Opt.Built ice = face(game, p, fire, "Ice");
+        AssertJUnit.assertNull("Ice is blue, and the Paladin's protection is from red", ice.shut);
+    }
+
 }

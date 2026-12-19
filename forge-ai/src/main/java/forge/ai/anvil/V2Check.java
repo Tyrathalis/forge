@@ -80,7 +80,10 @@ import forge.game.zone.ZoneType;
  * from a graveyard and mana only such a spell may spend both test. What a static gives a spell only on the stack
  * cannot be read from where the card is, so every spell is left open ("stack:grant") while a static in play gives
  * spells on the stack anything but a keyword known to leave the cost alone, and a spell whose own cost static
- * works only on the stack is left open too ("stack:coststatic"). The target test takes the card where it is.
+ * works only on the stack is left open too ("stack:coststatic"). And a spell whose cast puts the card in another
+ * face (a half of a split card, an adventure, a back face, a bestowed Aura, a prototype) is read by neither test
+ * ("face"): the listing sees the whole card's types and colours, and the engine reads the face alone. Beyond
+ * that the target test takes the card where it is.
  * <p>
  * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses now is
  * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
@@ -815,6 +818,23 @@ final class V2Check {
         return Math.max(0, (pay.reach - pay.need) / k);
     }
 
+    /** Whether the cast puts the card in a face it is not in now: a half of a split card, an adventure, the back
+     *  of a double-faced card, a bestowed Aura, a prototype, a face-down spell (Card.setSplitStateToPlayAbility,
+     *  which the cast procedure calls before it reads a cost or asks a target). The listing reads the card as it
+     *  is, with the whole card's types and colours, so such a spell's cost and targets are not read (an
+     *  independent review's cases, 12-18: Stomp beside Goblin Electromancer, Wear beside Gloom, Ice at a
+     *  creature with protection from red). */
+    static boolean otherFace(SpellAbility sa, Card host) {
+        if (host == null || host.isInPlay()) {
+            return false;
+        }
+        if (sa.isBestow() || sa.hasParam("Prototype") || sa.isCastFaceDown()) {
+            return true;
+        }
+        final forge.card.CardStateName face = sa.getCardStateName();
+        return face != null && host.hasState(face) && host.getCurrentStateName() != face;
+    }
+
     /** Why an option's own cost is not read here; null when it is. */
     private static String unread(Board b, SpellAbility sa, Card host, Cost base) {
         if (sa.isSpell()) {
@@ -827,6 +847,9 @@ final class V2Check {
             }
             if (sa.isCastFaceDown()) {
                 return "facedown";
+            }
+            if (otherFace(sa, host)) {
+                return "face";
             }
             // what the spell is given, or what its own cost static does, only once it is on the stack
             if (b.stackGrant) {
@@ -955,6 +978,10 @@ final class V2Check {
     static String targets(Game g, Player p, SpellAbility sa) {
         try {
             if (sa.isLandAbility()) {
+                return null;
+            }
+            if (otherFace(sa, sa.getHostCard())) {
+                V2Frame.count(g, "tgt_open:face");
                 return null;
             }
             if (sa.getApi() == ApiType.Charm) {
