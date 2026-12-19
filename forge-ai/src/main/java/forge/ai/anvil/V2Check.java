@@ -99,7 +99,8 @@ import forge.game.zone.ZoneType;
  * A spell the seat does not own, and a card whose text an effect has changed, are read by neither test
  * ("controller", "text"). Two things of the cast are not guarded and no card is known for either: the order in
  * which the seat applies two reductions that touch each other, and a combination of more than four optional
- * costs that the listing does not build.
+ * costs that the listing does not build. A reduction that may not take the cost below a floor (MinMana) is the
+ * one kind whose result is known to turn on the order, and it is unread.
  * <p>
  * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses now is
  * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
@@ -379,7 +380,14 @@ final class V2Check {
     /** The parameters of a cost static that read nothing a cast changes before the engine reads the cost. */
     private static final java.util.Set<String> COST_PARAMS = java.util.Set.of("Mode", "Description", "Amount",
             "Type", "ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected", "EffectZone", "AffectedZone",
-            "Cost", "Color", "Secondary", "IgnoreGeneric", "ForEachShard", "RaiseTo", "PlayerTurn", "Phases");
+            "Cost", "Color", "Secondary", "IgnoreGeneric", "ForEachShard", "RaiseTo", "PlayerTurn", "Phases",
+            "OnlyFirstSpell", "Condition");
+    /** The conditions of a cost static that a cast cannot change: whose turn it is, and day or night. Any other
+     *  (delirium, metalcraft) can be met by the card's move or by a part of the cost paid first. */
+    private static final java.util.Set<String> COST_CONDITIONS = java.util.Set.of("PlayerTurn", "NotPlayerTurn",
+            "Night", "Day");
+    private static final boolean PRINT = Integer.getInteger("anvil.v2.check.audit.print", 0) > 0;
+    private static final java.util.Set<String> PRINTED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final String[] COST_FILTERS = {"ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected"};
     /** The words of a filter that a cast does not change, beside the names of types: who and whose, the kind of
      *  ability, colours, and where a spell was cast from (which the read holds on the card). */
@@ -415,10 +423,23 @@ final class V2Check {
      * the Heat, {2} less "if a card left your graveyard this turn", cast from the graveyard).
      */
     private static boolean costStaticUnread(StaticAbility st) {
+        final boolean unread = costStaticUnread0(st);
+        if (unread && PRINT && PRINTED.add(String.valueOf(st.getHostCard()).replaceAll(" \\(\\d+\\)$", ""))) {
+            System.out.println("[v2-check] COSTSTATIC " + st.getHostCard() + " | " + st.getMapParams());
+        }
+        return unread;
+    }
+
+    private static boolean costStaticUnread0(StaticAbility st) {
         for (String key : st.getMapParams().keySet()) {
             if (!COST_PARAMS.contains(key)) {
                 return true;
             }
+        }
+        // "the first spell each turn" is plain: the engine counts a spell as cast once it is paid for
+        // (MagicStack.add), so the listing and the cast count alike
+        if (st.hasParam("Condition") && !COST_CONDITIONS.contains(st.getParam("Condition"))) {
+            return true;
         }
         if (counts(st) && !costCountedNow(st)) {
             return true;
