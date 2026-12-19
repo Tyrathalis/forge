@@ -1033,8 +1033,13 @@ final class V2Check {
     /** A source that taps its card for one unit of mana and nothing else, at no cost in mana: what it does to a
      *  cost can be read ahead, since the engine puts its one unit on one part. */
     static boolean simple(Source s) {
-        return s.taps && s.costs == 0 && s.extra == 0 && !s.computed && !s.power && s.parts.size() == 1
-                && s.units.get(0) == 1 && s.masks.get(0).length == 1;
+        if (!(s.taps && s.costs == 0 && s.extra == 0 && !s.computed && !s.power && s.parts.size() == 1
+                && s.units.get(0) == 1 && s.masks.get(0).length == 1)) {
+            return false;
+        }
+        // mana with a restriction goes on a part by more than its colour
+        final String restricted = s.parts.get(0).getManaRestrictions();
+        return restricted == null || restricted.isEmpty();
     }
 
     /** `spent`: `used` has paid its unit, `left` is the cost after it, and its card makes nothing more. */

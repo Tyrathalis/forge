@@ -253,7 +253,17 @@ final class V2Pay {
         }
         // the bound: a source after whose use the rest cannot be covered is not offered. Where it would close
         // every source it is not believed, and all are offered.
-        if (BOUND && !sources.isEmpty()) {
+        // The bound reads a part's payers by colour. Mana spent as though it were another colour or type (a card
+        // played by an effect that says so, a granted conversion, snow for a colour) is not read by it, so there
+        // every source is offered.
+        boolean converted = pool.isSnowForColor();
+        for (final byte color : ManaAtom.MANATYPES) {
+            converted |= pool.getPossibleColorUses(color) != color;
+        }
+        if (converted && !sources.isEmpty()) {
+            V2Frame.count(g, "pay_unbound:convert");
+        }
+        if (BOUND && !converted && !sources.isEmpty()) {
             final V2Check.Board b = V2Check.board(g, p, cards);
             final List<ManaCostShard> left = cost.getUnpaidShards();
             final List<Opt> open = new ArrayList<>();
@@ -376,7 +386,7 @@ final class V2Pay {
                     if (!ok) {
                         V2Frame.count(g, "pay_failed_unmarked");
                     }
-                    return ok;
+                    return settle(p, sa, life, effect, ok);
                 }
                 V2Ask a = asks.about(new V2Ask(CB, "one"), sa);
                 a.step = "source";
@@ -389,12 +399,13 @@ final class V2Pay {
                     o = opts.get(asks.step(a).get(0));
                 } catch (V2Asks.StepFault e) {
                     if (asks.lost()) {
-                        return asks.voided(() -> rest.getAsBoolean());
+                        return settle(p, sa, life, effect, asks.voided(() -> rest.getAsBoolean()));
                     }
+                    // What the seat paid before the fault stays paid, so its answers stand and no mark takes
+                    // them back: the fault's own row says where the seat's part of the payment ended.
                     final String why = e.why == null ? "record" : e.why;
-                    asks.redo(call, "fault:" + why);
                     asks.count("fault:" + CB + ":" + why);
-                    return asks.asFault(() -> rest.getAsBoolean());
+                    return settle(p, sa, life, effect, asks.asFault(() -> rest.getAsBoolean()));
                 }
                 final int before = cost.getUnpaidShards().size();
                 final int floating = pool.totalMana();
@@ -426,6 +437,15 @@ final class V2Pay {
             sa.setManaCostBeingPaid(null);
             p.popPaidForSA();
         }
+    }
+
+    /** The end of a payment the heuristic finished: the life the seat chose for parts of it is paid where the
+     *  payment stands, as it is at the end of a payment the seat finished itself. */
+    private static boolean settle(Player p, SpellAbility sa, int life, boolean effect, boolean ok) {
+        if (ok && life > 0) {
+            p.payLife(life, sa, effect);
+        }
+        return ok;
     }
 
     /** A person's click on a source: the colours it may make are those the cost needs, its ability is played on

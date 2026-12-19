@@ -147,10 +147,10 @@ public class V2PlaysTest extends V2SeatFixture {
         noMana(true);
     }
 
-    /** The answerer returns nothing at the trigger's payment: a `redo` that names the fault, the answer record
+    /** The answerer returns nothing at the trigger's payment: no `redo` (nothing paid is taken back), the answer record
      *  says `fault` and why, the heuristic pays, and the opponent discards. */
     @Test
-    public void aFaultAtATriggersPaymentIsARedoAndTheHeuristicPays() {
+    public void aFaultAtATriggersPaymentIsAFaultRowAndTheHeuristicPays() {
         final Script script = new Script();
         script.on(YES, null, a -> List.of(1));
         script.on("payManaCost", "source", a -> FAULT);
@@ -164,10 +164,7 @@ public class V2PlaysTest extends V2SeatFixture {
         final String ret = ret(pay.get(0).s);
         AssertJUnit.assertEquals(ret, "fault", str(ret, "by"));
         AssertJUnit.assertEquals(ret, "model_error", str(ret, "why"));
-        final List<String> redo = marks("redo");
-        AssertJUnit.assertEquals(dumpDecs(), 1, redo.size());
-        AssertJUnit.assertEquals("fault:model_error", str(redo.get(0), "why"));
-        AssertJUnit.assertEquals(String.valueOf(pay.get(0).call), num(redo.get(0), "call"));
+        AssertJUnit.assertEquals(dumpDecs(), 0, marks("redo").size());
         AssertJUnit.assertEquals("the heuristic paid", 1, tapped(p, "Badlands") + tapped(p, "Swamp"));
         AssertJUnit.assertEquals(0, opp.getCardsIn(ZoneType.Hand).size());
         final Map<String, Integer> n = noStock(game);

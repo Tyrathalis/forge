@@ -34,7 +34,11 @@ final class V2CostAsks implements V2CostDecision.Chooser {
         options.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
         final String name = part + "." + step;
         for (int tries = 0; tries <= V2Asks.REASKS; tries++) {
-            try (V2Asks.Call call = asks.call(CB, tries)) {
+            // The picks of one part are steps of one invocation, so that a fault at a later pick closes them all
+            // when the heuristic decides the part anew. A set the part tests whole is an invocation of its own:
+            // its refusal takes back that set and nothing picked before it.
+            final boolean shared = tries == 0 && whole == null && open != null;
+            try (V2Asks.Call call = shared ? asks.reopen(open, CB) : asks.call(CB, tries)) {
                 final List<Card> chosen;
                 try {
                     chosen = asks.set(CB, name, tries == 0 ? asks.obs(options, null) : null, options, min, max, sa,
@@ -43,7 +47,11 @@ final class V2CostAsks implements V2CostDecision.Chooser {
                     asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
                     throw e;
                 }
-                if (whole == null || whole.test(chosen)) {
+                if (whole == null) {
+                    open = call;
+                    return chosen;
+                }
+                if (whole.test(chosen)) {
                     return chosen;
                 }
                 asks.count("whole_refused:" + CB);
@@ -62,7 +70,25 @@ final class V2CostAsks implements V2CostDecision.Chooser {
 
     @Override
     public Player player(String part, String step, SpellAbility sa, List<Player> options, boolean optional) {
-        return asks.one(CB, part + "." + step, null, false, asks.obs(), options, false, sa,
-                V2Asks.<Player>noStock());
+        try (V2Asks.Call call = open != null ? asks.reopen(open, CB) : asks.call(CB)) {
+            final Player chosen;
+            try {
+                chosen = asks.one(CB, part + "." + step, null, false, asks.obs(), options, false, sa,
+                        V2Asks.<Player>noStock());
+            } catch (V2Asks.StepFault e) {
+                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                throw e;
+            }
+            open = call;
+            return chosen;
+        }
+    }
+
+    /** The invocation the picks of the part being decided share; null before its first pick. */
+    private V2Asks.Call open;
+
+    @Override
+    public void part() {
+        open = null;
     }
 }

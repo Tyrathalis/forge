@@ -1147,7 +1147,7 @@ public class V2PayTest extends V2SeatFixture {
     // case 11: a fault at a payment step
 
     /** The answerer returns nothing at a payment's first step, or at its second with the first answered: the
-     *  invocation is closed by a `redo` that names the fault, the answer record says `fault` and why, the
+     *  answer record says `fault` and why and no `redo` is written (what was paid stays paid), the
      *  heuristic pays what is left, and the cast stands. */
     private void payFault(final int at) {
         final Game game = initAndCreateGame();
@@ -1171,10 +1171,9 @@ public class V2PayTest extends V2SeatFixture {
         final String ret = ret(pay.get(at).s);
         AssertJUnit.assertEquals(ret, "fault", str(ret, "by"));
         AssertJUnit.assertEquals(ret, "model_error", str(ret, "why"));
-        final List<String> redo = marks("redo");
-        AssertJUnit.assertEquals(dumpDecs(), 1, redo.size());
-        AssertJUnit.assertEquals("fault:model_error", str(redo.get(0), "why"));
-        AssertJUnit.assertEquals(String.valueOf(pay.get(0).call), num(redo.get(0), "call"));
+        // what the seat paid before the fault stays paid, so no mark takes its answers back: the fault's own
+        // row says where the seat's part ended (an independent review, 12-19)
+        AssertJUnit.assertEquals(dumpDecs(), 0, marks("redo").size());
         AssertJUnit.assertSame(c, p.getController());
         AssertJUnit.assertEquals("the heuristic paid the rest and the cast stands" + dumpDecs(), ZoneType.Stack,
                 zone(game, giant));
@@ -1190,12 +1189,12 @@ public class V2PayTest extends V2SeatFixture {
     }
 
     @Test
-    public void aFaultAtAPaymentsFirstStepIsARedoAndTheHeuristicPays() {
+    public void aFaultAtAPaymentsFirstStepIsAFaultRowAndTheHeuristicPays() {
         payFault(0);
     }
 
     @Test
-    public void aFaultAtAPaymentsSecondStepIsARedoAndTheHeuristicPaysTheRest() {
+    public void aFaultAtAPaymentsSecondStepIsAFaultRowAndTheHeuristicPaysTheRest() {
         payFault(1);
     }
 }

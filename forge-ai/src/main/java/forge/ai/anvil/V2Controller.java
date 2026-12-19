@@ -1165,7 +1165,9 @@ public class V2Controller extends V2Base {
                 final forge.game.mana.ManaCostBeingPaid left =
                         new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
                 final List<Card> cards = V2Opt.sources(getGame(), p);
-                return V2Check.rest(V2Check.board(getGame(), p, cards), sa, left.getUnpaidShards(), null);
+                final V2Check.Board board = V2Check.board(getGame(), p, cards);
+                // the cost is read as written: where something in play changes costs, it is not known too dear
+                return board.reducers || V2Check.rest(board, sa, left.getUnpaidShards(), null);
             } catch (RuntimeException e) {
                 return true;
             }

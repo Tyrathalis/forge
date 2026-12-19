@@ -58,6 +58,10 @@ class V2CostDecision extends CostDecisionMakerBase {
      * person has a cancel at that point; where it is false a caller returns null only when it cannot answer.
      */
     interface Chooser {
+        /** A part of the cost is about to be decided: the asks until the next part are that part's. */
+        default void part() {
+        }
+
         /**
          * Between {@code min} and {@code max} distinct cards of {@code options}, in the order picked. Where
          * {@code whole} is not null the selection as a whole must pass it as well; one that does not is taken and
@@ -102,6 +106,12 @@ class V2CostDecision extends CostDecisionMakerBase {
 
     /** A part's name in a step: the class the engine's visitor reads it as, which for a part the visitor has no
      *  visit of its own for is the class it extends (teamwork is a tap of creatures, waterbending a mana part). */
+    /** Says that the next visit is of a new part, and hands this back for the visit. */
+    V2CostDecision part() {
+        chooser.part();
+        return this;
+    }
+
     static String name(final CostPart cost) {
         if (cost instanceof forge.game.cost.CostTeamwork) {
             return "CostTapType";
