@@ -414,4 +414,33 @@ public class V2CheckTest extends AITest {
         AssertJUnit.assertNull("affinity for artifacts takes two off", of(game, p, frogmite).shut);
     }
 
+    /** A fourth round of the review, 12-18: the move to the stack is itself the event a reduction waits for. */
+    @Test
+    public void aReductionWithAConditionTheCastMeetsIsNotRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Lier, Disciple of the Drowned", p);
+        addCards("Mountain", 1, p);
+        addCards("Plains", 1, p);
+        addCard("Grizzly Bears", game.getPlayers().get(0));
+        final Card wilt = addCardToZone("Wilt in the Heat", p, ZoneType.Graveyard);
+        game.getAction().checkStaticAbilities();
+        final V2Opt.Built b = of(game, p, wilt);
+        AssertJUnit.assertNull("it leaves the graveyard as it is cast, and costs {R}{W}", b.shut);
+        AssertJUnit.assertEquals("coststatic", b.pay.open);
+    }
+
+    @Test
+    public void aPlainReductionIsStillRead() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Goblin Electromancer", p);
+        addCards("Mountain", 1, p);
+        final Card strike = addCardToZone("Lightning Strike", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, strike);
+        AssertJUnit.assertNull("{1}{R} less {1}", b.shut);
+        AssertJUnit.assertNull("and the static is read", b.pay.open);
+        AssertJUnit.assertEquals(1, b.pay.need);
+    }
+
 }

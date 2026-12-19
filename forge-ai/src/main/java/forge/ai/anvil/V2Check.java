@@ -90,6 +90,16 @@ import forge.game.zone.ZoneType;
  * (and, for a reduction, a graveyard); one that counts the spell's targets, or anything else the cast sets, is
  * not read, and the option stays open ("coststatic").
  * <p>
+ * <b>A cost static is read only when it is plain.</b> The cast also leaves a zone, chooses modes and values, and
+ * may pay the parts that are not mana before the engine reads the mana. So a static with a condition, a presence
+ * test or any parameter not known to be fixed, and one whose filter holds a word that is not a type, a colour, an
+ * owner or a controller, is unread whatever it would do. The same holds for a restriction on what mana may be
+ * spent on: one that fails in the listing is believed only when it is plain, and the mana is counted otherwise.
+ * A spell the seat does not own, and a card whose text an effect has changed, are read by neither test
+ * ("controller", "text"). Two things of the cast are not guarded and no card is known for either: the order in
+ * which the seat applies two reductions that touch each other, and a combination of more than four optional
+ * costs that the listing does not build.
+ * <p>
  * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses now is
  * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
  * counters) is read now, and only on a board where no source's cost or effect, and no cost of the option,
@@ -365,12 +375,91 @@ final class V2Check {
         }
     }
 
-    /** A static that changes a cost by a number its payer chooses, by what the ability targets, or by an amount
-     *  the listing cannot count as the cast will: the listing holds no target and asks no number, so the cost
-     *  it would read is not the cost of the cast. */
+    /** The parameters of a cost static that read nothing a cast changes before the engine reads the cost. */
+    private static final java.util.Set<String> COST_PARAMS = java.util.Set.of("Mode", "Description", "Amount",
+            "Type", "ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected", "EffectZone", "AffectedZone",
+            "Cost", "Color", "Secondary", "IgnoreGeneric", "ForEachShard", "RaiseTo", "PlayerTurn", "Phases");
+    private static final String[] COST_FILTERS = {"ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected"};
+    /** The words of a filter that a cast does not change, beside the names of types: who and whose, the kind of
+     *  ability, colours, and where a spell was cast from (which the read holds on the card). */
+    private static final java.util.Set<String> PLAIN_WORDS = java.util.Set.of("Card", "Self", "You", "Opponent",
+            "Player", "Activated", "Spell", "Static", "YouCtrl", "YouOwn", "OppCtrl", "OppOwn", "Other",
+            "Permanent", "Historic", "token", "Colorless", "MultiColor", "MonoColor", "White", "Blue", "Black",
+            "Red", "Green", "Equip", "Loyalty", "ManaAbility", "IsCommander");
+
+    /** Whether a word of a filter reads only what the card is: a type, a colour, an owner, a controller. */
+    private static boolean plainWord(String word) {
+        String w = word.trim();
+        if (w.startsWith("!")) {
+            w = w.substring(1);
+        }
+        if (w.isEmpty() || PLAIN_WORDS.contains(w) || w.startsWith("wasCast")) {
+            return true;
+        }
+        if (w.startsWith("non") && w.length() > 3) {
+            w = w.substring(3);
+        }
+        return forge.card.CardType.isACardType(w) || forge.card.CardType.isASupertype(w)
+                || forge.card.CardType.isASubType(w);
+    }
+
+    /**
+     * A cost static the listing does not read. The cast moves the card, chooses and pays before the engine reads
+     * the mana cost: the card goes to the stack and leaves its zone, modes, values and targets are chosen, and the
+     * parts of the cost that are not mana may be paid first. A static is therefore read only when everything it
+     * tests is known not to move with any of that: its parameters are all of the plain kind (no condition, no
+     * presence test, no number asked, nothing of a target), its amount is a number or a count the cast leaves
+     * alone, and its filters hold only plain words. Every other is unread, whatever it would do: an independent
+     * review broke a rule that named the hazards one at a time, four times running (12-18; the last was Wilt in
+     * the Heat, {2} less "if a card left your graveyard this turn", cast from the graveyard).
+     */
     private static boolean costStaticUnread(StaticAbility st) {
-        return st.hasParam("UpTo") || st.hasParam("ValidTarget") || st.hasParam("UnlessValidTarget")
-                || (counts(st) && !costCountedNow(st));
+        for (String key : st.getMapParams().keySet()) {
+            if (!COST_PARAMS.contains(key)) {
+                return true;
+            }
+        }
+        if (counts(st) && !costCountedNow(st)) {
+            return true;
+        }
+        for (String filter : COST_FILTERS) {
+            final String v = st.getParam(filter);
+            if (v == null) {
+                continue;
+            }
+            for (String word : v.split("[,+.]")) {
+                if (!plainWord(word)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a restriction on what mana may be spent on reads only plain things of the spell. One that fails
+     *  in the listing is believed only then: any other may pass once the cast has chosen (a kicked spell, a
+     *  mana value with X in it), and its mana is counted as if it could be spent. */
+    private static boolean believed(forge.game.spellability.AbilityManaPart part) {
+        if (part == null) {
+            return true;
+        }
+        for (String all : new String[] {part.getManaRestrictions(), part.getExtraManaRestriction()}) {
+            if (all == null || all.isEmpty()) {
+                continue;
+            }
+            for (String r : all.split(",")) {
+                if (r.equals("nonSpell") || r.equals("CumulativeUpkeep") || r.equals("CantPayGenericCosts")
+                        || r.startsWith("CostContains") || r.startsWith("CantCastSpellFrom")) {
+                    continue;
+                }
+                for (String word : r.split("[+.]")) {
+                    if (!plainWord(word)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     /** What a cost static's amount may be counted from and still be, in the listing, what the cast will count. */
@@ -405,12 +494,16 @@ final class V2Check {
                 return false;
             }
         }
+        final boolean raise = st.checkMode(StaticAbilityMode.RaiseCost);
+        if (raise && (expr.startsWith("Count$CardPower") || expr.startsWith("Count$CardCounters."))) {
+            return false;       // a spell's own counters do not follow it to the stack, and the raise would fall
+        }
         for (String ok : COST_COUNTS) {
             if (expr.startsWith(ok)) {
                 return true;
             }
         }
-        return !st.checkMode(StaticAbilityMode.RaiseCost) && expr.startsWith("Count$ValidGraveyard ");
+        return !raise && expr.startsWith("Count$ValidGraveyard ");
     }
 
     private static Source source(Board b, Card host, SpellAbility ma) {
@@ -716,7 +809,7 @@ final class V2Check {
         final List<Integer> units = new ArrayList<>();
         int reach = 0;
         for (Mana m : p.getManaPool()) {
-            if (m.meetsManaRestrictions(sa)) {
+            if (m.meetsManaRestrictions(sa) || !believed(m.getManaAbility())) {
                 units.add(m.getColor() & ALL);
                 reach++;
             }
@@ -737,7 +830,7 @@ final class V2Check {
             final int times = Math.min(s.times, most);
             int once = 0;
             for (int k = 0; k < s.parts.size(); k++) {
-                if (!s.parts.get(k).meetsManaRestrictions(sa)) {
+                if (!s.parts.get(k).meetsManaRestrictions(sa) && believed(s.parts.get(k))) {
                     continue;
                 }
                 final int[] masks = s.masks.get(k);
@@ -882,8 +975,31 @@ final class V2Check {
         return face != null && host.hasState(face) && host.getCurrentStateName() != face;
     }
 
+    /** Why neither test reads an option, for what the cast makes of its card before the engine reads a cost or
+     *  asks a target: another face; another controller, where the seat casts a card that is not its own; and
+     *  words of its text that an effect has changed, which the cast writes into the ability. Null when none. */
+    static String recast(SpellAbility sa, Card host, Player p) {
+        if (host == null) {
+            return null;
+        }
+        if (!host.getChangedTextColorWords().isEmpty() || !host.getChangedTextTypeWords().isEmpty()) {
+            return "text";
+        }
+        if (otherFace(sa, host)) {
+            return "face";
+        }
+        if (sa.isSpell() && p != null && (host.getOwner() != p || host.getController() != p)) {
+            return "controller";
+        }
+        return null;
+    }
+
     /** Why an option's own cost is not read here; null when it is. */
     private static String unread(Board b, SpellAbility sa, Card host, Cost base) {
+        final String recast = sa.isCastFaceDown() ? null : recast(sa, host, b.p);
+        if (recast != null) {
+            return recast;
+        }
         if (sa.isSpell()) {
             if (host.hasKeyword(Keyword.CONVOKE) || host.hasKeyword(Keyword.IMPROVISE)
                     || host.hasKeyword(Keyword.DELVE) || host.hasKeyword(Keyword.ASSIST)) {
@@ -894,9 +1010,6 @@ final class V2Check {
             }
             if (sa.isCastFaceDown()) {
                 return "facedown";
-            }
-            if (otherFace(sa, host)) {
-                return "face";
             }
             // what the spell is given, or what its own cost static does, only once it is on the stack
             if (b.stackGrant) {
@@ -1027,8 +1140,9 @@ final class V2Check {
             if (sa.isLandAbility()) {
                 return null;
             }
-            if (otherFace(sa, sa.getHostCard())) {
-                V2Frame.count(g, "tgt_open:face");
+            final String recast = recast(sa, sa.getHostCard(), p);
+            if (recast != null) {
+                V2Frame.count(g, "tgt_open:" + recast);
                 return null;
             }
             if (sa.getApi() == ApiType.Charm) {
