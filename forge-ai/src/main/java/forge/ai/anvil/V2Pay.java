@@ -174,6 +174,16 @@ final class V2Pay {
         return sb.toString();
     }
 
+    /** The options of a payment's next step, for a test. */
+    static List<String> optionsFor(Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa) {
+        final List<String> out = new ArrayList<>();
+        for (Opt o : options(null, g, p, cost, sa, 0, false,
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()))) {
+            out.add(o.json);
+        }
+        return out;
+    }
+
     private static List<Opt> options(V2Controller seat, Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa,
             int life, boolean effect, java.util.Set<SpellAbility> shut) {
         final ManaPool pool = p.getManaPool();
@@ -263,7 +273,7 @@ final class V2Pay {
         if (converted && !sources.isEmpty()) {
             V2Frame.count(g, "pay_unbound:convert");
         }
-        if (BOUND && !converted && !sources.isEmpty()) {
+        if (BOUND && !converted) {
             final V2Check.Board b = V2Check.board(g, p, cards);
             final List<ManaCostShard> left = cost.getUnpaidShards();
             final List<Opt> open = new ArrayList<>();
@@ -305,13 +315,17 @@ final class V2Pay {
                     V2Frame.count(g, "pay_source_closed");
                 }
             }
-            if (open.isEmpty() && out.isEmpty() && !V2Check.rest(b, sa, left, null)) {
-                // no source, and the whole of what is left cannot be covered by everything the seat can make:
-                // the payment ends here, before anything more is tapped for it
+            if (open.isEmpty() && !V2Check.rest(b, sa, left, null)) {
+                // no source, and the whole of what is left cannot be covered by everything the seat can make, its
+                // floating mana counted and a Phyrexian part taken as paid with life: the payment ends here, before
+                // anything more is tapped or spent for it (interface version 6, point 6). Floating mana or life
+                // offered beside no source would only put the dead end off.
                 V2Frame.count(g, "pay_unpayable");
-                return out;
+                return new ArrayList<>();
             }
-            if (open.isEmpty()) {
+            if (sources.isEmpty()) {
+                // nothing to close: the floating mana and the life stand as they are
+            } else if (open.isEmpty()) {
                 V2Frame.count(g, "pay_bound_closed_all");
                 for (Opt o : sources) {
                     o.viable = 0;
@@ -505,6 +519,28 @@ final class V2Pay {
         }
         if (viable != 0 && (produced & viable) != 0) {
             produced &= viable;         // of the colours the cost takes, those that leave the rest coverable
+        }
+        if (chosen.getApi() == forge.game.ability.ApiType.ManaReflected) {
+            // A reflected land (Reflecting Pool, Cactus Preserve) makes no colour by its own script, so the engine's
+            // menu was every type it can reflect, those the payment cannot use among them, and a colour so picked
+            // was wasted (O-189). The menu is cut to the reflected colours the payment can use; where it can use
+            // only colourless the engine's own menu stands, and where it can use nothing the land is closed for
+            // this payment (interface version 6, point 6).
+            int reflect = 0;
+            for (String name : forge.game.card.CardUtil.getReflectableManaColors(chosen)) {
+                reflect |= MagicColor.fromName(name);
+            }
+            final int usable = (0 == needed ? canUse : needed) & 0xFF;
+            final int colours = reflect & usable & MagicColor.ALL_COLORS;
+            if (colours != 0) {
+                produced = colours;
+            } else if ((reflect & MagicColor.COLORLESS) != 0
+                    && ((usable & MagicColor.COLORLESS) != 0 || (canUse & ManaAtom.GENERIC) != 0)) {
+                produced = 0;
+            } else {
+                V2Frame.count(seat.getGame(), "pay_reflect_none");
+                return;
+            }
         }
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
         if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {

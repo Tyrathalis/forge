@@ -474,6 +474,10 @@ final class V2Asks {
      *  would have the engine add the cost that often. The payable maximum comes with the payability check. */
     static final int NUMBER_SPAN = Integer.getInteger("anvil.v2.number.span", 99);
 
+    /** A stock answer of no number (the heuristic cancels an announcement): a recorded seat's ask and a fault's
+     *  row are then written with no answer, as an answer outside the range is (interface version 6, point 6). */
+    static final int NONE = Integer.MIN_VALUE;
+
     int number(V2Ask a, IntSupplier stock) {
         if ((long) a.hi - a.lo > NUMBER_SPAN) {
             a.hi = a.lo + NUMBER_SPAN;
@@ -483,6 +487,10 @@ final class V2Asks {
         // recorded seat's ask is then not written, and a fault's row holds no answer. The ask is written once
         // the stock answer is known, which a number's never changes the game before.
         return put(a, false, () -> stock.getAsInt(), r -> {
+            if (r == NONE) {
+                count("number_none:" + a.cb);      // the heuristic announced nothing: no number is written
+                return null;
+            }
             if (r < a.lo || r > a.hi) {
                 count("number_outside:" + a.cb);
                 return null;

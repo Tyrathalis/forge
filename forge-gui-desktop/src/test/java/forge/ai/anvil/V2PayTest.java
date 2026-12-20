@@ -450,6 +450,65 @@ public class V2PayTest extends V2SeatFixture {
         assertCallsConsistent();
     }
 
+    /** Interface version 6, point 6: an announcement the answerer faults on goes to the heuristic, which announces
+     *  nothing for Blaze and so cancels the cast. The fault's row holds no number (at version 5 it held the least
+     *  of the range for a cast that was cancelled), and the cast is undone. */
+    @Test
+    public void aFaultedAnnouncementTheHeuristicCancelsWritesNoNumber() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Mountain", 3, p);
+        final Card blaze = addCardToZone("Blaze", p, ZoneType.Hand);
+        final Script script = new Script().play(blaze);
+        script.on("announceRequirements", null, a -> FAULT);
+        sit(game, p, script);
+        frame(game);
+        final String before = state(game);
+        round(game);
+        AssertJUnit.assertEquals(ZoneType.Hand, zone(game, blaze));
+        AssertJUnit.assertEquals(before, state(game));
+        final List<Dec> x = decs("announceRequirements", null);
+        AssertJUnit.assertEquals(dumpDecs(), 1, x.size());
+        final String ret = ret(x.get(0).s);
+        AssertJUnit.assertEquals(ret, "fault", str(ret, "by"));
+        AssertJUnit.assertNull("no number for a cancelled announcement: " + ret, num(ret, "num"));
+        final Map<String, Integer> n = noStock(game);
+        AssertJUnit.assertEquals(n.toString(), Integer.valueOf(1),
+                n.get("number_none:announceRequirements(SpellAbility,int,int,String)"));
+        assertCallsConsistent();
+    }
+
+    /** Interface version 6, point 6 (O-189): Reflecting Pool beside an Island and a Mountain reflects blue and red,
+     *  and a payment of {G}{U} with Llanowar Elves for the green can use its blue alone, so it is asked no red; at
+     *  version 5 its menu was every type it could reflect, and a red so picked was wasted. */
+    @Test
+    public void aReflectedLandIsAskedOnlyWhatThePaymentCanUse() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card pool = addCard("Reflecting Pool", p);
+        addCard("Island", p);
+        addCard("Mountain", p);
+        final Card elves = addCard("Llanowar Elves", p);
+        elves.setSickness(false);
+        final Card oracle = addCardToZone("Coiling Oracle", p, ZoneType.Hand);
+        final Script script = new Script().play(oracle);
+        script.on("payManaCost", "source", a -> has(a.opts, e(pool)) ? picks(a, e(pool))
+                : has(a.opts, e(elves)) ? picks(a, e(elves)) : null);
+        script.on("chooseColor", null, a -> has(a.opts, "\"sy\":\"R\"") ? picks(a, "\"sy\":\"R\"") : null);
+        sit(game, p, script);
+        frame(game);
+        round(game);
+        for (final Seen s : script.of("chooseColor", null)) {
+            AssertJUnit.assertFalse("the pool offered red: " + script.dump(), has(s.opts, "\"sy\":\"R\""));
+        }
+        AssertJUnit.assertEquals(script.dump() + dumpDecs(), ZoneType.Stack, zone(game, oracle));
+        AssertJUnit.assertTrue(script.dump() + dumpDecs(), pool.isTapped());
+        AssertJUnit.assertTrue("the Elves made the green", elves.isTapped());
+        AssertJUnit.assertEquals(0, p.getManaPool().totalMana());
+        noStock(game);
+        assertCallsConsistent();
+    }
+
     /** X at its least: a Blaze for 0 is paid with its red part alone. */
     @Test
     public void anXSpellIsPaidAtItsLeast() {

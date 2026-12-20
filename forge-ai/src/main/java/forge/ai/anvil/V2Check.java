@@ -1212,9 +1212,14 @@ final class V2Check {
         if (b.costWild) {
             return "coststatic";
         }
-        // the card's own cost statics apply from where it is, and the board's scan may not hold it
+        // the card's own cost statics apply from where it is, and the board's scan may not hold it. One that does not
+        // work from there is not read (Cemetery Prowler's reduction works on the battlefield and not in a hand;
+        // interface version 6, point 6); one that works only on the stack is read above.
         boolean counted = b.reducerCounts;
         for (StaticAbility st : host.getStaticAbilities()) {
+            if (!st.zonesCheck()) {
+                continue;
+            }
             if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
                     || st.checkMode(StaticAbilityMode.SetCost)) {
                 if (costStaticUnread(st)) {

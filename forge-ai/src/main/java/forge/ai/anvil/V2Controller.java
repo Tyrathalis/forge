@@ -954,9 +954,11 @@ public class V2Controller extends V2Base {
         a.q = announce;
         final V2Asks.Once<Integer> stock = new V2Asks.Once<>(
                 () -> super.announceRequirements(ability, min, max0, announce));
+        // a heuristic that announces nothing cancels the cast; its row then holds no number, where it held the
+        // least of the range at version 5 for a cast that was in fact cancelled
         final int n = asks.number(a, () -> {
             final Integer r = stock.get();
-            return r == null ? a.lo : r;
+            return r == null ? V2Asks.NONE : r;
         });
         return stock.taken() ? stock.get() : Integer.valueOf(n);
     }

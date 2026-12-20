@@ -551,4 +551,42 @@ public class V2CheckTest extends AITest {
                     shut == null);
         }
     }
+
+    private static List<String> payOptions(final Game game, final Player p, final Card host, final String cost) {
+        final forge.game.spellability.SpellAbility sa = host.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        return V2Pay.optionsFor(game, p, new forge.game.mana.ManaCostBeingPaid(
+                new forge.card.mana.ManaCost(new forge.card.mana.ManaCostParser(cost))), sa);
+    }
+
+    /** Interface version 6, point 6: a payment that cannot be finished offers nothing, though mana floats or life
+     *  could be paid; the dead end comes before anything more is spent. */
+    @Test
+    public void aPaymentThatCannotBeFinishedOffersNeitherFloatingManaNorLife() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        p.getManaPool().addMana(new forge.game.mana.Mana((byte) forge.card.MagicColor.RED, giant, null, p));
+        AssertJUnit.assertEquals("one floating red pays {R}", 1, payOptions(game, p, giant, "R").size());
+        AssertJUnit.assertTrue("one floating red cannot pay {R}{R}", payOptions(game, p, giant, "R R").isEmpty());
+        AssertJUnit.assertTrue("life for {R/P} beside an unpayable {U}", payOptions(game, p, giant, "R/P U").isEmpty());
+        AssertJUnit.assertFalse("life alone pays {R/P}", payOptions(game, p, giant, "R/P").isEmpty());
+    }
+
+    /** Interface version 6, point 6: Cemetery Prowler's reduction works on the battlefield, so in a hand its own
+     *  static does not open the bound: two Forests close it and three leave it open with the bound applied. */
+    @Test
+    public void aReductionThatWorksElsewhereIsNotReadInAHand() {
+        for (int forests = 2; forests <= 3; forests++) {
+            final Game game = initAndCreateGame();
+            final Player p = seat(game);
+            addCards("Forest", forests, p);
+            final Card prowler = addCardToZone("Cemetery Prowler", p, ZoneType.Hand);
+            final V2Opt.Built b = of(game, p, prowler);
+            AssertJUnit.assertEquals(forests + " Forests", forests == 2 ? "pay:count" : null, b.shut);
+            if (forests == 3) {
+                AssertJUnit.assertNull("the bound was applied", b.pay.open);
+            }
+        }
+    }
 }
