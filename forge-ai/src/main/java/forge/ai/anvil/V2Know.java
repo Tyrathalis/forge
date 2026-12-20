@@ -278,13 +278,17 @@ final class V2Know {
     }
 
     /** A card's name. The engine names an effect, an adventure and the like after its source with the
-     *  source's engine id in brackets ("Siphon Insight (177)'s Effect"); no name written holds one. */
+     *  source's engine id in brackets ("Siphon Insight (177)'s Effect"), and a static effect after the id of the
+     *  ability that made it ("Static Effect #5548", GameAction), which counts every ability the process has made
+     *  and so differs between two launches of one game; no name written holds either. */
     static String nameOf(Card c) {
         String n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
         return n == null ? null : ENGINE_ID.matcher(n).replaceAll("");
     }
 
-    private static final java.util.regex.Pattern ENGINE_ID = java.util.regex.Pattern.compile(" ?\\(\\d+\\)");
+    /** An engine id in a name: a card's in brackets, or the ability's after "Static Effect". */
+    static final java.util.regex.Pattern ENGINE_ID =
+            java.util.regex.Pattern.compile(" ?\\(\\d+\\)|(?<=Static Effect) #\\d+");
 
     // ------------------------------------------------------------------
     // detect: find the moves since the last look

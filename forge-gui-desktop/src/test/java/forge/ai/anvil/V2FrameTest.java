@@ -91,6 +91,22 @@ public class V2FrameTest extends AITest {
     }
 
     @Test
+    public void aNameHoldsNoEngineIdOfEitherForm() {
+        final Game game = initAndCreateGame();
+        // GameAction names a static effect after its ability's id, which counts every ability the process has
+        // made: the same game launched after other games names it otherwise (the restart read, 12-20)
+        Card eff = new Card(game.nextCardId(), game);
+        eff.setName("Static Effect #5548");
+        AssertJUnit.assertEquals("Static Effect", V2Know.nameOf(eff));
+        eff.setName("Siphon Insight (177)'s Effect");
+        AssertJUnit.assertEquals("Siphon Insight's Effect", V2Know.nameOf(eff));
+        AssertJUnit.assertEquals("a name with no id is kept", "Static Effect of Thing",
+                V2Know.ENGINE_ID.matcher("Static Effect of Thing").replaceAll(""));
+        AssertJUnit.assertEquals("a # elsewhere is kept", "Card #3",
+                V2Know.ENGINE_ID.matcher("Card #3").replaceAll(""));
+    }
+
+    @Test
     public void theGameRecordIsAtVersionFiveAndNamesTheTwoSettingsOfTheAsks() throws IOException {
         final Game game = initAndCreateGame();
         AssertJUnit.assertFalse("off unless the property is set", V2Frame.plainTaps());
