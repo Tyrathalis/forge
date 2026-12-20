@@ -124,6 +124,8 @@ final class V2Check {
     /** The six types of mana, as bits (ManaAtom). */
     private static final int ALL = ManaAtom.ALL_MANA_TYPES & 0xFF;
     private static final int COLOURS = ManaAtom.ALL_MANA_COLORS & 0xFF;
+    /** A unit's mark that it is snow mana: made by a snow source, or floating and snow. Only it pays {S}. */
+    private static final int SNOW = 0x100;
 
     /** The effects a mana ability may carry beside its mana that neither add mana nor ready a source within
      *  the payment. A delayed or immediate trigger and an effect card run after the payment, whatever they hold. */
@@ -906,7 +908,7 @@ final class V2Check {
         int away = 0;
         for (Mana m : p.getManaPool()) {
             if (m.meetsManaRestrictions(sa) || !believed(m.getManaAbility())) {
-                units.add(m.getColor() & ALL);
+                units.add((m.getColor() & ALL) | (m.isSnow() ? SNOW : 0));
                 reach++;
             } else {
                 away++;
@@ -933,6 +935,7 @@ final class V2Check {
             final Source s = b.sources.get(i);
             final List<Integer> u = new ArrayList<>();
             final int times = Math.min(s.times, most);
+            final int snow = s.host.isSnow() ? SNOW : 0;
             int once = 0;
             for (int k = 0; k < s.parts.size(); k++) {
                 if (!s.parts.get(k).meetsManaRestrictions(sa) && believed(s.parts.get(k))) {
@@ -942,7 +945,7 @@ final class V2Check {
                 for (int t = 0; t < times; t++) {
                     for (int c = 0; c < s.units.get(k) && u.size() < 4096; c++) {
                         for (int m : masks) {
-                            u.add(m);
+                            u.add(m | snow);
                         }
                     }
                 }
@@ -1237,22 +1240,64 @@ final class V2Check {
         return null;
     }
 
-    /** Whether each part can be given a unit of its own that pays it (a matching by augmenting paths). */
+    /**
+     * Whether each part can be given units that pay it (a matching by augmenting paths). A snow part takes a unit
+     * of snow mana. A part of two generic or one colour ({2/W}) takes one unit of its colour or two units of any
+     * type (rule 107.4e), so each choice among such parts is tried; past six of them the cost is left open.
+     */
     private static boolean covers(List<ManaCostShard> shards, List<Integer> units) {
-        final int n = shards.size();
-        final int[] by = new int[units.size()];
-        Arrays.fill(by, -1);
-        // which types pay each part: the engine's own test of a part against a type
-        final int[] pays = new int[n];
-        for (int i = 0; i < n; i++) {
-            ManaCostShard sh = shards.get(i);
-            int m = 0;
-            for (byte t : ManaAtom.MANATYPES) {
-                if (sh.isSnow() || sh.canBePaidWithManaOfColor(t)) {
-                    m |= t & 0xFF;
+        final List<ManaCostShard> plain = new ArrayList<>();
+        final List<ManaCostShard> two = new ArrayList<>();
+        for (ManaCostShard sh : shards) {
+            (sh.isOr2Generic() ? two : plain).add(sh);
+        }
+        if (two.size() > 6) {
+            return true;
+        }
+        for (int colour = 0; colour < 1 << two.size(); colour++) {
+            final List<Integer> pays = new ArrayList<>();
+            for (ManaCostShard sh : plain) {
+                pays.add(pays(sh));
+            }
+            for (int i = 0; i < two.size(); i++) {
+                if ((colour & 1 << i) != 0) {
+                    pays.add(two.get(i).getColorMask() & ALL);
+                } else {
+                    pays.add(ALL | SNOW);
+                    pays.add(ALL | SNOW);
                 }
             }
-            pays[i] = m;
+            if (match(pays, units)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The units that pay a part: the engine's own test of a part against a type, and snow mana for {S}. */
+    private static int pays(ManaCostShard sh) {
+        if (sh.isSnow()) {
+            return SNOW;
+        }
+        int m = 0;
+        for (byte t : ManaAtom.MANATYPES) {
+            if (sh.canBePaidWithManaOfColor(t)) {
+                m |= t & 0xFF;
+            }
+        }
+        return m;
+    }
+
+    private static boolean match(List<Integer> parts, List<Integer> units) {
+        final int n = parts.size();
+        if (n > units.size()) {
+            return false;
+        }
+        final int[] by = new int[units.size()];
+        Arrays.fill(by, -1);
+        final int[] pays = new int[n];
+        for (int i = 0; i < n; i++) {
+            pays[i] = parts.get(i);
         }
         for (int i = 0; i < n; i++) {
             if (!place(i, pays, units, by, new boolean[units.size()])) {

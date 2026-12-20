@@ -521,4 +521,34 @@ public class V2CheckTest extends AITest {
         game.getAction().checkStateEffects(true);
         AssertJUnit.assertNull(of(game, p, twilight).shut);
     }
+
+    /** Interface version 6, point 6: a snow part takes snow mana, so a plain Forest alone closes a cast of {S}. */
+    @Test
+    public void aSnowPartNeedsSnowMana() {
+        for (int arm = 0; arm < 2; arm++) {
+            final Game game = initAndCreateGame();
+            final Player p = seat(game);
+            addCard(arm == 0 ? "Forest" : "Snow-Covered Forest", p);
+            final Card golem = addCardToZone("Icehide Golem", p, ZoneType.Hand);
+            AssertJUnit.assertEquals("arm " + arm, arm == 0 ? "pay:colour" : null, of(game, p, golem).shut);
+        }
+    }
+
+    /** Interface version 6, point 6: a part of {2/W} takes one white unit or two of any type (rule 107.4e).
+     *  Spectral Procession is {2/W}{2/W}{2/W}. */
+    @Test
+    public void aTwoBridPartTakesOneOfItsColourOrTwoOthers() {
+        final String[][] boards = {{"3", "0"}, {"0", "3"}, {"0", "6"}, {"1", "4"}, {"1", "3"}, {"2", "2"}};
+        final boolean[] open = {true, false, true, true, false, true};
+        for (int i = 0; i < boards.length; i++) {
+            final Game game = initAndCreateGame();
+            final Player p = seat(game);
+            addCards("Plains", Integer.parseInt(boards[i][0]), p);
+            addCards("Mountain", Integer.parseInt(boards[i][1]), p);
+            final Card procession = addCardToZone("Spectral Procession", p, ZoneType.Hand);
+            final String shut = of(game, p, procession).shut;
+            AssertJUnit.assertEquals(boards[i][0] + " Plains and " + boards[i][1] + " Mountains: " + shut, open[i],
+                    shut == null);
+        }
+    }
 }

@@ -902,17 +902,18 @@ public class V2PayTest extends V2SeatFixture {
         assertCallsConsistent();
     }
 
-    /** The same cost with two Mountains and one Island cannot be paid, and the listing's bound does not see it:
-     *  a part that is two generic or one coloured is counted as one unit (sound and not exact, point 15). The
-     *  cast is offered, its payment reaches no source, and it is undone whole and closed. */
+    /** The same cost with two Mountains and one Island cannot be paid: a part that is two generic or one coloured
+     *  takes one unit of its colour or two of any type, so the listing's bound closes the cast (interface version
+     *  6, point 6; at version 5 it counted the part as one unit, and the cast was offered, reached no source and
+     *  was undone). Nothing is tapped and nothing is undone. */
     @Test
-    public void aTwoOrColouredCostOneUnitShortIsOfferedAndUndoneWhole() {
+    public void aTwoOrColouredCostOneUnitShortIsClosed() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         addCards("Mountain", 2, p);
         addCards("Island", 1, p);
         final Card javelin = addCardToZone("Flame Javelin", p, ZoneType.Hand);
-        final Script script = new Script().play(javelin).play(javelin);
+        final Script script = new Script().play(javelin);
         script.on("chooseTargetsFor", "target", a -> picks(a, "\"pi\":0"));
         sit(game, p, script);
         frame(game);
@@ -921,15 +922,10 @@ public class V2PayTest extends V2SeatFixture {
         AssertJUnit.assertEquals("three lands do not pay it" + dumpDecs(), ZoneType.Hand, zone(game, javelin));
         AssertJUnit.assertEquals(before, state(game));
         AssertJUnit.assertEquals(0, tapped(p, "Mountain") + tapped(p, "Island"));
-        int priority = 0;
-        for (final Seen s : script.seen) {
-            priority += s.priority ? 1 : 0;
-        }
-        AssertJUnit.assertEquals("offered once, and not again after the undo" + script.dump(), 1, priority);
-        AssertJUnit.assertEquals(1, marks("undo").size());
+        AssertJUnit.assertEquals(0, marks("undo").size());
         final Map<String, Integer> n = noStock(game);
-        AssertJUnit.assertEquals(n.toString(), Integer.valueOf(1), n.get("pay_dead_end"));
-        AssertJUnit.assertEquals(n.toString(), Integer.valueOf(1), n.get("undo"));
+        AssertJUnit.assertNull(n.toString(), n.get("pay_dead_end"));
+        AssertJUnit.assertNull(n.toString(), n.get("undo"));
         assertCallsConsistent();
     }
 
@@ -1000,15 +996,9 @@ public class V2PayTest extends V2SeatFixture {
     }
 
     /**
-     * A source that can pay no part left is not an option: a plain Forest for a cost of {S}.
-     *
-     * FAILS, reproduced 12-19, and disabled so that the class builds. The assertion "the plain Forest is offered
-     * for a snow part" fails: the ask with need [{"sy":"S","sp":"mana"}] offers the Forest (e 1) beside the
-     * Snow-Covered Forest (e 2), both labelled "{T}: Add {G}.". Picked, the Forest is tapped, its green pays
-     * nothing and floats (pool 1), the need is unchanged at the next ask, the snow land is then forced, and the
-     * cast stands with a land wasted. No counter marks it: V2Pay counts the step as having moved because the
-     * pool changed, so `pay_source_refused` stays 0. V2Pay.options takes any ability that makes a colour the
-     * part's shard takes, and V2Check.rest does not ask whether the source is snow.
+     * A source that can pay no part left is not an option: a plain Forest for a cost of {S}. Reproduced failing
+     * 12-19 (the Forest was offered beside the Snow-Covered Forest, tapped, and its green floated); it passes since
+     * version 5's payment, and since version 6 the bound's units carry snow, so `V2Check.rest` reads it too.
      */
     @Test
     public void aPlainLandIsNotOfferedForASnowPart() {
