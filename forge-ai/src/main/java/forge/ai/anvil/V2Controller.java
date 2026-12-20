@@ -1556,6 +1556,22 @@ public class V2Controller extends V2Base {
     }
 
     @Override
+    public String chooseKeywordForPump(List<String> options, SpellAbility sa, String prompt, Card tgtCard) {
+        if (!live()) {
+            return super.chooseKeywordForPump(options, sa, prompt, tgtCard);
+        }
+        return asks.chooseKeywordForPump(options, sa, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
+    }
+
+    @Override
+    public forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        if (!live()) {
+            return super.chooseSingleCardFace(sa, faces, message);
+        }
+        return asks.chooseSingleCardFace(sa, faces, () -> super.chooseSingleCardFace(sa, faces, message));
+    }
+
+    @Override
     public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
             int num, Map<String, Object> params) {
         if (!live()) {

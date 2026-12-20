@@ -1043,21 +1043,52 @@ final class V2Asks {
             List<Pair<SpellAbilityStackInstance, GameObject>> all,
             Supplier<Pair<SpellAbilityStackInstance, GameObject>> stock) {
         String cb = "chooseTarget(SpellAbility,List)";
-        List<GameObject> objects = new ArrayList<>();
+        // a spell or an ability that is a target is shown as its card
+        List<Object> objects = new ArrayList<>();
         for (Pair<SpellAbilityStackInstance, GameObject> t : all) {
-            if (objects.contains(t.getValue())) {
+            Object shown = t.getValue() instanceof SpellAbility ? ((SpellAbility) t.getValue()).getHostCard()
+                    : t.getValue();
+            if (objects.contains(shown)) {
                 return unheld(cb, stock);
             }
-            objects.add(t.getValue());
+            objects.add(shown);
         }
         String obs = obs();
         Once<Pair<SpellAbilityStackInstance, GameObject>> once = new Once<>(stock);
-        GameObject r = one(cb, obs, objects, false, sa, () -> once.get() == null ? null : once.get().getValue());
+        Object r = one(cb, obs, objects, false, sa, () -> {
+            int at = all.indexOf(once.get());
+            return at < 0 ? null : objects.get(at);
+        });
         if (once.taken()) {
             return once.get();
         }
         int i = objects.indexOf(r);
         return i < 0 ? null : all.get(i);
+    }
+
+    /** One of the card faces an effect offers, by its name. */
+    forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces,
+            Supplier<forge.card.ICardFace> stock) {
+        List<String> names = new ArrayList<>();
+        for (forge.card.ICardFace f : faces) {
+            names.add(f.getName());
+        }
+        String r = symbol("chooseSingleCardFace(SpellAbility,List,String)", "card", names, sa, () -> {
+            forge.card.ICardFace f = stock.get();
+            return f == null ? null : f.getName();
+        });
+        for (forge.card.ICardFace f : faces) {
+            if (f.getName().equals(r)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    /** The keyword an effect gives, of those it offers. */
+    String chooseKeywordForPump(List<String> options, SpellAbility sa, Supplier<String> stock) {
+        return symbol("chooseKeywordForPump(List,SpellAbility,String,Card)", "keyword", new ArrayList<>(options), sa,
+                stock);
     }
 
     CardCollection chooseCardsToDiscardFrom(SpellAbility sa, CardCollection validCards, int min, int max,
