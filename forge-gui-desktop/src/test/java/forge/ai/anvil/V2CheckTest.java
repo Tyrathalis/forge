@@ -457,4 +457,19 @@ public class V2CheckTest extends AITest {
         AssertJUnit.assertEquals("coststatic:param", b.pay.open);
     }
 
+    /** Searing Blaze's second target is a creature "that player controls": before the first is aimed the engine
+     *  counts no candidate for it, and the target test must not close the cast on that count (the check read of
+     *  12-19 found the closed option played and standing). */
+    @Test
+    public void aTargetNamedByAnotherNodesTargetLeavesTheCastOpen() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        final Player opp = game.getPlayers().get(0);
+        addCards("Mountain", 2, p);
+        addCard("Runeclaw Bear", opp);
+        final Card blaze = addCardToZone("Searing Blaze", p, ZoneType.Hand);
+        game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN1, p);
+        game.getAction().checkStateEffects(true);
+        AssertJUnit.assertNull(of(game, p, blaze).shut);
+    }
 }

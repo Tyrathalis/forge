@@ -1528,6 +1528,34 @@ public class V2Controller extends V2Base {
     }
 
     @Override
+    public CardCollectionView chooseCardsToRevealFromHand(int min, int max, CardCollectionView valid) {
+        if (!live()) {
+            return super.chooseCardsToRevealFromHand(min, max, valid);
+        }
+        return asks.chooseCardsToRevealFromHand(min, max, valid,
+                () -> super.chooseCardsToRevealFromHand(min, max, valid));
+    }
+
+    @Override
+    public List<SpellAbility> chooseSaToActivateFromOpeningHand(List<SpellAbility> usableFromOpeningHand) {
+        if (!live()) {
+            return super.chooseSaToActivateFromOpeningHand(usableFromOpeningHand);
+        }
+        return asks.chooseSaToActivateFromOpeningHand(usableFromOpeningHand,
+                () -> super.chooseSaToActivateFromOpeningHand(usableFromOpeningHand));
+    }
+
+    @Override
+    public org.apache.commons.lang3.tuple.Pair<forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>
+            chooseTarget(SpellAbility sa, List<org.apache.commons.lang3.tuple.Pair<
+                    forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>> allTargets) {
+        if (!live()) {
+            return super.chooseTarget(sa, allTargets);
+        }
+        return asks.chooseTarget(sa, allTargets, () -> super.chooseTarget(sa, allTargets));
+    }
+
+    @Override
     public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
             int num, Map<String, Object> params) {
         if (!live()) {

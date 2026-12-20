@@ -10,12 +10,15 @@ import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.Pair;
 
 import forge.card.ColorSet;
 import forge.card.MagicColor;
 import forge.card.mana.ManaCostShard;
 import forge.game.CardTraitBase;
 import forge.game.Game;
+import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.GameObject;
 import forge.game.GameEntity;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
@@ -1013,6 +1016,48 @@ final class V2Asks {
         String obs = obs(sourceList, null);
         return cards("chooseCardsForEffect(CardCollectionView,SpellAbility,String,int,int,boolean,Map)", obs,
                 V2Asks.<Card>list(sourceList), isOptional ? 0 : min, max, sa, stock, CardCollection::new);
+    }
+
+    /** The cards of a hand an effect has its player reveal. */
+    CardCollectionView chooseCardsToRevealFromHand(int min, int max, CardCollectionView valid,
+            Supplier<CardCollectionView> stock) {
+        String obs = obs();
+        int most = Math.min(max, valid.size());
+        return cards("chooseCardsToRevealFromHand(int,int,CardCollectionView)", obs, V2Asks.<Card>list(valid),
+                Math.min(min, most), most, null, stock, CardCollection::new);
+    }
+
+    /** The abilities of an opening hand the seat uses before the first turn, in the order it picks them. */
+    List<SpellAbility> chooseSaToActivateFromOpeningHand(List<SpellAbility> usable,
+            Supplier<List<SpellAbility>> stock) {
+        String obs = obs();
+        Once<List<SpellAbility>> once = new Once<>(stock);
+        List<SpellAbility> r = abilities("chooseSaToActivateFromOpeningHand(List)", "set", obs,
+                new ArrayList<>(usable), 0, usable.size(), false, null, once);
+        return once.taken() ? once.get() : r;
+    }
+
+    /** Which target of a spell an effect changes: one of the objects the spell targets. Two nodes of the spell
+     *  that target one object are not told apart by an id, and there the heuristic answers. */
+    Pair<SpellAbilityStackInstance, GameObject> chooseTarget(SpellAbility sa,
+            List<Pair<SpellAbilityStackInstance, GameObject>> all,
+            Supplier<Pair<SpellAbilityStackInstance, GameObject>> stock) {
+        String cb = "chooseTarget(SpellAbility,List)";
+        List<GameObject> objects = new ArrayList<>();
+        for (Pair<SpellAbilityStackInstance, GameObject> t : all) {
+            if (objects.contains(t.getValue())) {
+                return unheld(cb, stock);
+            }
+            objects.add(t.getValue());
+        }
+        String obs = obs();
+        Once<Pair<SpellAbilityStackInstance, GameObject>> once = new Once<>(stock);
+        GameObject r = one(cb, obs, objects, false, sa, () -> once.get() == null ? null : once.get().getValue());
+        if (once.taken()) {
+            return once.get();
+        }
+        int i = objects.indexOf(r);
+        return i < 0 ? null : all.get(i);
     }
 
     CardCollection chooseCardsToDiscardFrom(SpellAbility sa, CardCollection validCards, int min, int max,

@@ -1344,6 +1344,10 @@ final class V2Check {
                 return null;
             }
         }
+        if (related(node)) {
+            V2Frame.count(g, "tgt_open:depends");
+            return null;
+        }
         if (node.hasParam("TargetMin") && !StringUtils.isNumeric(node.getParam("TargetMin"))) {
             V2Frame.count(g, "tgt_open:computed");
             return null;
@@ -1354,6 +1358,21 @@ final class V2Check {
             return null;
         }
         return tr.getNumCandidates(node) < min ? "targets" : null;
+    }
+
+    /** Whether a node's candidates are named by what another node of the cast targets (a creature "that player
+     *  controls"): before the cast aims the other node the count reads none, and would close a legal cast. */
+    private static boolean related(SpellAbility node) {
+        final TargetRestrictions tr = node.getTargetRestrictions();
+        if (tr == null || tr.getValidTgts() == null) {
+            return false;
+        }
+        for (final String valid : tr.getValidTgts()) {
+            if (valid != null && valid.contains("Target")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String charm(Game g, SpellAbility sa) {
@@ -1383,6 +1402,10 @@ final class V2Check {
             if (!(ch.usesTargeting() && ch.getMinTargets() > 0 && ch.getTargetRestrictions().getNumCandidates(ch) == 0)) {
                 can++;
             } else {
+                if (related(ch)) {
+                    V2Frame.count(g, "tgt_open:depends");
+                    return null;
+                }
                 for (String param : DEPENDS) {
                     if (ch.hasParam(param)) {
                         V2Frame.count(g, "tgt_open:depends");
