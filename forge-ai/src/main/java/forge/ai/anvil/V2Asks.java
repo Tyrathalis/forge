@@ -135,6 +135,7 @@ final class V2Asks {
         int n = a.answers();
         if (n == 0) {
             count("no_answer:" + a.cb);
+            count("rowless:" + a.cb);
             return fault(a.cb, "record", stock);
         }
         puts++;
@@ -228,6 +229,7 @@ final class V2Asks {
             count("wire_void:" + (how.indexOf(':') < 0 ? how : how.substring(0, how.indexOf(':'))));
         }
         g.setAnvilCapReason("wire_void");
+        V2Frame.shut(g);
         if (!g.isGameOver()) {
             g.setGameOver(forge.game.GameEndReason.Draw);
         }
@@ -329,6 +331,7 @@ final class V2Asks {
             count("unrepresented:" + cb);
             return stock.get();
         }
+        count("rowless:" + cb);         // a fault with no row: the faults read sets it beside the stamped rows
         return fault(cb, "record", stock);
     }
 

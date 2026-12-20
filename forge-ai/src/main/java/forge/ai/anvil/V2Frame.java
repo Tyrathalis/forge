@@ -126,6 +126,11 @@ public final class V2Frame {
     private static int nAsks, nForced, nSkipped;
     private static String loopCb;
     private static int loopStreak;
+    /** Set when the game is void: the frame ends on the ask it was lost in, and nothing but the end is written
+     *  after it (contracts 2.2.9). The events written before it are counted apart from those raised after. */
+    private static boolean shut;
+    private static boolean closing;
+    private static long evWritten;
 
     private V2Frame() {
     }
@@ -179,6 +184,8 @@ public final class V2Frame {
         rawBytes = 0;
         seq = 0;
         evCount = 0;
+        evWritten = 0;
+        shut = false;
         nextAct = 1;
         nextCall = 0;
         loopCb = null;
@@ -277,7 +284,7 @@ public final class V2Frame {
                 .append(",\"loop\":{\"cb\":").append(loopCb == null ? "null" : Obs.q(loopCb)).append(",\"streak\":")
                 .append(loopStreak).append("},\"ms\":").append(ms)
                 .append(",\"n\":{\"asks\":").append(nAsks).append(",\"forced\":").append(nForced)
-                .append(",\"skipped\":").append(nSkipped).append(",\"events\":").append(evCount);
+                .append(",\"skipped\":").append(nSkipped).append(",\"events\":").append(shut ? evWritten : evCount);
         for (Map.Entry<String, Integer> e : know.counters().entrySet()) {
             sb.append(',').append(Obs.q(e.getKey())).append(':').append(e.getValue());
         }
@@ -298,8 +305,23 @@ public final class V2Frame {
             }
         }
         sb.append("]}");
-        write(sb);
+        closing = true;
+        try {
+            write(sb);
+        } finally {
+            closing = false;
+        }
         endFrame();
+    }
+
+    /**
+     * The game is void: what the engine does on its way out (the undo of the action the loss fell in, the
+     * events of it, the heuristic's answers) is written nowhere, and the frame ends on the ask it was lost in.
+     */
+    static synchronized void shut(Game g) {
+        if (on(g)) {
+            shut = true;
+        }
     }
 
     /** A seat's controller capped the game for a runaway loop: the callback it looped in and how long. */
@@ -385,7 +407,7 @@ public final class V2Frame {
 
     /** Writes an ask. Returns its place, or -1 when the game is not written. */
     static synchronized long ask(Game g, Player p, V2Ask a) {
-        if (!on(g)) {
+        if (!on(g) || shut) {
             return -1;
         }
         flush();
@@ -821,6 +843,10 @@ public final class V2Frame {
     }
 
     static void writeEvent(PendingEvent pe, V2Know k) {
+        if (shut) {
+            return;
+        }
+        evWritten++;
         StringBuilder sb = new StringBuilder(192);
         sb.append("{\"k\":\"ev\",\"c\":").append(pe.c).append(",\"s\":").append(pe.s).append(",\"t\":").append(pe.turn)
                 .append(",\"ph\":").append(Obs.q(pe.phase)).append(",\"kind\":").append(Obs.q(pe.kind));
@@ -898,7 +924,7 @@ public final class V2Frame {
     }
 
     private static void write(StringBuilder sb) {
-        if (frame == null) {
+        if (frame == null || shut && !closing) {
             return;
         }
         sb.append('\n');

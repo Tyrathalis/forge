@@ -535,6 +535,67 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
     }
 
+    /** The third chain of 12-19: a void game's frame ends on the ask it was lost in. The undo of the action the
+     *  loss fell in, its events and what the heuristic answers on the way out are written nowhere, and the end
+     *  counts the asks and events the frame holds. */
+    @Test
+    public void aVoidGamesFrameEndsOnTheAskItWasLostIn() throws java.io.IOException {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCards("Mountain", 1, p);
+        addCardToZone("Boros Charm", p, ZoneType.Hand);
+        final Inside inside = new Inside();
+        inside.lose = true;
+        final V2Controller c = seat(game, p, inside);
+        final java.io.File file = java.io.File.createTempFile("v2void", ".zst");
+        final List<String> lines = new ArrayList<>();
+        V2Frame.open(file.getPath());
+        V2Frame.tap = new V2Frame.Tap() {
+            @Override
+            public void start(final String gameId) {
+            }
+
+            @Override
+            public void wrote(final byte[] line) {
+                lines.add(new String(line, java.nio.charset.StandardCharsets.UTF_8).trim());
+            }
+
+            @Override
+            public void end() {
+            }
+        };
+        V2Frame.startGame(0, 1L, game, "test");
+        try {
+            final List<SpellAbility> chosen = offeredUnpayableCharm(c);
+            AssertJUnit.assertEquals(1, chosen.size());
+            c.playChosenSpellAbility(chosen.get(0));
+            AssertJUnit.assertEquals(1, inside.inner);
+            AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
+            AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
+            final String lostAsk = lines.get(lines.size() - 1);
+            AssertJUnit.assertTrue("the frame ends on the ask the loss fell in: " + lines,
+                    lostAsk.startsWith("{\"k\":\"dec\"") && lostAsk.contains("chooseModeForAbility"));
+            final int written = lines.size();
+            V2Frame.endGame(game, "crash", "wire_void", List.of(0, 1), -1, 1, 0L);
+            AssertJUnit.assertEquals("nothing but the end is written after it", written + 1, lines.size());
+            int decs = 0;
+            int evs = 0;
+            for (final String l : lines) {
+                decs += l.startsWith("{\"k\":\"dec\"") ? 1 : 0;
+                evs += l.startsWith("{\"k\":\"ev\"") ? 1 : 0;
+            }
+            final String end = lines.get(lines.size() - 1);
+            AssertJUnit.assertTrue(end, end.startsWith("{\"k\":\"end\",\"cause\":\"crash\",\"reason\":\"wire_void\""));
+            AssertJUnit.assertTrue(end, end.contains("\"n\":{\"asks\":" + decs + ","));
+            AssertJUnit.assertTrue(end, end.contains(",\"events\":" + evs + ","));
+        } finally {
+            V2Frame.close();
+            V2Frame.tap = null;
+            file.delete();
+            new java.io.File(file.getPath().substring(0, file.getPath().length() - 4) + ".idx.jsonl").delete();
+        }
+    }
+
     /** Comes to a fault at every priority ask, and answers every other ask with its first option. */
     private static final class FaultAtPriority extends Silent {
         final List<String> inner = new ArrayList<>();

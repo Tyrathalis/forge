@@ -1125,6 +1125,14 @@ final class ForkUndoMeasure {
     private static final String V2_PROOF = System.getProperty("anvil.v2.proof", "");
     private static final int V2_EVERY = Integer.getInteger("anvil.v2.proof.every", 3);
     private static final int V2_DEPTH = Integer.getInteger("anvil.v2.proof.depth", 12);
+    /** The callbacks a planned throw or cancel lands at, whatever its depth: the first of them the action reaches,
+     *  with a cancel where the plan is one and the callback reads one, and a throw otherwise. Empty: by depth.
+     *  It aims the proof at the asks a random seat seldom reaches inside an action (a cost part's). */
+    private static final java.util.Set<String> V2_AT = new java.util.HashSet<>(java.util.Arrays.asList(
+            System.getProperty("anvil.v2.proof.at", "").split(",")));
+    static {
+        V2_AT.remove("");
+    }
     /** The whole state is walked at every Nth marked action. The walk is the slow part of the instrument, and a
      *  late game's state is ten times an early one's; the cheap readings are taken at every marked action. */
     private static final int V2_WALK = Math.max(1, Integer.getInteger("anvil.v2.proof.walk", 1));
@@ -1356,7 +1364,16 @@ final class ForkUndoMeasure {
 
         @Override
         public int inject(final Game g, final int ordinal, final String callback, final boolean cancellable) {
-            through.add(callback.substring(0, callback.indexOf('(') < 0 ? callback.length() : callback.indexOf('(')));
+            final String name = callback.substring(0, callback.indexOf('(') < 0 ? callback.length() : callback.indexOf('('));
+            through.add(name);
+            if (!V2_AT.isEmpty()) {
+                if (planMode == NONE || planMode == END || !V2_AT.contains(name)) {
+                    return NONE;
+                }
+                final int mode = planMode == CANCEL && cancellable ? CANCEL : THROW;
+                planAt = (mode == THROW ? "throw " : "cancel ") + "depth " + ordinal + " " + callback;
+                return mode;
+            }
             if (planMode == NONE || planMode == END || ordinal < planK || (planMode == CANCEL && !cancellable)) {
                 return NONE;
             }
