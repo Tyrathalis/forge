@@ -43,6 +43,9 @@ public interface V2Answerer {
 
     /** The one legal answer of a forced ask (the contract's answers() reads 1). */
     static List<Integer> only(V2Ask a) {
+        if (!a.out.isEmpty()) {
+            return a.firstOpen();       // the one answer the exclusions leave (interface version 6, point 1)
+        }
         List<Integer> out = new ArrayList<>();
         if (a.form.equals("number")) {
             out.add(a.lo);
@@ -121,35 +124,39 @@ public interface V2Answerer {
                 return picks;
             }
             if (a.form.equals("number")) {
-                long span = (long) a.hi - a.lo + 1;
-                picks.add((int) (a.lo + next() % span));
+                // uniform over the range less the values a failed prefix excludes (interface version 6, point 1)
+                List<Long> gone = new ArrayList<>();
+                for (List<Integer> o : a.out) {
+                    long v = o.get(0);
+                    if (v >= a.lo && v <= a.hi && !gone.contains(v)) {
+                        gone.add(v);
+                    }
+                }
+                gone.sort(null);
+                long span = (long) a.hi - a.lo + 1 - gone.size();
+                long v = a.lo + next() % span;
+                for (long g0 : gone) {
+                    if (g0 <= v) {
+                        v++;
+                    }
+                }
+                picks.add((int) v);
                 steps = new double[] {-Math.log(span)};
                 return picks;
             }
-            int n = a.opts.size();
-            boolean order = a.form.equals("order");
-            int hi = order ? n : a.max;
-            int lo = order ? n : a.min;
-            boolean rep = a.form.equals("set") && a.rep;
             List<Double> lp = new ArrayList<>();
-            while (picks.size() < hi) {
-                List<Integer> still = new ArrayList<>();
-                for (int i = 0; i < n; i++) {
-                    if (rep || !picks.contains(i)) {
-                        still.add(i);
-                    }
-                }
-                if (still.isEmpty()) {
+            while (true) {
+                V2Ask.Open o = a.open(picks);
+                if (o.still.isEmpty()) {
                     break;
                 }
-                boolean mayEnd = picks.size() >= lo;
-                int k = still.size() + (mayEnd ? 1 : 0);
+                int k = o.still.size() + (o.mayEnd ? 1 : 0);
                 int r = (int) (next() % k);
                 lp.add(-Math.log(k));
-                if (r == still.size()) {
+                if (r == o.still.size()) {
                     break;      // the stop
                 }
-                picks.add(still.get(r));
+                picks.add(o.still.get(r));
             }
             steps = new double[lp.size()];
             for (int i = 0; i < steps.length; i++) {

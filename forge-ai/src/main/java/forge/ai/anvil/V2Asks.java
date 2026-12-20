@@ -134,8 +134,9 @@ final class V2Asks {
             } else if (first) {
                 answer(s, a, p);
             } else {
-                answer(write(a), a, p);
+                answer(s = write(a), a, p);
             }
+            walked(a, p, s);
             return r;
         }
         if (lost()) {
@@ -146,6 +147,7 @@ final class V2Asks {
             a.min = 0;
             a.max = 0;
         }
+        exclude(a);
         int n = a.answers();
         if (n == 0) {
             count("no_answer:" + a.cb);
@@ -172,6 +174,7 @@ final class V2Asks {
             a.greedy = who.greedy();
         }
         answer(s, a, picks);
+        walked(a, picks, s);
         return decode.apply(picks);
     }
 
@@ -192,6 +195,7 @@ final class V2Asks {
             // the step has no stock answer: its row says who failed it and holds no answer (version 5, point 4)
             e.why = a.why;
             V2Frame.answer(g(), s, a, null, null);
+            walked(a, null, s);
             throw e;
         } finally {
             unwritten--;
@@ -205,7 +209,90 @@ final class V2Asks {
         } else {
             answer(s, a, p);
         }
+        walked(a, p, s);
         return r;
+    }
+
+    // ------------------------------------------------------------------
+    // failed prefixes (interface version 6, point 1)
+
+    /** The scopes of failed prefixes open now, innermost first: the open action's and a re-asked invocation's. */
+    private final java.util.ArrayDeque<V2Excl> scopes = new java.util.ArrayDeque<>();
+
+    /** A scope opened by {@link #enter}: every ask of the seat until it closes is a step of its path. */
+    final class Scope implements AutoCloseable {
+        final V2Excl ex;
+
+        Scope(V2Excl ex) {
+            this.ex = ex;
+        }
+
+        @Override
+        public void close() {
+            scopes.remove(ex);
+        }
+    }
+
+    Scope enter(V2Excl ex) {
+        scopes.push(ex);
+        return new Scope(ex);
+    }
+
+    /** A scope of an invocation the engine judges whole and the seat is asked again for. It excludes nothing in
+     *  a judged play or where the heuristic answers. */
+    Scope excl() {
+        return enter(new V2Excl(judge != null || stockAnswers()));
+    }
+
+    /** The answers excluded at `a` by every open scope go into its `out`. Where they would leave it no answer,
+     *  which the scopes' own propagation prevents for each alone, the ask is offered whole and counted. */
+    private void exclude(V2Ask a) {
+        if (scopes.isEmpty()) {
+            return;
+        }
+        final String id = V2Excl.id(a);
+        for (V2Excl ex : scopes) {
+            List<List<Integer>> o = ex.outAt(id);
+            if (o == null) {
+                count("prefix_mismatch:" + a.cb);
+                ex.drop();
+                continue;
+            }
+            for (List<Integer> x : o) {
+                if (!a.out.contains(x)) {
+                    a.out.add(x);
+                }
+            }
+        }
+        if (!a.out.isEmpty() && a.answers() == 0) {
+            count("out_exhausted_at_ask:" + a.cb);
+            a.out.clear();
+        }
+        if (!a.out.isEmpty()) {
+            count("out:" + a.cb);
+        }
+    }
+
+    /** The attempt of a re-asked invocation was refused whole: its prefix is excluded from the attempts that
+     *  follow. True where no answer is left that the engine has not refused, and nothing is asked again. */
+    boolean refusedIn(Scope sc, String cb) {
+        sc.ex.fail();
+        if (sc.ex.exhausted) {
+            count("exhausted:" + cb);
+            return true;
+        }
+        return false;
+    }
+
+    /** `a` was answered with `ans` (null: its row holds none) at frame place `s`: a step of every open scope. */
+    private void walked(V2Ask a, List<Integer> ans, long s) {
+        if (scopes.isEmpty()) {
+            return;
+        }
+        final boolean choice = !a.forced && "model".equals(a.by);
+        for (V2Excl ex : scopes) {
+            ex.record(a, ans, choice, s);
+        }
     }
 
     /** Whether the seat's answerer has lost its server, so that the game is void. */
@@ -1308,8 +1395,10 @@ final class V2Asks {
         }
         String why = "reask_exhausted";
         int att = 0;
+        try (Scope sc = excl()) {
         for (int tries = 0; tries <= REASKS; tries++) {
             List<Card> declared = new ArrayList<>();
+            sc.ex.begin();
             try (Call call = call(cb, att)) {
               try {
                 List<Card> chosen = byId(set(cb, "attackers", tries == 0 ? obs : null, can, 0, can.size(), null, null,
@@ -1329,6 +1418,10 @@ final class V2Asks {
                     return;
                 }
                 count("whole_refused:" + cb);
+                if (refusedIn(sc, cb)) {
+                    tries = REASKS;
+                    why = "exhausted";
+                }
                 att += redo(call, "refused") ? 1 : 0;
               } catch (StepFault e) {
                 tries = REASKS;
@@ -1339,6 +1432,7 @@ final class V2Asks {
             for (Card c : declared) {
                 combat.removeFromCombat(c);
             }
+        }
         }
         if (lost()) {
             voided(() -> {
@@ -1409,8 +1503,10 @@ final class V2Asks {
         }
         String why = "reask_exhausted";
         int att = 0;
+        try (Scope sc = excl()) {
         for (int tries = 0; tries <= REASKS; tries++) {
             List<Card> declared = new ArrayList<>();
+            sc.ex.begin();
             try (Call call = call(cb, att)) {
               try {
                 for (int i = 0; i < blockers.size(); i++) {
@@ -1429,6 +1525,10 @@ final class V2Asks {
                     return;
                 }
                 count("whole_refused:" + cb);
+                if (refusedIn(sc, cb)) {
+                    tries = REASKS;
+                    why = "exhausted";
+                }
                 att += redo(call, "refused") ? 1 : 0;
               } catch (StepFault e) {
                 tries = REASKS;
@@ -1439,6 +1539,7 @@ final class V2Asks {
             for (Card b : declared) {
                 combat.undoBlockingAssignment(b);
             }
+        }
         }
         if (lost()) {
             voided(() -> {

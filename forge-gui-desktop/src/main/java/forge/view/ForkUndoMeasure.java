@@ -1177,8 +1177,12 @@ final class ForkUndoMeasure {
         int reaskDiff;
         int oracleMissing;
         int atFresh;
-        /** The priority ask's ordinal among those that follow no undone action, to the continuations refused there. */
-        final Map<Integer, java.util.Set<String>> refused = new TreeMap<>();
+        /** The priority ask's ordinal among those that follow no undone action, to the attempts refused there in
+         *  their order: the option, and the refusal as the controller gave it (interface version 6, point 1). An
+         *  oracle run takes them off as it skips them. */
+        final Map<Integer, List<String[]>> refused = new TreeMap<>();
+        /** The refusal of the attempt an oracle run skips now. */
+        String skipping;
         int planK;
         int planMode;
         String planAt;
@@ -1294,13 +1298,24 @@ final class ForkUndoMeasure {
         public int marking(final Game g, final Player p, final forge.game.spellability.SpellAbility sa,
                 final String option) {
             if (V2_PROOF.equals("oracle")) {
-                final java.util.Set<String> seen = refused.get(fresh);
-                if (seen == null || !seen.contains(option)) {
+                final List<String[]> seen = refused.get(fresh);
+                String[] hit = null;
+                if (seen != null) {
+                    for (final String[] e : seen) {
+                        if (e[0].equals(option)) {
+                            hit = e;
+                            break;
+                        }
+                    }
+                }
+                if (hit == null) {
                     marked++;
                     return BARE;
                 }
+                seen.remove(hit);
                 if (++candidates > V2_UPTO && candidates != V2_ONLY) {
                     skipped++;
+                    skipping = hit[1];
                     return SKIP;
                 }
                 // a bisection: this one attempt is played under a mark and undone, as the run it follows did.
@@ -1432,7 +1447,22 @@ final class ForkUndoMeasure {
             } else {
                 natural++;
             }
-            refused.computeIfAbsent(fresh, x -> new java.util.TreeSet<>()).add(option);
+            refused.computeIfAbsent(fresh, x -> new ArrayList<>()).add(new String[] {option, null});
+        }
+
+        @Override
+        public void refusal(final String option, final String refusal) {
+            final List<String[]> at = refused.get(fresh);
+            if (at != null && !at.isEmpty() && at.get(at.size() - 1)[0].equals(option)) {
+                at.get(at.size() - 1)[1] = refusal;
+            }
+        }
+
+        @Override
+        public String skipped(final String option) {
+            final String r = skipping;
+            skipping = null;
+            return r;
         }
 
         @Override
@@ -1454,9 +1484,10 @@ final class ForkUndoMeasure {
             final java.io.File f = new java.io.File(V2_DIR, "g" + idx + ".txt");
             try {
                 for (final String line : java.nio.file.Files.readAllLines(f.toPath())) {
-                    final int tab = line.indexOf('\t');
-                    v2Proof.refused.computeIfAbsent(Integer.parseInt(line.substring(0, tab)),
-                            x -> new java.util.TreeSet<>()).add(line.substring(tab + 1));
+                    // the ask's ordinal, the option and, from interface version 6, the refusal
+                    final String[] cell = line.split("\t", 3);
+                    v2Proof.refused.computeIfAbsent(Integer.parseInt(cell[0]), x -> new ArrayList<>())
+                            .add(new String[] {cell[1], cell.length > 2 ? cell[2] : null});
                 }
             } catch (final java.io.IOException | RuntimeException e) {
                 v2Proof.oracleMissing = 1;
@@ -1506,9 +1537,13 @@ final class ForkUndoMeasure {
         }
         if (!V2_DIR.isEmpty() && !V2_PROOF.equals("oracle")) {
             final StringBuilder sb = new StringBuilder();
-            for (final Map.Entry<Integer, java.util.Set<String>> e : v.refused.entrySet()) {
-                for (final String option : e.getValue()) {
-                    sb.append(e.getKey()).append('\t').append(option).append('\n');
+            for (final Map.Entry<Integer, List<String[]>> e : v.refused.entrySet()) {
+                for (final String[] one : e.getValue()) {
+                    sb.append(e.getKey()).append('\t').append(one[0]);
+                    if (one[1] != null) {
+                        sb.append('\t').append(one[1]);
+                    }
+                    sb.append('\n');
                 }
             }
             try {

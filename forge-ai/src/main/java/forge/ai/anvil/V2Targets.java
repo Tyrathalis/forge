@@ -228,7 +228,9 @@ final class V2Targets {
                 || tgt.isSameController() || tgt.isDifferentControllers() || tgt.isForEachPlayer()
                 || tgt.isEqualToughness() || tgt.isDifferentCMC() || tgt.isDifferentNames());
         String why = "reask_exhausted";
+        try (V2Asks.Scope sc = asks.excl()) {
         for (int tries = 0; tries <= V2Asks.REASKS; tries++) {
+            sc.ex.begin();
             // the first asks join the invocation a step before opened (a yes to changing the targets); the
             // invocation that stands is handed back, for the division that follows
             try (V2Asks.Call call = tries == 0 && made[0] != null ? asks.reopen(made[0], cb) : asks.call(cb, tries)) {
@@ -282,9 +284,18 @@ final class V2Targets {
                 }
                 asks.count("whole_refused:" + cb);
                 asks.count("target_refused:" + refused + (whole ? "" : ":unflagged"));
+                // the refused set is excluded from the asks that follow (interface version 6, point 1)
+                final boolean spent = asks.refusedIn(sc, cb);
+                if (spent) {
+                    why = "exhausted";
+                }
                 // the last refusal is the fault the heuristic then aims for
-                asks.redo(call, tries < V2Asks.REASKS ? "refused" : "fault:" + why);
+                asks.redo(call, tries < V2Asks.REASKS && !spent ? "refused" : "fault:" + why);
+                if (spent) {
+                    break;
+                }
             }
+        }
         }
         final V2Asks.StepFault exhausted = new V2Asks.StepFault();
         exhausted.why = why;

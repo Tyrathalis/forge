@@ -50,7 +50,9 @@ import forge.game.spellability.SpellAbility;
  * rollback, or a callback below throws {@link Refused} (or anything else) and the engine's frames unwind. Either
  * way everything the engine ran beneath the mark has returned before the undo, the undo puts the game back as
  * it was at the mark, and the callback answers false. The engine's loop then asks the seat again, and the
- * continuation that was refused is closed for that ask.
+ * option stays open less its failed prefix (interface version 6, point 1; {@link V2Excl}): the asks the same
+ * answers reach carry the excluded answers in `out`. The option closes for the window where no continuation is
+ * left, or at its third refused prefix, which is a truncation the priority asks after it name.
  *
  * What this class answers itself is the priority ask and the two choices the engine's procedure makes again of
  * an option that already carries them (the alternative additional cost and the optional costs). Every other
@@ -102,9 +104,20 @@ public class V2Controller extends V2Base {
         boolean stood(Game g, Player p);
 
         /** An action was refused and undone: which continuation, by an injection or not, and whether the undo
-         *  wrote everything back. The continuation is closed either way, so the play that follows an undo is
+         *  wrote everything back. Its failed prefix is excluded either way, so the play that follows an undo is
          *  never the play that was undone. */
         void undone(Game g, Player p, String option, String why, boolean injected, boolean clean);
+
+        /** The refusal just undone, as the option's failed prefixes hold it (interface version 6, point 1): what an
+         *  oracle run hands back through {@link #skipped} for the same attempt. */
+        default void refusal(String option, String refusal) {
+        }
+
+        /** The refusal of the attempt just skipped (SKIP), as {@link #refusal} was given it in the run the oracle
+         *  follows; null where that run gave none, and the option is then closed. */
+        default String skipped(String option) {
+            return null;
+        }
 
         void committed(Game g, Player p);
     }
@@ -146,8 +159,15 @@ public class V2Controller extends V2Base {
     private boolean injected;
     /** The last callback the heuristic answered inside the open action, for the reason of a refusal. */
     private String last;
-    /** The continuations refused since the seat last passed or committed, by option identity. */
+    /** The options closed for the window, by option identity: every continuation excluded, or closed whole at the
+     *  third refused prefix (interface version 6, point 1). */
     private final Set<String> closed = new HashSet<>();
+    /** Of {@link #closed}, those closed short of the soundness rule: a priority ask names them in its `trunc`. */
+    private final Set<String> truncated = new HashSet<>();
+    /** The failed prefixes of each option refused in the window, by option identity. */
+    private final java.util.Map<String, V2Excl> excl = new java.util.HashMap<>();
+    /** The refused prefixes after which an option closes whole for the window (the user, 12-20). */
+    static final int CLOSE_AFTER = Integer.getInteger("anvil.v2.refusals", 3);
     private boolean again;
     /** The last listing, the observation taken with it, and the game's stamp after it. */
     private List<V2Opt.Built> listed;
@@ -369,6 +389,7 @@ public class V2Controller extends V2Base {
             if (wasAgain) {
                 count("relisted_after_undo");
             }
+            window();       // the game is not what the exclusions were found on
             listedObs = V2Frame.snapshot(g);
             List<V2Opt.Built> all = V2Opt.listingAll(g, p);
             listed = new ArrayList<>();
@@ -387,9 +408,15 @@ public class V2Controller extends V2Base {
         }
         String obs = listedObs;
         List<V2Opt.Built> opts = new ArrayList<>();
+        List<String> shut = null;
         for (V2Opt.Built b : listed) {
             if (!closed.contains(b.sameAs())) {
                 opts.add(b);
+            } else if (truncated.contains(b.sameAs())) {
+                if (shut == null) {
+                    shut = new ArrayList<>();
+                }
+                shut.add(b.json());
             }
         }
         asked = answerer.save();
@@ -397,6 +424,7 @@ public class V2Controller extends V2Base {
         a.priority = true;
         a.obs = obs;
         a.by = answerer.by();
+        a.closed = shut;
         a.opts.add(V2Opt.lit("pass"));
         for (V2Opt.Built b : opts) {
             a.opts.add(b.json());
@@ -427,7 +455,7 @@ public class V2Controller extends V2Base {
         if (pick == 0) {
             V2Frame.passed(g, p, !a.forced);
             listed = null;
-            closed.clear();
+            window();
             streak = 0;
             return null;
         }
@@ -492,7 +520,7 @@ public class V2Controller extends V2Base {
                 count("land_refused");
             }
             listed = null;
-            closed.clear();
+            window();
             return ok;
         }
         Proof pr = proof;
@@ -500,9 +528,10 @@ public class V2Controller extends V2Base {
         if (how == Proof.SKIP) {
             // the frame holds it as it holds a refused action, so the two arms write frames of one shape
             V2Frame.openAction(g, p, true);
-            V2Frame.closeAction(g, false, "skipped");
+            V2Excl ex = scope(opt);
+            ex.replay(pr.skipped(opt.sameAs()));
+            V2Frame.closeRefused(g, "skipped", -1, refused(opt, ex));
             answerer.restore(asked);
-            closed.add(opt.sameAs());
             again = true;
             return false;
         }
@@ -518,6 +547,7 @@ public class V2Controller extends V2Base {
             V2Frame.closeAction(g, false, "mark_failed");
             answerer.restore(asked);
             closed.add(opt.sameAs());
+            truncated.add(opt.sameAs());        // closed short of the soundness rule
             again = true;
             if (pr != null) {
                 pr.marked(g);
@@ -535,6 +565,9 @@ public class V2Controller extends V2Base {
         }
         Object tracker = take ? V2Frame.mark(g) : null;
         V2Frame.openAction(g, p, true);
+        V2Excl ex = scope(opt);
+        ex.begin();
+        V2Asks.Scope sc = asks.enter(ex);
         open = opt;
         opening = 0;
         last = null;
@@ -570,6 +603,7 @@ public class V2Controller extends V2Base {
                 }
             }
         } finally {
+            sc.close();
             open = null;
             if (stockDepth != 0) {
                 stockDepth = 0;
@@ -579,7 +613,7 @@ public class V2Controller extends V2Base {
         if (ok) {
             V2Frame.closeAction(g, true, null);
             listed = null;
-            closed.clear();
+            window();
             if (pr != null) {
                 pr.committed(g, p);
             }
@@ -601,9 +635,12 @@ public class V2Controller extends V2Base {
         // by what it followed, so that what the listing's tests left open and the engine refused is sized (O-072)
         count("undone:" + (why == null ? "null" : why.startsWith("refused after ") ? why.substring(14)
                 : why.startsWith("threw:") ? "threw" : why.startsWith("injected") ? "injected" : "other"));
-        V2Frame.closeAction(g, false, why);
+        // the failed prefix: the answers up to the last the seat chose (interface version 6, point 1)
+        V2Excl.Step at = ex.fail();
+        V2Frame.closeRefused(g, why, at == null ? -1 : at.s, refused(opt, ex));
         if (pr != null) {
             pr.undone(g, p, opt.sameAs(), why, injected, clean);
+            pr.refusal(opt.sameAs(), ex.last);
         }
         if (!clean) {
             // the game is not what it was at the mark: it is void (the limit is the plan's hold condition)
@@ -612,9 +649,40 @@ public class V2Controller extends V2Base {
             g.setGameOver(GameEndReason.Draw);
             return false;
         }
-        closed.add(opt.sameAs());
         again = true;
         return false;
+    }
+
+    /** The option's failed prefixes in this window. */
+    private V2Excl scope(V2Opt.Built opt) {
+        return excl.computeIfAbsent(opt.sameAs(), k -> new V2Excl());
+    }
+
+    /** After a refusal of `opt` whose prefix `ex` holds: the option is closed where no continuation is left
+     *  (sound: `exhausted`) or at its third refused prefix (a truncation: `whole`), and stays open otherwise
+     *  (null). */
+    private String refused(V2Opt.Built opt, V2Excl ex) {
+        if (ex.exhausted) {
+            closed.add(opt.sameAs());
+            count("closed_exhausted");
+            return "exhausted";
+        }
+        if (ex.refused >= CLOSE_AFTER) {
+            closed.add(opt.sameAs());
+            truncated.add(opt.sameAs());
+            count("closed_whole");
+            count("trunc:closed_whole");
+            return "whole";
+        }
+        count("excluded_prefix");
+        return null;
+    }
+
+    /** A window ends (a pass, an action that stood, a game that changed): its exclusions and closures go. */
+    private void window() {
+        closed.clear();
+        truncated.clear();
+        excl.clear();
     }
 
     // ------------------------------------------------------------------

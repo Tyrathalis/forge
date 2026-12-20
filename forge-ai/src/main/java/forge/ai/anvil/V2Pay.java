@@ -611,18 +611,32 @@ final class V2Pay {
             asks.count("set_unbound");
         }
         final Map<Card, ManaCostShard> out = new LinkedHashMap<>();
-        final List<Card> chosen;
-        try {
-            chosen = asks.set(CONVOKE, null, asks.obs(), offered, lo, hi, sa, null, false,
-                    need(new ManaCostBeingPaid(manaCost)), V2Asks.<List<Card>>noStock());
-        } catch (V2Asks.StepFault e) {
-            return fault(asks, CONVOKE, e, stock);
-        }
-        if (sets != null && !sets.none() && strands(seat, g, p, sa, manaCost, chosen, artifacts, stage)) {
-            // point 1's hook: the set is to be excluded at this ask and the ask put again, without an undo
-            asks.count("set_strands");
-            if (seat.marked()) {
-                seat.refuse("set_strands");
+        List<Card> chosen = null;
+        // A set that strands the cost is refused at the ask: it is excluded and the ask is put again, without an
+        // undo (interface version 6, points 1 and 3). Where no set is left, or the re-asks run out, the action is
+        // refused.
+        try (V2Asks.Scope sc = asks.excl()) {
+            for (int tries = 0; ; tries++) {
+                sc.ex.begin();
+                try (V2Asks.Call call = asks.call(CONVOKE, tries)) {
+                    try {
+                        chosen = asks.set(CONVOKE, null, tries == 0 ? asks.obs() : null, offered, lo, hi, sa, null,
+                                false, need(new ManaCostBeingPaid(manaCost)), V2Asks.<List<Card>>noStock());
+                    } catch (V2Asks.StepFault e) {
+                        return fault(asks, CONVOKE, e, stock);
+                    }
+                    if (sets == null || sets.none() || !strands(seat, g, p, sa, manaCost, chosen, artifacts, stage)) {
+                        break;
+                    }
+                    asks.count("set_strands");
+                    if (!seat.marked()) {
+                        break;      // no action to undo: the set stands as chosen, as version 5 had it
+                    }
+                    if (asks.refusedIn(sc, CONVOKE) || tries >= V2Asks.REASKS) {
+                        seat.refuse("set_strands");     // the action's undo closes the call
+                    }
+                    asks.redo(call, "refused");
+                }
             }
         }
         final ManaCostBeingPaid left = new ManaCostBeingPaid(manaCost);

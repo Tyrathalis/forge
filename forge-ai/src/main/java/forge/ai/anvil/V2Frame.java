@@ -478,10 +478,29 @@ public final class V2Frame {
         if (a.need != null) {
             sb.append(",\"need\":").append(a.need);
         }
-        if (a.trunc != null) {
+        if (a.trunc != null || a.closed != null) {
             // a range or a list cut for a reason other than the soundness rule's (interface version 6, the rule
-            // under points 1 to 3): a reader never takes it for a complete one
-            sb.append(",\"trunc\":{\"why\":").append(Obs.q(a.trunc)).append('}');
+            // under points 1 to 3): a reader never takes it for a complete one. A priority ask names the options
+            // closed whole for the window (point 1)
+            sb.append(",\"trunc\":{\"why\":").append(Obs.q(a.trunc != null ? a.trunc : "closed_whole"));
+            if (a.closed != null) {
+                sb.append(",\"closed\":[");
+                for (int i = 0; i < a.closed.size(); i++) {
+                    sb.append(i > 0 ? "," : "").append(a.closed.get(i));
+                }
+                sb.append(']');
+            }
+            sb.append('}');
+        }
+        if (!a.out.isEmpty()) {
+            // the answers a failed prefix excludes here (interface version 6, point 1): no answer of the ask
+            sb.append(",\"out\":[");
+            for (int i = 0; i < a.out.size(); i++) {
+                List<Integer> o = a.out.get(i);
+                sb.append(i > 0 ? "," : "").append(a.form.equals("number") ? String.valueOf(o.get(0))
+                        : o.toString().replace(" ", ""));
+            }
+            sb.append(']');
         }
         Action act = actions.peek();
         if (a.priority && !passOnly && !stopped) {
@@ -676,7 +695,14 @@ public final class V2Frame {
     /** Closes the open action: it stood (`commit`), or it was undone whole (`undo`), which says that the game and
      *  what each seat knows are as they were before it. */
     static synchronized void closeAction(Game g, boolean committed, String why) {
-        close(g, committed ? "commit" : "undo", why);
+        close(g, committed ? "commit" : "undo", why, -1, null);
+    }
+
+    /** Closes the open action as undone (interface version 6, point 1): `fail` is the place of the ask its
+     *  failure is established at (-1: none written), and `closed` says the option closed for the window with it,
+     *  `exhausted` where no continuation is left and `whole` at the third refused prefix; null: it stays open. */
+    static synchronized void closeRefused(Game g, String why, long fail, String closed) {
+        close(g, "undo", why, fail, closed);
     }
 
     /**
@@ -686,10 +712,10 @@ public final class V2Frame {
      * recorded heuristic seat's play that failed is this (V2Recorder).
      */
     static synchronized void rollbackAction(Game g, String why) {
-        close(g, "rollback", why);
+        close(g, "rollback", why, -1, null);
     }
 
-    private static void close(Game g, String m, String why) {
+    private static void close(Game g, String m, String why, long fail, String closed) {
         if (!on(g) || actions.isEmpty()) {
             return;
         }
@@ -706,6 +732,12 @@ public final class V2Frame {
                 .append(",\"p\":").append(a.seat);
         if (!committed && why != null) {
             sb.append(",\"why\":").append(Obs.q(why));
+        }
+        if (fail >= 0) {
+            sb.append(",\"fail\":").append(fail);
+        }
+        if (closed != null) {
+            sb.append(",\"closed\":").append(Obs.q(closed));
         }
         sb.append('}');
         write(sb);

@@ -1,6 +1,8 @@
 package forge.ai.anvil;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import forge.game.card.Card;
@@ -57,6 +59,13 @@ final class V2Ask {
     boolean bounded;
     /** A number ask's top as the bound read it, where the judge asks with the bound off; -1: none. Not written. */
     int boundHi = -1;
+    /** The answers a failed prefix excludes here (interface version 6, point 1), each in its canonical form
+     *  ({@link #canon}): a number ask's value alone, a set's picks sorted, any other form's picks as they are.
+     *  Written as {@code out}; an answer in it is no answer of the ask. */
+    final List<List<Integer>> out = new ArrayList<>();
+    /** The options of a priority ask closed whole for the window (interface version 6, point 1), as the listing
+     *  wrote them; written in its `trunc`. Null: none. */
+    List<String> closed;
 
     V2Ask(String cb, String form) {
         this.cb = cb;
@@ -91,6 +100,14 @@ final class V2Ask {
      * judged here.
      */
     boolean takes(List<Integer> picks, Long number) {
+        if (!onFace(picks, number)) {
+            return false;
+        }
+        return out.isEmpty() || !out.contains(form.equals("number") ? List.of(number.intValue()) : canon(picks));
+    }
+
+    /** {@link #takes} but for {@link #out}. */
+    private boolean onFace(List<Integer> picks, Long number) {
         if (form.equals("number")) {
             return number != null && number >= lo && number <= hi;
         }
@@ -114,8 +131,17 @@ final class V2Ask {
         return picks.size() >= min && picks.size() <= max;
     }
 
-    /** The count of whole legal answers, up to 2: anvil/v2/contract's answers(). */
+    /** The count of whole legal answers, up to 2: anvil/v2/contract's answers(). The answers in {@link #out} are
+     *  not counted. */
     int answers() {
+        if (out.isEmpty()) {
+            return answersOnFace();
+        }
+        long open = total(out.size() + 2) - outOnFace();
+        return (int) Math.max(0, Math.min(2, open));
+    }
+
+    private int answersOnFace() {
         if (form.equals("number")) {
             return (int) Math.min(2L, (long) hi - lo + 1);
         }
@@ -140,5 +166,176 @@ final class V2Ask {
             return 0;
         }
         return top == min && (min == 0 || min == n) ? 1 : 2;
+    }
+
+    // ------------------------------------------------------------------
+    // exclusions (interface version 6, point 1): anvil/v2/contract's open_picks with `out`
+
+    /** An answer in the form {@link #out} holds it: a set's picks sorted (a set is the same set in any pick
+     *  order), any other form's as they are. */
+    List<Integer> canon(List<Integer> picks) {
+        List<Integer> c = new ArrayList<>(picks);
+        if (form.equals("set")) {
+            Collections.sort(c);
+        }
+        return c;
+    }
+
+    /** The answers of {@link #out} that are answers of the ask on their face. */
+    private int outOnFace() {
+        int k = 0;
+        for (List<Integer> o : out) {
+            if (form.equals("number") ? onFace(null, (long) o.get(0)) : onFace(o, null)) {
+                k++;
+            }
+        }
+        return k;
+    }
+
+    /** The count of whole answers on the ask's face, {@link #out} not taken out, up to `cap`. */
+    long total(long cap) {
+        BigInteger c = BigInteger.valueOf(cap);
+        int n = opts.size();
+        if (form.equals("number")) {
+            return Math.min(cap, (long) hi - lo + 1);
+        }
+        if (form.equals("one") || form.equals("yes_no")) {
+            return Math.min(cap, n);
+        }
+        if (form.equals("order")) {
+            return completions(c, 0, n, n, n, false).min(c).longValue();
+        }
+        if (max == 0) {
+            return min == 0 ? 1 : 0;
+        }
+        if (rep && n == 0) {
+            return min == 0 ? 1 : 0;
+        }
+        return completions(c, 0, n, min, rep ? max : Math.min(max, n), rep).min(c).longValue();
+    }
+
+    /** The whole answers that hold a partial answer of `m` picks, up to `cap`: the sets of `lo`..`hi` of `n`
+     *  options that hold `m` given ones, or with `rep` the multisets, or for an order its completions. */
+    private BigInteger completions(BigInteger cap, int m, int n, int lo0, int hi0, boolean repeat) {
+        if (form.equals("order")) {
+            BigInteger f = BigInteger.ONE;
+            for (int i = 2; i <= n - m && f.compareTo(cap) < 0; i++) {
+                f = f.multiply(BigInteger.valueOf(i));
+            }
+            return f;
+        }
+        BigInteger sum = BigInteger.ZERO;
+        for (int k = Math.max(lo0, m); k <= hi0 && sum.compareTo(cap) < 0; k++) {
+            int r = k - m;
+            sum = sum.add(repeat ? choose(n + r - 1, r, cap) : choose(n - m, r, cap));
+        }
+        return sum;
+    }
+
+    private static BigInteger choose(int a, int b, BigInteger cap) {
+        if (b < 0 || a < b || a < 0) {
+            return b == 0 && a >= -1 ? BigInteger.ONE : BigInteger.ZERO;
+        }
+        b = Math.min(b, a - b);
+        BigInteger r = BigInteger.ONE;
+        for (int i = 1; i <= b; i++) {
+            r = r.multiply(BigInteger.valueOf(a - b + i)).divide(BigInteger.valueOf(i));
+            if (r.compareTo(cap.shiftLeft(64)) > 0) {
+                break;      // past the cap by far: the count is only compared with it
+            }
+        }
+        return r;
+    }
+
+    /** Whether the answer `whole` holds the partial answer `part`: a set holds its picks (as a multiset where the
+     *  ask repeats), an order begins with them. */
+    private boolean holds(List<Integer> whole, List<Integer> part) {
+        if (form.equals("order") || form.equals("one") || form.equals("yes_no")) {
+            return whole.size() >= part.size() && whole.subList(0, part.size()).equals(part);
+        }
+        List<Integer> left = new ArrayList<>(whole);
+        for (Integer i : part) {
+            if (!left.remove(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The options open to the next pick after `picks`, and whether the answer may end there:
+     *  anvil/v2/contract's open_picks. A pick or the stop is open while some whole answer that holds it is not
+     *  in {@link #out}. Not for a number ask. */
+    Open open(List<Integer> picks) {
+        int n = opts.size();
+        boolean order = form.equals("order");
+        boolean repeat = form.equals("set") && rep;
+        int hi0 = order ? n : max;
+        int lo0 = order ? n : min;
+        if (picks.size() >= hi0) {
+            return new Open(new ArrayList<>(), out.isEmpty() || !out.contains(canon(picks)));
+        }
+        List<Integer> still = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (repeat || !picks.contains(i)) {
+                still.add(i);
+            }
+        }
+        boolean mayEnd = picks.size() >= lo0;
+        if (out.isEmpty()) {
+            return new Open(still, mayEnd);
+        }
+        mayEnd = mayEnd && !out.contains(canon(picks));
+        List<Integer> kept = new ArrayList<>();
+        BigInteger cap = BigInteger.valueOf(out.size() + 1L);
+        for (int i : still) {
+            List<Integer> next = new ArrayList<>(picks);
+            next.add(i);
+            int held = 0;
+            for (List<Integer> o : out) {
+                if ((form.equals("number") ? false : onFace(o, null)) && holds(o, next)) {
+                    held++;
+                }
+            }
+            int top = order ? n : repeat ? hi0 : Math.min(hi0, n);
+            if (completions(cap, next.size(), n, lo0, top, repeat).compareTo(BigInteger.valueOf(held)) > 0) {
+                kept.add(i);
+            }
+        }
+        return new Open(kept, mayEnd);
+    }
+
+    /** What {@link #open} gives. */
+    static final class Open {
+        final List<Integer> still;
+        final boolean mayEnd;
+
+        Open(List<Integer> still, boolean mayEnd) {
+            this.still = still;
+            this.mayEnd = mayEnd;
+        }
+    }
+
+    /** The first whole answer not in {@link #out}, by the lowest open pick at each step: the answer of an ask
+     *  that out has left one. For a number ask the one value. Null: none. */
+    List<Integer> firstOpen() {
+        if (form.equals("number")) {
+            for (long v = lo; v <= hi; v++) {
+                if (!out.contains(List.of((int) v))) {
+                    return new ArrayList<>(List.of((int) v));
+                }
+            }
+            return null;
+        }
+        List<Integer> picks = new ArrayList<>();
+        while (true) {
+            Open o = open(picks);
+            if (o.mayEnd) {
+                return picks;
+            }
+            if (o.still.isEmpty()) {
+                return null;
+            }
+            picks.add(o.still.get(0));
+        }
     }
 }

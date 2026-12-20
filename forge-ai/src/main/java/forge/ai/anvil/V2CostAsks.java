@@ -33,7 +33,9 @@ final class V2CostAsks implements V2CostDecision.Chooser {
         final List<Card> options = new ArrayList<>(options0);
         options.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
         final String name = part + "." + step;
+        try (V2Asks.Scope sc = asks.excl()) {
         for (int tries = 0; tries <= V2Asks.REASKS; tries++) {
+            sc.ex.begin();
             // The picks of one part are steps of one invocation, so that a fault at a later pick closes them all
             // when the heuristic decides the part anew. A set the part tests whole is an invocation of its own:
             // its refusal takes back that set and nothing picked before it.
@@ -55,8 +57,14 @@ final class V2CostAsks implements V2CostDecision.Chooser {
                     return chosen;
                 }
                 asks.count("whole_refused:" + CB);
+                // the refused set is excluded from the asks that follow (interface version 6, point 1)
+                final boolean spent = asks.refusedIn(sc, CB);
                 asks.redo(call, "refused");
+                if (spent) {
+                    break;
+                }
             }
+        }
         }
         asks.count("cost_declined:" + name);
         return null;
