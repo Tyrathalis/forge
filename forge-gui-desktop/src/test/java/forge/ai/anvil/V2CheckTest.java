@@ -472,4 +472,53 @@ public class V2CheckTest extends AITest {
         game.getAction().checkStateEffects(true);
         AssertJUnit.assertNull(of(game, p, blaze).shut);
     }
+
+    /** Interface version 6, point 6: an opponent's Agatha's Soul Cauldron converts its controller's mana, not the
+     *  seat's, so the seat's bound still holds (the reviews of version 5 as built, 12-20). */
+    @Test
+    public void anOpponentsConversionLeavesTheSeatsBound() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Agatha's Soul Cauldron", game.getPlayers().get(0));
+        addCards("Mountain", 3, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:count", of(game, p, giant).shut);
+    }
+
+    @Test
+    public void theSeatsOwnConversionOpensItsBound() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCard("Agatha's Soul Cauldron", p);
+        addCards("Mountain", 3, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        final V2Opt.Built b = of(game, p, giant);
+        AssertJUnit.assertNull(b.shut);
+        AssertJUnit.assertEquals("board:convert", b.pay.open);
+    }
+
+    /** Interface version 6, point 6: Logic Knot's target does not read X, so an empty stack closes it (it was
+     *  offered 253 times in 240 games of version 5's served arm). */
+    @Test
+    public void anXSpellWhoseTargetsDoNotReadXIsCounted() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Island", 4, p);
+        final Card knot = addCardToZone("Logic Knot", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("tgt:targets", of(game, p, knot).shut);
+    }
+
+    /** Blue Sun's Twilight targets a creature of mana value X or less: the count at the least X would close a
+     *  cast that a larger X makes legal, so it is left open. */
+    @Test
+    public void anXSpellWhoseTargetsReadXIsLeftOpen() {
+        final Game game = initAndCreateGame();
+        final Player p = seat(game);
+        addCards("Island", 6, p);
+        addCard("Hill Giant", game.getPlayers().get(0));
+        final Card twilight = addCardToZone("Blue Sun's Twilight", p, ZoneType.Hand);
+        game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN1, p);
+        game.getAction().checkStateEffects(true);
+        AssertJUnit.assertNull(of(game, p, twilight).shut);
+    }
 }

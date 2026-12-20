@@ -272,7 +272,7 @@ public class V2Controller extends V2Base {
             "chooseDiceToReroll", "choosePDRollToIgnore", "choosePlayerToAssistPayment", "chooseRollSwapValue",
             "chooseRollToIgnore", "chooseRollToModify", "chooseRollToSwap", "chooseSingleCardState", "chooseSprocket",
             "chooseStartingHand", "chooseSticker", "chooseStickerNamePosition", "confirmBidAction", "divideShield",
-            "helpPayForAssistSpell", "orderBlocker", "orderCosts");
+            "helpPayForAssistSpell", "orderBlocker");
     /** The rows that are no decision: what the seat is shown, the lifecycle, and what is outside a game. */
     private static final Set<String> NO_DECISION = Set.of("notifyOfValue", "reveal", "tempShowCards",
             "endTempShowCards", "autoPassCancel", "awaitNextInput", "canPlayUnlimitedLands", "cancelAwaitNextInput",

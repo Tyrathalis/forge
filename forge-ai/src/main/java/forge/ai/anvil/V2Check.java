@@ -247,7 +247,11 @@ final class V2Check {
                     b.reducerCounts |= counts(st);
                 }
                 if (st.checkMode(StaticAbilityMode.ManaConvert)) {
-                    wild(b, "convert");
+                    // a conversion is read by whether it can apply to the seat's payments, whoever controls it (an
+                    // opponent's Agatha's Soul Cauldron converts its controller's mana and not the seat's)
+                    if (st.matchesValidParam("ValidPlayer", p)) {
+                        wild(b, "convert");
+                    }
                 } else if ((st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
                         || st.checkMode(StaticAbilityMode.SetCost)) && costStaticUnread(st)) {
                     b.costWild = true;
@@ -1301,9 +1305,10 @@ final class V2Check {
             }
             // what a cast sets before or while it targets, and a count taken now would not hold: a value it
             // announces, and the targets an earlier cast left anywhere on the chain (a node reads the others')
+            // an X in the cost changes the count only where a node reads it (Logic Knot's target does not)
             final Cost cost = sa.getPayCosts();
             if (sa.hasParam("Announce") || sa.hasParam("AnnounceType")
-                    || (cost != null && cost.hasXInAnyCostPart())) {
+                    || (cost != null && cost.hasXInAnyCostPart() && readsX(sa))) {
                 V2Frame.count(g, "tgt_open:x");
                 return null;
             }
@@ -1323,6 +1328,29 @@ final class V2Check {
             V2Frame.count(g, "tgt_open:error:" + e.getClass().getSimpleName());
         }
         return null;
+    }
+
+    /** An X named as a value in a parameter: the variable alone, or after a comparison (`cmcLEX`). */
+    private static final java.util.regex.Pattern X_VALUE =
+            java.util.regex.Pattern.compile("(?<![A-Za-z])X(?![A-Za-z])|(LE|GE|EQ|LT|GT|NE)X(?![A-Za-z])");
+
+    /** Whether any targeting node of the chain names X among the parameters that say what it may target and how
+     *  many (ValidTgts, Target*, Tgt*), so that its candidates or its count turn on the announced value. A node
+     *  that names none is counted as it stands whatever X is (Logic Knot's X is its `UnlessCost`). */
+    private static boolean readsX(SpellAbility sa) {
+        for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
+            if (!node.usesTargeting()) {
+                continue;
+            }
+            for (Map.Entry<String, String> e : node.getMapParams().entrySet()) {
+                final String k = e.getKey();
+                final boolean aims = k.equals("ValidTgts") || k.startsWith("Target") || k.startsWith("Tgt");
+                if (aims && e.getValue() != null && X_VALUE.matcher(e.getValue()).find()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static final String[] DEPENDS = {"TargetsWithDefinedController", "TargetsWithSharedCardType",
