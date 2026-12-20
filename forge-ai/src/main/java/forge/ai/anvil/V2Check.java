@@ -32,7 +32,6 @@ import forge.game.cost.CostRemoveCounter;
 import forge.game.cost.CostSacrifice;
 import forge.game.cost.CostTap;
 import forge.game.cost.CostUntap;
-import forge.game.cost.CostWaterbend;
 import forge.game.keyword.Keyword;
 import forge.game.mana.Mana;
 import forge.game.mana.ManaCostBeingPaid;
@@ -126,6 +125,9 @@ final class V2Check {
     private static final int COLOURS = ManaAtom.ALL_MANA_COLORS & 0xFF;
     /** A unit's mark that it is snow mana: made by a snow source, or floating and snow. Only it pays {S}. */
     private static final int SNOW = 0x100;
+    /** A unit's mark that it pays a generic part: what a card delved, convoked, improvised or waterbent pays
+     *  beside its colour. A unit that is only this pays nothing else. */
+    static final int GEN = 0x200;
 
     /** The effects a mana ability may carry beside its mana that neither add mana nor ready a source within
      *  the payment. A delayed or immediate trigger and an effect card run after the payment, whatever they hold. */
@@ -158,6 +160,9 @@ final class V2Check {
          *  raise a count: counters, a pump, a change of type. */
         boolean shifts;
         boolean moves;
+        /** A source whose own cost holds X and that makes X mana (Wizard's Rockets): it makes no mana of its own
+         *  and turns what other sources make into the types it makes, here as bits; 0 for any other source. */
+        int filter;
 
         Source(Card host, SpellAbility ma) {
             this.host = host;
@@ -188,6 +193,8 @@ final class V2Check {
         /** A static in play changes a spell once it is on the stack (convoke for artifact spells): no spell's
          *  cost is read from where its card is. */
         boolean stackGrant;
+        /** The sources whose cost holds X and that make that X in other types (interface version 6, point 2). */
+        final List<Source> filters = new ArrayList<>();
 
         Board(Game g, Player p) {
             this.g = g;
@@ -266,7 +273,7 @@ final class V2Check {
             }
         }
         for (Card c : cards) {
-            for (SpellAbility ma : c.getManaAbilities()) {
+            for (SpellAbility ma : abilities(c, p, b)) {
                 try {
                     ma.setActivatingPlayer(p);
                     if (!ma.canPlay()) {
@@ -274,7 +281,7 @@ final class V2Check {
                     }
                     Source s = source(b, c, ma);
                     if (s != null) {
-                        b.sources.add(s);
+                        (s.filter != 0 ? b.filters : b.sources).add(s);
                     }
                 } catch (RuntimeException e) {
                     wild(b, "error:" + e.getClass().getSimpleName());
@@ -304,6 +311,23 @@ final class V2Check {
             }
         }
         return b;
+    }
+
+    /** A card's mana abilities with the alternative activations the engine offers its player (a land another
+     *  player controls under Piracy, a static's alternative cost): forge-gui's {@code InputPayMana}, as the
+     *  payment lists them (interface version 6, point 2). */
+    private static List<SpellAbility> abilities(Card c, Player p, Board b) {
+        final List<SpellAbility> out = new ArrayList<>();
+        for (SpellAbility ma : c.getManaAbilities()) {
+            out.add(ma);
+            try {
+                ma.setActivatingPlayer(p);
+                out.addAll(forge.game.GameActionUtil.getAlternativeCosts(ma, p, false));
+            } catch (RuntimeException e) {
+                wild(b, "error:" + e.getClass().getSimpleName());
+            }
+        }
+        return out;
     }
 
     /** Keywords a spell may be given on the stack that change nothing of what it costs or how it is paid. */
@@ -435,16 +459,24 @@ final class V2Check {
      * the Heat, {2} less "if a card left your graveyard this turn", cast from the graveyard).
      */
     private static boolean costStaticUnread(StaticAbility st) {
-        final boolean unread = costStaticUnread0(st);
+        return costStaticUnread(st, null, false);
+    }
+
+    /** `sa`: the option whose own card holds the static, which lets a static whose amount the cast reads from
+     *  the spell itself be read where {@link #relativeRead} says so; `announced`: the cast has announced its
+     *  values. */
+    private static boolean costStaticUnread(StaticAbility st, SpellAbility sa, boolean announced) {
+        final boolean unread = costStaticUnread0(st, sa, announced);
         if (unread && PRINT && PRINTED.add(String.valueOf(st.getHostCard()).replaceAll(" \\(\\d+\\)$", ""))) {
             System.out.println("[v2-check] COSTSTATIC " + st.getHostCard() + " | " + st.getMapParams());
         }
         return unread;
     }
 
-    private static boolean costStaticUnread0(StaticAbility st) {
+    private static boolean costStaticUnread0(StaticAbility st, SpellAbility sa, boolean announced) {
+        final boolean relative = relativeRead(st, sa, announced);
         for (String key : st.getMapParams().keySet()) {
-            if (!COST_PARAMS.contains(key)) {
+            if (!COST_PARAMS.contains(key) && !(relative && key.equals("Relative"))) {
                 return true;
             }
         }
@@ -453,7 +485,7 @@ final class V2Check {
         if (st.hasParam("Condition") && !COST_CONDITIONS.contains(st.getParam("Condition"))) {
             return true;
         }
-        if (counts(st) && !costCountedNow(st)) {
+        if (counts(st) && !relative && !costCountedNow(st)) {
             return true;
         }
         for (String filter : COST_FILTERS) {
@@ -466,6 +498,57 @@ final class V2Check {
                     return true;
                 }
             }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a static of the option's own card, whose amount the engine counts from the spell itself (Relative),
+     * is read all the same (interface version 6, point 2). Two kinds are:
+     * <ul>
+     * <li>a raise counted from the spell's targets, which the engine reads before the spell has any: its count is
+     * then the least the cast can make it (Fireball's {1} for each target beyond the first);</li>
+     * <li>once the cast has announced its values, an amount counted from those values alone (March of Otherworldly
+     * Light's {2} less for each card exiled, the number of exiled cards being announced first).</li>
+     * </ul>
+     */
+    private static boolean relativeRead(StaticAbility st, SpellAbility sa, boolean announced) {
+        if (sa == null || !st.hasParam("Relative") || st.getHostCard() != sa.getHostCard()) {
+            return false;
+        }
+        final String amount = st.getParam("Amount");
+        if (amount == null) {
+            return false;
+        }
+        String expr = st.hasSVar(amount) ? st.getSVar(amount) : null;
+        if (expr == null) {
+            return false;
+        }
+        if (st.checkMode(StaticAbilityMode.RaiseCost) && expr.startsWith("TargetedObjects$Amount")) {
+            for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
+                if (node.usesTargeting() && node.getTargets() != null && !node.getTargets().isEmpty()) {
+                    return false;       // targets an earlier cast left: the count is not the least
+                }
+            }
+            return true;
+        }
+        if (!announced || !sa.hasParam("Announce")) {
+            return false;
+        }
+        final Set<String> vars = new java.util.HashSet<>();
+        for (String v : sa.getParam("Announce").split(",")) {
+            vars.add(v.trim());
+        }
+        // follow the amount's references (SVar$Name, with an operation after a slash) to announced values
+        for (int depth = 0; depth < 6 && expr != null; depth++) {
+            if (!expr.startsWith("SVar$")) {
+                return false;
+            }
+            final String name = expr.substring("SVar$".length()).split("/")[0];
+            if (vars.contains(name)) {
+                return true;
+            }
+            expr = st.hasSVar(name) ? st.getSVar(name) : null;
         }
         return false;
     }
@@ -548,6 +631,7 @@ final class V2Check {
             return null;
         }
         boolean once = false;
+        boolean xcost = false;      // its mana cost holds X: it is read as a filter, or not at all
         boolean plain = true;       // the cost is a tap and fixed mana, so nothing paid can set an amount
         int bound = Integer.MAX_VALUE;
         String unread = null;       // a part that does not limit the activations by anything read here
@@ -560,8 +644,17 @@ final class V2Check {
             } else if (part instanceof CostPartMana) {
                 ManaCost m = ((CostPartMana) part).getMana();
                 if (m.countX() > 0) {
-                    wild(b, "cost:x");      // the amount it makes is set by what is paid
-                    return null;
+                    // the amount it makes is set by what is paid: read below as a filter where it makes that X
+                    xcost = true;
+                    int other = 0;
+                    for (ManaCostShard sh : m) {
+                        other += sh == ManaCostShard.X ? 0 : 1;
+                    }
+                    if (m.getGenericCost() > 0 || other > 0) {
+                        wild(b, "cost:x");
+                        return null;
+                    }
+                    continue;
                 }
                 for (ManaCostShard sh : m) {
                     if (sh.isPhyrexian()) {
@@ -631,7 +724,16 @@ final class V2Check {
             // the amount: a number, or what the engine computes now when nothing paid can still set it
             final String amount = node.getParamOrDefault("Amount", "1");
             int n;
-            if (StringUtils.isNumeric(amount)) {
+            if (xcost) {
+                // a source with X in its own cost that makes that X (Wizard's Rockets) nets no mana: each unit paid
+                // into it comes out as a type it makes. It is read as a filter, once, from a tap; any other is not
+                // read (registry O-186; interface version 6, point 2)
+                if (!once || node != ma || !"X".equals(amount) || !"Count$xPaid".equals(node.getSVar("X"))) {
+                    wild(b, "cost:x");
+                    return null;
+                }
+                n = 1;
+            } else if (StringUtils.isNumeric(amount)) {
                 n = Integer.parseInt(amount);
             } else if (plain && node == ma && countedNow(node.getSVar(amount))) {
                 n = AbilityUtils.calculateAmount(host, amount, node);
@@ -677,6 +779,17 @@ final class V2Check {
             s.masks.add(masks);
         }
         s.shifts |= !plain;
+        if (xcost) {
+            if (s.parts.size() != 1) {
+                wild(b, "cost:x");
+                return null;
+            }
+            for (int m : s.masks.get(0)) {
+                s.filter |= m;
+            }
+            s.filter &= ALL;
+            return s.filter == 0 ? null : s;
+        }
         return s.parts.isEmpty() ? null : s;
     }
 
@@ -739,6 +852,8 @@ final class V2Check {
         int room;
         /** With `room`, for a cost with X: the parts that need mana at the least X plus `room`; -1 where not read. */
         int needFar = -1;
+        /** Set by the caller: the cast has announced its values, so that an amount read from them is read. */
+        boolean announced;
     }
 
     /** Whether `sa`, an option of the listing with its additional and optional costs chosen, can be paid. */
@@ -747,8 +862,13 @@ final class V2Check {
     }
 
     static Pay pay(Board b, SpellAbility sa, int room) {
+        return pay(b, sa, room, false);
+    }
+
+    static Pay pay(Board b, SpellAbility sa, int room, boolean announced) {
         Pay out = new Pay();
         out.room = room;
+        out.announced = announced;
         try {
             pay0(b, sa, out);
         } catch (RuntimeException e) {
@@ -799,15 +919,19 @@ final class V2Check {
         if (base == null || sa.isLandAbility()) {
             return;
         }
-        String unread = unread(b, sa, host, base);
+        String unread = unread(b, sa, host, base, out.announced);
         if (unread != null) {
             out.open = unread;
             return;
         }
+        // what the cost's keywords may pay (delve, convoke, improvise, tapping creatures for mana, waterbend), read
+        // once the cost as the cast makes it has set the most waterbend may pay
+        Keys keys = null;
         // the cost as the cast procedure will make it: raised, then its mana reduced (CostPayment, PlaySpellAbility)
         // what needs mana: each part of the cost that is left, with the types that pay it
         final List<ManaCostShard> shards = new ArrayList<>();
         final Cost cost = CostAdjustment.adjust(base, sa, false);
+        keys = keys(b, sa, host, base.hasTapCost(), DELVED);
         final CostPartMana mc = cost == null ? null : cost.getCostMana();
         if (mc != null) {
             final ManaCost mana = mc.getManaCostFor(sa);
@@ -831,7 +955,7 @@ final class V2Check {
                     try {
                         final ManaCostBeingPaid far = new ManaCostBeingPaid(mana);
                         far.setXManaCostPaid(x + out.room, sa.getXColor());
-                        if (CostAdjustment.adjust(far, sa, p, new CardCollection(), true, false)) {
+                        if (bare(far, sa, p)) {
                             int n = 0;
                             for (ManaCostShard sh : far.getUnpaidShards()) {
                                 n += sh.isPhyrexian() ? 0 : 1;
@@ -843,7 +967,7 @@ final class V2Check {
                     }
                 }
             }
-            if (!CostAdjustment.adjust(toPay, sa, p, new CardCollection(), true, false)) {
+            if (!bare(toPay, sa, p)) {
                 out.open = "adjust";
                 return;
             }
@@ -870,7 +994,8 @@ final class V2Check {
             }
         }
         final List<Integer> units = new ArrayList<>();
-        final int reach = units(b, sa, host, base.hasTapCost(), Math.max(shards.size(), out.room), null, units);
+        final int reach = units(b, sa, host, base.hasTapCost(), Math.max(shards.size(), out.room), null, false,
+                units, keys, null);
         out.have = units.size();
         out.reach = reach;
         if (shards.isEmpty()) {
@@ -886,19 +1011,109 @@ final class V2Check {
         }
     }
 
+    /** The engine's adjustment of a cost in test mode with the keywords' choices left to the bound: delve,
+     *  convoke, improvise and waterbend ask no controller and take nothing off ({@link Keys} counts them). */
+    static boolean bare(ManaCostBeingPaid cost, SpellAbility sa, Player p) {
+        final Boolean was = CostAdjustment.ANVIL_NO_KEYWORD_CHOICES.get();
+        CostAdjustment.ANVIL_NO_KEYWORD_CHOICES.set(Boolean.TRUE);
+        try {
+            return CostAdjustment.adjust(cost, sa, p, new CardCollection(), true, false);
+        } finally {
+            CostAdjustment.ANVIL_NO_KEYWORD_CHOICES.set(was);
+        }
+    }
+
+    /** The keywords that pay a cost by what the payer gives up, in the order the engine asks them
+     *  (CostAdjustment.adjust): a stage counts itself and every keyword after it. */
+    static final int DELVED = 0;
+    static final int CONVOKED = 1;
+    static final int IMPROVISED = 2;
+    static final int TAPPED_FOR_MANA = 3;
+    static final int WATERBENT = 4;
+
+    /**
+     * What a cost's keywords may pay (interface version 6, points 2 and 3): a card delved pays one generic part, a
+     * creature convoked pays one generic part or one part of its colour, an artifact improvised one generic part,
+     * and a creature or artifact waterbent one generic part, waterbend no more parts than its most. Summoning
+     * sickness does not stop a card being tapped for these.
+     */
+    static final class Keys {
+        /** The graveyard's cards that may be delved. */
+        int delve;
+        /** A card that may be tapped for a keyword, with the unit it pays. */
+        final Map<Card, Integer> tap = new java.util.IdentityHashMap<>();
+        /** The cards only waterbend may tap, and how many of them may pay. */
+        final List<Card> bend = new ArrayList<>();
+        int bendMost;
+
+        boolean none() {
+            return delve == 0 && tap.isEmpty() && bend.isEmpty();
+        }
+    }
+
+    /** What `sa`'s keywords from `stage` on may pay; null where it has none. */
+    static Keys keys(Board b, SpellAbility sa, Card host, boolean tapsHost, int stage) {
+        final Player p = b.p;
+        final Keys k = new Keys();
+        final boolean spell = sa.isSpell() && host != null;
+        final boolean delve = spell && stage <= DELVED && host.hasKeyword(Keyword.DELVE);
+        final boolean convoke = (spell && stage <= CONVOKED && host.hasKeyword(Keyword.CONVOKE))
+                || (stage <= TAPPED_FOR_MANA && sa.hasParam("TapCreaturesForMana"));
+        final boolean improvise = spell && stage <= IMPROVISED && host.hasKeyword(Keyword.IMPROVISE);
+        final Integer bend = sa.getMaxWaterbend();
+        if (!delve && !convoke && !improvise && !(stage <= WATERBENT && bend != null && bend > 0)) {
+            return null;
+        }
+        final List<Card> ready = new ArrayList<>();
+        for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
+            if (!c.isTapped() && c.canTap() && !(tapsHost && c == host)) {
+                ready.add(c);
+            }
+        }
+        if (delve) {
+            for (Card c : p.getCardsIn(ZoneType.Graveyard)) {
+                k.delve += c == host ? 0 : 1;
+            }
+        }
+        for (Card c : ready) {
+            int unit = 0;
+            if (convoke && c.isCreature()) {
+                unit |= GEN | (c.getColor().getColor() & COLOURS);
+            }
+            if (improvise && c.isArtifact()) {
+                unit |= GEN;
+            }
+            if (unit != 0) {
+                k.tap.put(c, unit);
+            }
+        }
+        if (stage <= WATERBENT && bend != null && bend > 0) {
+            k.bendMost = bend;
+            for (Card c : ready) {
+                if (c.isArtifact() || c.isCreature()) {
+                    if (k.tap.containsKey(c)) {
+                        k.tap.put(c, k.tap.get(c) | GEN);
+                    } else {
+                        k.bend.add(c);
+                    }
+                }
+            }
+        }
+        return k.none() ? null : k;
+    }
+
     /**
      * The units the seat can make for `sa`, added to `units`, each the set of types it could be: its floating
      * mana, then each source's. Returns how many it can have at once, with what each source costs to activate
      * taken off. `only`: a source that is to be used, so that no other way of tapping its card is counted.
      */
+    /**
+     * `spent`: the source `only` has been used already, so no way of tapping its card is counted at all. `keys`:
+     * what the cost's keywords may still pay, counted beside the sources (null: nothing). `gone`: cards a keyword
+     * of this payment has tapped already, which make nothing by a tap (null: none).
+     */
     private static int units(Board b, SpellAbility sa, Card host, boolean tapsHost, int most, Source only,
-            List<Integer> units) {
-        return units(b, sa, host, tapsHost, most, only, false, units);
-    }
-
-    /** `spent`: the source `only` has been used already, so no way of tapping its card is counted at all. */
-    private static int units(Board b, SpellAbility sa, Card host, boolean tapsHost, int most, Source only,
-            boolean spent, List<Integer> units) {
+            boolean spent, List<Integer> units, Keys keys, Set<Card> gone) {
         final Player p = b.p;
         // what the seat can make: a unit is the set of types it could be
         int reach = 0;
@@ -964,6 +1179,9 @@ final class V2Check {
             if (only != null && (spent || only != s) && only.taps && s.taps && s.host == only.host) {
                 use[i] = false;         // its card is tapped another way, or is tapped already
             }
+            if (gone != null && s.taps && gone.contains(s.host)) {
+                use[i] = false;         // a keyword of this payment tapped its card
+            }
             if (!use[i]) {
                 continue;
             }
@@ -1008,9 +1226,21 @@ final class V2Check {
                 break;
             }
         }
+        // a card a keyword may tap is the alternative to the ways it taps for mana: one unit, of its own kind
+        final Map<Card, Integer> keyed = keys == null ? new java.util.IdentityHashMap<>()
+                : new java.util.IdentityHashMap<>(keys.tap);
+        final List<Card> bend = keys == null ? new ArrayList<>() : new ArrayList<>(keys.bend);
+        if (gone != null) {
+            keyed.keySet().removeAll(gone);
+            bend.removeAll(gone);
+        }
         for (List<Integer> group : groups) {
             final List<Integer> merged = new ArrayList<>();
+            Card card = null;
             for (int i : group) {
+                if (b.sources.get(i).taps) {
+                    card = b.sources.get(i).host;
+                }
                 if (!use[i]) {
                     continue;
                 }
@@ -1023,7 +1253,45 @@ final class V2Check {
                     }
                 }
             }
+            Integer key = card == null ? null : keyed.remove(card);
+            if (key == null && card != null && bend.remove(card)) {
+                key = GEN;
+            }
+            if (key != null) {
+                if (merged.isEmpty()) {
+                    merged.add(key);
+                    reach++;
+                } else {
+                    merged.set(0, merged.get(0) | key);
+                }
+            }
             units.addAll(merged);
+        }
+        for (int key : keyed.values()) {
+            units.add(key);
+            reach++;
+        }
+        for (int i = 0; keys != null && i < Math.min(bend.size(), keys.bendMost); i++) {
+            units.add(GEN);
+            reach++;
+        }
+        for (int i = 0; keys != null && i < keys.delve && units.size() < 8192; i++) {
+            units.add(GEN);
+            reach++;
+        }
+        // a filter (Wizard's Rockets) turns any unit paid into it into a type it makes, once: every unit may then
+        // be one of those types as well, unless the filter's card is tapped or taps for the option itself
+        int filter = 0;
+        for (Source f : b.filters) {
+            if ((gone == null || !gone.contains(f.host)) && !(tapsHost && f.host == host)
+                    && !(only != null && only.taps && f.host == only.host)) {
+                filter |= f.filter;
+            }
+        }
+        if (filter != 0) {
+            for (int i = 0; i < units.size(); i++) {
+                units.set(i, units.get(i) | filter);
+            }
         }
         return reach;
     }
@@ -1051,6 +1319,13 @@ final class V2Check {
 
     /** `spent`: `used` has paid its unit, `left` is the cost after it, and its card makes nothing more. */
     static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used, boolean spent) {
+        return rest(b, sa, left, used, spent, null, null);
+    }
+
+    /** The same with what a keyword of the payment has tapped (`gone`) and what the keywords asked after it may
+     *  still pay (`later`), for the sets of interface version 6, point 3. */
+    static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used, boolean spent,
+            Keys later, Set<Card> gone) {
         if (b.wild != null || b.computed || b.power) {
             return true;
         }
@@ -1070,7 +1345,7 @@ final class V2Check {
             final Cost base = sa.getPayCosts();
             final List<Integer> units = new ArrayList<>();
             final int reach = units(b, sa, sa.getHostCard(), base != null && base.hasTapCost(), shards.size(), used,
-                    spent, units);
+                    spent, units, later, gone);
             return reach >= shards.size() && covers(shards, units);
         } catch (RuntimeException e) {
             return true;
@@ -1143,7 +1418,7 @@ final class V2Check {
     }
 
     /** Why an option's own cost is not read here; null when it is. */
-    private static String unread(Board b, SpellAbility sa, Card host, Cost base) {
+    private static String unread(Board b, SpellAbility sa, Card host, Cost base, boolean announced) {
         // a reduction the ability carries itself, by an amount that is not a number: it may count the ability's
         // targets, which the listing does not hold (an independent review's case, 12-18: Raft Security Officer)
         if (sa.hasParam("ReduceCost")
@@ -1155,8 +1430,8 @@ final class V2Check {
             return recast;
         }
         if (sa.isSpell()) {
-            if (host.hasKeyword(Keyword.CONVOKE) || host.hasKeyword(Keyword.IMPROVISE)
-                    || host.hasKeyword(Keyword.DELVE) || host.hasKeyword(Keyword.ASSIST)) {
+            // delve, convoke and improvise are read ({@link Keys}); assist asks another player
+            if (host.hasKeyword(Keyword.ASSIST)) {
                 return "keyword";
             }
             if (sa.isOffering() || sa.isEmerge()) {
@@ -1185,12 +1460,10 @@ final class V2Check {
                 return "convert";
             }
         }
-        if (sa.hasParam("TapCreaturesForMana") || sa.getMaxWaterbend() != null) {
-            return "keyword";
-        }
-        // a value announced at an earlier cast stays on the card, and a cost that reads one is not the least cost
+        // a value announced at an earlier cast stays on the card, and a cost that reads one is not the least cost;
+        // once this cast has announced, the values are its own
         final String announce = sa.getParam("Announce");
-        if (announce != null) {
+        if (announce != null && !announced) {
             for (String v : announce.split(",")) {
                 if (!"X".equalsIgnoreCase(v.trim())) {
                     return "announce";
@@ -1198,9 +1471,6 @@ final class V2Check {
             }
         }
         for (CostPart part : base.getCostParts()) {
-            if (part instanceof CostWaterbend) {
-                return "keyword";
-            }
             if (part instanceof forge.game.cost.CostAddMana || part instanceof forge.game.cost.CostUntapType) {
                 return "cost:mana";     // the option's own cost makes mana, or readies a source
             }
@@ -1222,10 +1492,10 @@ final class V2Check {
             }
             if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
                     || st.checkMode(StaticAbilityMode.SetCost)) {
-                if (costStaticUnread(st)) {
+                if (costStaticUnread(st, sa, announced)) {
                     return "coststatic";
                 }
-                counted |= !st.checkMode(StaticAbilityMode.RaiseCost) && counts(st);
+                counted |= !st.checkMode(StaticAbilityMode.RaiseCost) && counts(st) && !relativeRead(st, sa, announced);
             }
         }
         // A part that is not mana and whose amount the cast sets (sacrifice X permanents, pay X life): a
@@ -1268,8 +1538,8 @@ final class V2Check {
                 if ((colour & 1 << i) != 0) {
                     pays.add(two.get(i).getColorMask() & ALL);
                 } else {
-                    pays.add(ALL | SNOW);
-                    pays.add(ALL | SNOW);
+                    pays.add(ALL | SNOW | GEN);
+                    pays.add(ALL | SNOW | GEN);
                 }
             }
             if (match(pays, units)) {
@@ -1284,7 +1554,7 @@ final class V2Check {
         if (sh.isSnow()) {
             return SNOW;
         }
-        int m = 0;
+        int m = sh == ManaCostShard.GENERIC ? GEN : 0;
         for (byte t : ManaAtom.MANATYPES) {
             if (sh.canBePaidWithManaOfColor(t)) {
                 m |= t & 0xFF;

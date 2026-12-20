@@ -658,6 +658,25 @@ public class V2Controller extends V2Base {
                 return;
             }
             count("audit:" + (o.shut == null ? "open" : o.shut) + ">" + outcome);
+            // the judge of interface version 6, point 14: a closed option paid by the seat's own payment, and an
+            // open one with an X answered one past the bound's top
+            final forge.game.cost.Cost oc = o.way.base.getPayCosts();
+            final boolean hasX = oc != null && oc.getCostMana() != null && oc.getCostMana().getAmountOfX() > 0;
+            if (o.shut != null || hasX) {
+                final String judged = judgeAll(o, o.shut == null);
+                if (g.isGameOver()) {
+                    return;
+                }
+                count("judge:" + (o.shut == null ? "x" : o.shut) + ">" + judged);
+                if (judged.equals("stood") || judged.equals("x_above")) {
+                    count("judge_unsound");
+                    if (unsoundPrinted++ < 60) {
+                        System.err.println("[v2-check] JUDGE_UNSOUND " + judged + " " + o.shut + " | "
+                                + o.way.base.getHostCard() + " | " + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ')
+                                + " | turn " + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
+                    }
+                }
+            }
             if (o.shut == null) {
                 open++;
                 // an open option the heuristic could not pay for, by why the bound did not close it
@@ -757,6 +776,127 @@ public class V2Controller extends V2Base {
             return "void";
         }
         return out;
+    }
+
+    /** The seeds the judge pays a closed option under in the audit (interface version 6, point 14). */
+    private static final int JUDGE_SEEDS = Integer.getInteger("anvil.v2.judge.seeds", 8);
+
+    /**
+     * Judges an option the listing closed by the seat's own payment (interface version 6, point 14; registry
+     * O-187): it is played under {@link #JUDGE_SEEDS} seeded judges, and "stood" where any of them stood. Where
+     * the option has an X whose top the bound read, a second set of plays answers that X one past the top, and
+     * "x_above" says one stood.
+     */
+    private String judgeAll(V2Opt.Built opt, boolean above) {
+        String out = "refused";
+        for (int k = 0; k < JUDGE_SEEDS; k++) {
+            final V2Judge.Pick seeded = V2Judge.seeded(0x5eedL * 1000003L + k);
+            final V2Judge.Pick pick = !above ? seeded : a -> a.form.equals("number") && "X".equals(a.q)
+                    && a.boundHi >= 0 && a.boundHi + 1 <= a.hi ? List.of(a.boundHi + 1) : seeded.pick(a);
+            final String r = judge(opt, pick);
+            if (r.equals("void")) {
+                return r;
+            }
+            if (r.equals("stood")) {
+                return above ? "x_above" : "stood";
+            }
+            if (!r.equals("refused")) {
+                out = r;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * One judged play of `opt` (interface version 6, point 14): the game is marked, the option is played through
+     * the engine's own procedure with the seat's own procedures answering and `pick` answering each of the
+     * seat's asks, every bound of the listing and the asks off, and the game is put back. Nothing of it is written
+     * or counted. "stood", "refused", "stop" (an ask had no answer the seat could give), "threw", or "void" where
+     * the game could not be put back.
+     */
+    String judge(V2Opt.Built opt, V2Judge.Pick pick) {
+        return judge(opt, pick, true);
+    }
+
+    /** `free`: every bound off, as the judge plays; off, the play is the seat's as the bounds make it, quiet and put
+     *  back all the same (what a fork test reads the bounds' asks by). */
+    String judge(V2Opt.Built opt, V2Judge.Pick pick, boolean free) {
+        final Game g = getGame();
+        final Player p = getPlayer();
+        // the option's ability is held beside the game: a cast moves its host to the stack's copy of the card, and
+        // a copy the listing made (a commander's cast from the command zone) is not the game's to put back
+        AnvilUndo.Mark mark = AnvilUndo.mark(g, opt.way.base);
+        if (mark == null) {
+            count("judge_mark_failed");
+            return "nomark";
+        }
+        Object tracker = V2Frame.mark(g);
+        Object ans = answerer.save();
+        String out;
+        V2Judge.enter(free);
+        asks.judge = pick;
+        open = opt;
+        opening = 0;
+        last = null;
+        calls = 0;
+        injected = true;        // the undo point's proof injects nothing into a judged play
+        judged = null;
+        try {
+            out = PlaySpellAbility.playSpellAbility(this, p, opt.way.base) ? "stood" : "refused";
+            judged = out + " after " + last;
+        } catch (V2Judge.Stop e) {
+            out = "stop";
+            judged = "stop: " + e.getMessage();
+        } catch (Refused e) {
+            out = "refused";
+            judged = "refused: " + e.getMessage();
+        } catch (RuntimeException e) {
+            out = refusedBeneath(e) != null ? "refused" : beneath(e) ? "stop" : "threw";
+            judged = out + ": " + e;
+        } finally {
+            open = null;
+            injected = false;
+            asks.judge = null;
+            if (stockDepth != 0) {
+                stockDepth = 0;
+                p.dangerouslySetController(this);
+            }
+            V2Judge.exit(free);
+        }
+        V2Frame.beforeUndo(g);
+        boolean clean = AnvilUndo.undo(mark);
+        V2Frame.afterUndo(g, tracker);
+        answerer.restore(ans);
+        if (!clean) {
+            count("undo_void");
+            g.setAnvilCapReason("undo_void");
+            g.setGameOver(GameEndReason.Draw);
+            return "void";
+        }
+        return out;
+    }
+
+    /** What ended the last judged play, for a reader of a judge's verdict. */
+    String judged;
+
+    private static boolean beneath(Throwable e) {
+        for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
+            if (t instanceof V2Judge.Stop) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the seat is inside an action it chose, which a refusal undoes. */
+    boolean marked() {
+        return open != null;
+    }
+
+    /** Refuses the open action from inside one of its asks: the action is undone (interface version 6, point 3,
+     *  a set that strands its cost; point 1 will exclude the set and ask again in place of the undo). */
+    void refuse(String why) {
+        throw new Refused(why);
     }
 
     private static Refused refusedBeneath(Throwable e) {
@@ -888,7 +1028,49 @@ public class V2Controller extends V2Base {
         if (STOCK_PAY || !live()) {
             return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
         }
-        return PlaySpellAbility.payManaCost(this, toPay, costPartMana, sa, getPlayer(), prompt, matrix, effect);
+        final SpellAbility was = paying;
+        final forge.card.mana.ManaCost wasCost = payingCost;
+        final forge.game.cost.CostPartMana wasPart = payingPart;
+        paying = sa;
+        payingCost = toPay;
+        payingPart = costPartMana;
+        try {
+            return PlaySpellAbility.payManaCost(this, toPay, costPartMana, sa, getPlayer(), prompt, matrix, effect);
+        } finally {
+            paying = was;
+            payingCost = wasCost;
+            payingPart = wasPart;
+        }
+    }
+
+    /** The ability whose mana is being paid, the cost the engine handed the payment and its part: the engine asks
+     *  delve with no more than the generic amount, and its set is read against the whole cost (interface version
+     *  6, point 3). */
+    private SpellAbility paying;
+    private forge.card.mana.ManaCost payingCost;
+    private forge.game.cost.CostPartMana payingPart;
+
+    /** The cost as the engine has adjusted it when it asks delve: the payment's cost with its X, then every
+     *  adjustment before delve, the keywords' choices left out (as {@code PlaySpellAbility.payManaCost} makes it).
+     *  Null where it is not known: an X the card sets itself, or a generic amount that is not the engine's. */
+    private forge.game.mana.ManaCostBeingPaid atDelve(SpellAbility sa, int generic) {
+        if (sa == null || payingCost == null || payingPart == null) {
+            return null;
+        }
+        return V2Opt.quiet(getGame(), "delve_cost", () -> {
+            final forge.game.mana.ManaCostBeingPaid at = new forge.game.mana.ManaCostBeingPaid(payingCost);
+            final String xInCard = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
+            if (payingPart.getAmountOfX() > 0 && !"Count$xPaid".equals(xInCard)) {
+                return null;
+            }
+            if (sa.getXManaCostPaid() != null) {
+                at.setXManaCostPaid(sa.getXManaCostPaid(), sa.getXColor());
+            }
+            if (!V2Check.bare(at, sa, getPlayer())) {
+                return null;
+            }
+            return at.getUnpaidShards(forge.card.mana.ManaCostShard.GENERIC) == generic ? at : null;
+        });
     }
 
     @Override
@@ -908,9 +1090,22 @@ public class V2Controller extends V2Base {
         return V2Pay.pay(this, asks, toPay, ability, matrix, effect, open != null, rest);
     }
 
-    /** An announced number, X among them. The most X is bounded as a person's is (what the cost's other parts
-     *  can take) and by the listing's count of the mana the seat can make, which never hides an X that can be
-     *  paid; where that count does not hold the range is cut at the span of a number ask. */
+    /** How far past the least X the bound reads a cost (interface version 6, point 2): a bound that reaches it says
+     *  nothing about larger values, and the range is then cut and marked. */
+    static final int X_ROOM = Integer.getInteger("anvil.v2.x.room", 1024);
+
+    /**
+     * An announced number, X among them (interface version 6, point 2; registry O-186). The top of an X is the
+     * most the bound says the seat can pay for the option: the listing's bound read on the cost as the cast has
+     * made it so far, with every effect that applies to the payer whoever controls it, commander tax, the costs the
+     * cast added, the values the cast announced before X (March of Otherworldly Light's exiled cards), what delve,
+     * convoke, improvise and waterbend may pay, and a source with X in its own cost read as a filter. Where the bound
+     * shows that no X can be paid, nothing can be announced and the cast is refused, as a person's is. Where it
+     * cannot read the board, the range is the span of a number ask and the ask carries {@code trunc} with the
+     * reason. A value other than X that a part of the cost takes as a number of cards (the white cards March exiles)
+     * is bounded by the cards that part may take. A judged play (point 14) asks the whole span, the bound kept on
+     * the ask for the judge.
+     */
     @Override
     public Integer announceRequirements(SpellAbility ability, int min, int max0, String announce) {
         if (STOCK_COSTS || !live()) {
@@ -923,6 +1118,8 @@ public class V2Controller extends V2Base {
         }
         final Cost cost = ability.getPayCosts();
         int max = max0;
+        int top = Integer.MAX_VALUE;        // the bound's top, where it reads one
+        String unread = null;               // why it could not, where it could not
         if ("X".equals(announce) && cost != null) {
             final Integer costX = cost.getMaxForNonManaX(ability, p, false);
             if (costX != null) {
@@ -931,27 +1128,55 @@ public class V2Controller extends V2Base {
             final forge.game.cost.CostPartMana mc = cost.getCostMana();
             if (mc != null && mc.getAmountOfX() > 0) {
                 final V2Check.Pay pay = V2Opt.quiet(getGame(), "x_bound", () -> V2Check.pay(
-                        V2Check.board(getGame(), p, V2Opt.sources(getGame(), p)), ability, V2Asks.NUMBER_SPAN));
+                        V2Check.board(getGame(), p, V2Opt.sources(getGame(), p)), ability, X_ROOM, true));
                 if (pay.open == null && pay.shut == null) {
                     final int per = mc.getAmountOfX();
                     long most = Math.max(0, (pay.reach - pay.need) / per);
                     if (pay.needFar >= 0) {
                         // read from far out, where a reduction has all of its generic mana to come off
                         final int over = pay.needFar - pay.reach;
-                        most = Math.max(most, over <= 0 ? V2Asks.NUMBER_SPAN : V2Asks.NUMBER_SPAN - (over + per - 1) / per);
+                        most = Math.max(most, over <= 0 ? X_ROOM : X_ROOM - (over + per - 1) / per);
                     }
-                    max = (int) Math.min(max, (long) min + most);
-                    count("x_bound");
+                    if (most >= X_ROOM) {
+                        unread = "x:room";
+                    } else {
+                        top = (int) Math.min(Integer.MAX_VALUE, (long) min + most);
+                    }
+                } else if (pay.shut != null) {
+                    top = min - 1;          // the least X cannot be paid: no X can
                 } else {
-                    count("x_unbound:" + (pay.shut != null ? "shut" : pay.open));
+                    unread = "x:" + pay.open;
                 }
+            } else if (costX != null) {
+                top = max;                  // X is a count of cards or the like, which the engine bounds itself
             }
+        } else if (!"X".equals(announce)) {
+            final Integer most = V2Opt.quiet(getGame(), "announce_bound", () -> announcedMost(ability, announce, p));
+            if (most != null) {
+                top = most;
+            } else {
+                unread = "announce:" + announce;
+            }
+        }
+        final boolean judged = V2Judge.free();
+        if (!judged && top != Integer.MAX_VALUE) {
+            if (top < min) {
+                count("x_shut");
+                return null;        // as for a person: nothing can be announced, and the cast is refused
+            }
+            max = Math.min(max, top);
+            count("x_bound");
+        } else if (!judged) {
+            count("x_unbound:" + unread);
         }
         if (min > max) {
             return null;        // as for a person: nothing can be announced, and the cast is refused
         }
         final V2Ask a = asks.about(V2Ask.number(cb, min, max), ability);
         a.q = announce;
+        a.bounded = !judged && top != Integer.MAX_VALUE;
+        a.cutWhy = unread;
+        a.boundHi = top == Integer.MAX_VALUE ? -1 : top;
         final V2Asks.Once<Integer> stock = new V2Asks.Once<>(
                 () -> super.announceRequirements(ability, min, max0, announce));
         // a heuristic that announces nothing cancels the cast; its row then holds no number, where it held the
@@ -961,6 +1186,47 @@ public class V2Controller extends V2Base {
             return r == null ? V2Asks.NONE : r;
         });
         return stock.taken() ? stock.get() : Integer.valueOf(n);
+    }
+
+    /** The most a value other than X may be announced as, where a part of the cost as the cast makes it takes that
+     *  many cards (March of Otherworldly Light exiles that many white cards from its caster's hand): the cards the
+     *  part may take. Null where no such part says. */
+    private static Integer announcedMost(SpellAbility sa, String var, Player p) {
+        final Cost adjusted = forge.game.cost.CostAdjustment.adjust(sa.getPayCosts(), sa, false);
+        if (adjusted == null) {
+            return null;
+        }
+        Integer most = null;
+        for (forge.game.cost.CostPart part : adjusted.getCostParts()) {
+            if (!names(sa, part.getAmount(), var)) {
+                continue;
+            }
+            if (!(part instanceof forge.game.cost.CostPartWithList) || part.payCostFromSource()) {
+                return null;
+            }
+            final Integer m = part.getMaxAmountX(sa, p, false);
+            if (m == null) {
+                return null;
+            }
+            most = most == null ? m : Math.min(most, m);
+        }
+        return most;
+    }
+
+    /** Whether an amount is the announced value `var`, or reads it alone through the ability's variables. */
+    private static boolean names(SpellAbility sa, String amount, String var) {
+        String a = amount;
+        for (int depth = 0; depth < 6 && a != null; depth++) {
+            if (a.equals(var)) {
+                return true;
+            }
+            final String expr = sa.hasSVar(a) ? sa.getSVar(a) : null;
+            if (expr == null || !expr.startsWith("SVar$") || expr.contains("/")) {
+                return false;
+            }
+            a = expr.substring("SVar$".length());
+        }
+        return false;
     }
 
     @Override
@@ -1073,7 +1339,12 @@ public class V2Controller extends V2Base {
         if (STOCK_PAY || !live()) {
             return super.chooseCardsToDelve(genericAmount, grave);
         }
-        return V2Pay.delve(asks, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
+        final SpellAbility sa = paying;
+        final forge.game.mana.ManaCostBeingPaid at = V2Judge.free() ? null : atDelve(sa, genericAmount);
+        if (at == null && !V2Judge.free()) {
+            count("delve_cost_unknown");
+        }
+        return V2Pay.delve(this, asks, sa, at, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
     }
 
     // ------------------------------------------------------------------
@@ -1154,6 +1425,9 @@ public class V2Controller extends V2Base {
     /** Whether a cost can be paid, by the engine's own test of its parts and the listing's bound on its mana.
      *  True wherever neither can tell. */
     private boolean payable(Cost cost, SpellAbility sa) {
+        if (V2Judge.free()) {
+            return true;        // a judged play is bounded by nothing
+        }
         final Player p = getPlayer();
         return V2Opt.quiet(getGame(), "payable", () -> {
             try {

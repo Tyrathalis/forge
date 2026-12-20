@@ -170,8 +170,20 @@ public class CostAdjustment {
 
     // If cardsToDelveOut is null, will immediately exile the delved cards and remember them on the host card.
     // Otherwise, will return them in cardsToDelveOut and the caller is responsible for doing the above.
+    /**
+     * Anvil (fork-local, additive): set while a bound reads a cost in test mode, so that the choices the cost's
+     * keywords make of their payer (delve, convoke, improvise, tapping creatures for mana, waterbend) ask no
+     * controller and take nothing off. The bound counts what they could pay itself. Off, nothing changes.
+     */
+    public static final ThreadLocal<Boolean> ANVIL_NO_KEYWORD_CHOICES = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    private static boolean keywordChoices(boolean test) {
+        return !(test && ANVIL_NO_KEYWORD_CHOICES.get());
+    }
+
     public static boolean adjust(ManaCostBeingPaid cost, final SpellAbility sa, final Player payer, CardCollection cardsToDelveOut, boolean test, boolean effect) {
-        if (effect) {
+        final boolean choices = keywordChoices(test);
+        if (effect && choices) {
             adjustCostByWaterbend(cost, sa, payer, test);
         }
         if (effect || sa.isTrigger() || sa.isReplacementAbility()) {
@@ -253,7 +265,7 @@ public class CostAdjustment {
             applySetCostAbility(stAb, sa, cost);
         }
 
-        if (sa.isSpell()) {
+        if (sa.isSpell() && choices) {
             if (host.hasKeyword(Keyword.ASSIST) && !adjustCostByAssist(cost, sa, test)) {
                 return false;
             }
@@ -288,11 +300,13 @@ public class CostAdjustment {
             }
         }
 
-        if (sa.hasParam("TapCreaturesForMana")) {
+        if (sa.hasParam("TapCreaturesForMana") && choices) {
             adjustCostByConvokeOrImprovise(cost, sa, activator, false, true, test);
         }
 
-        adjustCostByWaterbend(cost, sa, payer, test);
+        if (choices) {
+            adjustCostByWaterbend(cost, sa, payer, test);
+        }
 
         // Reset card state (if changed)
         if (isStateChangeToFaceDown) {

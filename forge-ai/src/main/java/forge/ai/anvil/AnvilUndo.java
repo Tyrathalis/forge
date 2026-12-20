@@ -114,9 +114,24 @@ public final class AnvilUndo {
      * could not be read): the caller then has no undo for this action and counts it.
      */
     public static Mark mark(final Game game) {
+        return mark(game, new Object[0]);
+    }
+
+    /**
+     * A mark that also holds `also`, objects outside the game that an action changes and that are used again after
+     * the undo: a spell ability the seat's listing built for a card it may play from elsewhere than the hand (a
+     * commander), whose host the cast moves to the stack's copy of the card, and which a judge plays again
+     * (interface version 6, point 14).
+     */
+    public static Mark mark(final Game game, final Object... also) {
         MARKS.incrementAndGet();
         try {
-            final GameMemento m = GameMemento.capture(roots(game));
+            Object[] roots = roots(game);
+            if (also.length > 0) {
+                roots = Arrays.copyOf(roots, roots.length + also.length);
+                System.arraycopy(also, 0, roots, roots.length - also.length, also.length);
+            }
+            final GameMemento m = GameMemento.capture(roots);
             if (!m.problems.isEmpty()) {
                 MARK_FAILURES.incrementAndGet();
                 System.err.println("[anvil-undo] mark problems: " + m.problems);

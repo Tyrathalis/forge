@@ -137,14 +137,18 @@ public class V2CheckTest extends AITest {
     }
 
     @Test
-    public void convokeIsNotRead() {
+    public void convokeIsRead() {
+        // interface version 6, point 2: a convoked creature pays one generic part or one of its colour. Four green
+        // creatures pay Stoke the Flames' {2} and not its {R}{R}; two Mountains beside them pay the whole.
         final Game game = initAndCreateGame();
         final Player p = seat(game);
         addCards("Grizzly Bears", 4, p);
         final Card stoke = addCardToZone("Stoke the Flames", p, ZoneType.Hand);
+        AssertJUnit.assertEquals("pay:colour", of(game, p, stoke).shut);
+        addCards("Mountain", 2, p);
         final V2Opt.Built b = of(game, p, stoke);
         AssertJUnit.assertNull(b.shut);
-        AssertJUnit.assertEquals("keyword", b.pay.open);
+        AssertJUnit.assertNull("the bound was applied", b.pay.open);
     }
 
     @Test

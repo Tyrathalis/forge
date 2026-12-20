@@ -81,6 +81,9 @@ final class V2Bus {
         if (NOT_STORED.contains(kind)) {
             return;
         }
+        if (V2Judge.on()) {
+            return;         // a judged play is put back after it, and nothing of it is written or counted
+        }
         if (V2Probe.on()) {
             // posted while options are listed, a cost is tested or the heuristic deliberates: no part of the game
             V2Frame.count(g, "probe_events");

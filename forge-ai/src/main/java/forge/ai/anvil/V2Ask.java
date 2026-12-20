@@ -47,6 +47,16 @@ final class V2Ask {
     int par = -1;
     /** A payment ask: what is left to pay, as a list of identities (point 10). */
     String need;
+    /** Why the ask's range or list is cut short of what the soundness rule allows (interface version 6, the
+     *  rule under points 1 to 3); null when it is not cut. Written as {@code trunc}. */
+    String trunc;
+    /** Why a number ask's range would be cut at the span, where its caller knows (the bound could not read the
+     *  board); null: the span alone. Not written. */
+    String cutWhy;
+    /** A number ask whose top is the bound's own (interface version 6, point 2): no span cuts it. Not written. */
+    boolean bounded;
+    /** A number ask's top as the bound read it, where the judge asks with the bound off; -1: none. Not written. */
+    int boundHi = -1;
 
     V2Ask(String cb, String form) {
         this.cb = cb;

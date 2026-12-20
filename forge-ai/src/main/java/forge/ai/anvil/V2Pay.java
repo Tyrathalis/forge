@@ -273,7 +273,7 @@ final class V2Pay {
         if (converted && !sources.isEmpty()) {
             V2Frame.count(g, "pay_unbound:convert");
         }
-        if (BOUND && !converted) {
+        if (BOUND && !converted && !V2Judge.free()) {
             final V2Check.Board b = V2Check.board(g, p, cards);
             final List<ManaCostShard> left = cost.getUnpaidShards();
             final List<Opt> open = new ArrayList<>();
@@ -557,9 +557,19 @@ final class V2Pay {
     // ------------------------------------------------------------------
     // what lowers a cost before it is paid
 
-    /** Convoke and improvise: a set of the cards that may be tapped, each then paying the part its colour pays
-     *  (a card of several colours the cost still takes is asked which, as a person is). A card whose colour pays
-     *  nothing that is left is not tapped. */
+    /**
+     * Convoke, improvise and waterbend: a set of the cards that may be tapped, each then paying the part its colour
+     * pays (a card of several colours the cost still takes is asked which, as a person is). A card whose colour pays
+     * nothing that is left is not tapped.
+     *
+     * <p>A card is offered only while some completion of the payment holds it (interface version 6, point 3): some
+     * set that holds it leaves the rest of the cost payable by the bound, the keywords asked after it counted. The
+     * least and the most the set may hold are those of such sets, and the ask carries what the cost needs before
+     * the set ({@code need}). A set answered that strands the cost (Whir of Invention with both Sky Diamonds
+     * tapped for improvise, so that {U}{U}{U} is left to two Islands) is refused at the ask: the action it is part
+     * of is undone. Point 1 will exclude such a set and ask again in place of the undo ({@link #strands}). Where
+     * the bound cannot read the board every card is offered, as at version 5.
+     */
     static Map<Card, ManaCostShard> convoke(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCost manaCost,
             CardCollectionView untapped, boolean artifacts, boolean creatures, Integer maxReduction,
             java.util.function.Supplier<Map<Card, ManaCostShard>> stock) {
@@ -572,12 +582,48 @@ final class V2Pay {
         if (maxReduction != null) {
             max = Math.min(max, maxReduction);
         }
+        final Game g = seat.getGame();
+        final Player p = seat.getPlayer();
+        final Card host = sa.getHostCard();
+        final int stage = artifacts && creatures ? V2Check.WATERBENT : artifacts ? V2Check.IMPROVISED
+                : sa.isSpell() && host != null && host.hasKeyword(forge.game.keyword.Keyword.CONVOKE)
+                        ? V2Check.CONVOKED : V2Check.TAPPED_FOR_MANA;
+        final int most = max;
+        final Sets sets = V2Judge.free() ? null : V2Opt.quiet(g, "set_bound",
+                () -> sets(seat, g, p, sa, manaCost, can, artifacts, most, stage));
+        List<Card> offered = can;
+        int lo = 0;
+        int hi = max;
+        if (sets != null) {
+            if (sets.none()) {
+                // no set leaves the cost payable: the payment cannot be completed from here
+                asks.count("set_none:" + (artifacts && creatures ? "waterbend" : artifacts ? "improvise" : "convoke"));
+                if (seat.marked()) {
+                    seat.refuse("set_none");
+                }
+            } else {
+                offered = sets.members;
+                lo = sets.lo;
+                hi = sets.hi;
+                asks.count("set_bound");
+            }
+        } else if (!V2Judge.free()) {
+            asks.count("set_unbound");
+        }
         final Map<Card, ManaCostShard> out = new LinkedHashMap<>();
         final List<Card> chosen;
         try {
-            chosen = asks.set(CONVOKE, null, asks.obs(), can, 0, max, sa, null, false, V2Asks.<List<Card>>noStock());
+            chosen = asks.set(CONVOKE, null, asks.obs(), offered, lo, hi, sa, null, false,
+                    need(new ManaCostBeingPaid(manaCost)), V2Asks.<List<Card>>noStock());
         } catch (V2Asks.StepFault e) {
             return fault(asks, CONVOKE, e, stock);
+        }
+        if (sets != null && !sets.none() && strands(seat, g, p, sa, manaCost, chosen, artifacts, stage)) {
+            // point 1's hook: the set is to be excluded at this ask and the ask put again, without an undo
+            asks.count("set_strands");
+            if (seat.marked()) {
+                seat.refuse("set_strands");
+            }
         }
         final ManaCostBeingPaid left = new ManaCostBeingPaid(manaCost);
         for (Card c : chosen) {
@@ -603,17 +649,231 @@ final class V2Pay {
         return out;
     }
 
-    /** Delve: a set of the cards of the graveyard, as many as the generic part takes at the most. */
-    static CardCollectionView delve(V2Asks asks, int generic, CardCollection grave,
-            java.util.function.Supplier<CardCollectionView> stock) {
+    /** What a keyword's set may hold (interface version 6, point 3): the cards some completion holds, and the
+     *  least and the most of the sets that leave the rest payable. */
+    static final class Sets {
+        final List<Card> members = new ArrayList<>();
+        int lo = Integer.MAX_VALUE;
+        int hi = -1;
+
+        boolean none() {
+            return hi < 0;
+        }
+    }
+
+    /** The most sets a set's bound weighs, by count of each kind of card; past it every card is offered. */
+    private static final int SETS_MOST = 20000;
+
+    /**
+     * The sets of convoke, improvise or waterbend that leave the rest of `cost` payable, read by kinds of card: two
+     * cards alike in what they pay now and later, and that make no mana by a tap, are one kind, and a set is a
+     * count of each kind. Null where the bound does not read the board or there are too many sets to weigh.
+     */
+    static Sets sets(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> can,
+            boolean artifacts, int max, int stage) {
+        final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+        if (b.wild != null || b.computed || b.power) {
+            return null;
+        }
+        final Card host = sa.getHostCard();
+        final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
+        final V2Check.Keys later = V2Check.keys(b, sa, host, tapsHost, stage + 1);
+        // the kinds
+        final Map<String, List<Card>> kinds = new LinkedHashMap<>();
+        for (Card c : can) {
+            boolean source = false;
+            for (V2Check.Source s : b.sources) {
+                source |= s.taps && s.host == c;
+            }
+            for (V2Check.Source s : b.filters) {
+                source |= s.host == c;
+            }
+            final String kind = source ? "#" + c.getId()
+                    : (artifacts ? "" : String.valueOf(c.getColor().getColor())) + "|"
+                            + (later == null ? "" : later.tap.get(c) + "|" + later.bend.contains(c));
+            kinds.computeIfAbsent(kind, k -> new ArrayList<>()).add(c);
+        }
+        final List<List<Card>> list = new ArrayList<>(kinds.values());
+        final Sets out = new Sets();
+        final boolean[] held = new boolean[list.size()];
+        final int[] n = new int[list.size()];
+        final int[] weighed = {0};
+        if (!walk(b, sa, cost, list, artifacts, max, later, 0, n, 0, held, out, weighed)) {
+            return null;
+        }
+        for (int i = 0; i < list.size(); i++) {
+            if (held[i]) {
+                out.members.addAll(list.get(i));
+            }
+        }
+        out.members.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
+        return out;
+    }
+
+    private static boolean walk(V2Check.Board b, SpellAbility sa, ManaCost cost, List<List<Card>> kinds,
+            boolean artifacts, int max, V2Check.Keys later, int k, int[] n, int total, boolean[] held, Sets out,
+            int[] weighed) {
+        if (k == kinds.size()) {
+            if (++weighed[0] > SETS_MOST) {
+                return false;
+            }
+            final List<Card> set = new ArrayList<>();
+            for (int i = 0; i < kinds.size(); i++) {
+                set.addAll(kinds.get(i).subList(0, n[i]));
+            }
+            if (completes(b, sa, cost, set, artifacts, later, true)) {
+                out.lo = Math.min(out.lo, total);
+                out.hi = Math.max(out.hi, total);
+                for (int i = 0; i < kinds.size(); i++) {
+                    held[i] |= n[i] > 0;
+                }
+            }
+            return true;
+        }
+        for (int c = 0; c <= kinds.get(k).size() && total + c <= max; c++) {
+            n[k] = c;
+            if (!walk(b, sa, cost, kinds, artifacts, max, later, k + 1, n, total + c, held, out, weighed)) {
+                return false;
+            }
+        }
+        n[k] = 0;
+        return true;
+    }
+
+    /** Whether some completion of a payment holds `set`, tapped in its order: the colours the seat may still
+     *  choose for a card of several are each tried, and the rest is read by the bound. `every`: each card of the
+     *  set pays a part. A card that pays nothing is not tapped, so a set with one is the same play as the set
+     *  without it: the bounds of the ask count only sets whose every card pays, and a set answered is refused only
+     *  where no completion holds it either way. */
+    private static boolean completes(V2Check.Board b, SpellAbility sa, ManaCost cost, List<Card> set,
+            boolean artifacts, V2Check.Keys later, boolean every) {
+        return completes(b, sa, new ManaCostBeingPaid(cost), set, 0, artifacts, later,
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()), every);
+    }
+
+    private static boolean completes(V2Check.Board b, SpellAbility sa, ManaCostBeingPaid left, List<Card> set, int at,
+            boolean artifacts, V2Check.Keys later, java.util.Set<Card> gone, boolean every) {
+        if (at == set.size()) {
+            return V2Check.rest(b, sa, left.getUnpaidShards(), null, false, later, gone);
+        }
+        final Card c = set.get(at);
+        final List<Byte> colours = new ArrayList<>();
+        if (artifacts) {
+            colours.add(ManaCostShard.COLORLESS.getColorMask());
+        } else {
+            ColorSet colors = c.getColor();
+            if (colors.isMulticolor()) {
+                colors = ColorSet.fromMask(colors.getColor() & left.getUnpaidColors());
+            }
+            if (colors.isMulticolor()) {
+                for (final byte one : MagicColor.WUBRG) {
+                    if (colors.hasAnyColor(one)) {
+                        colours.add(one);
+                    }
+                }
+                colours.add((byte) 0);
+            } else {
+                colours.add(colors.getColor());
+            }
+        }
+        for (final byte colour : colours) {
+            final ManaCostBeingPaid next = new ManaCostBeingPaid(left);
+            final boolean paid = next.payManaViaConvoke(colour) != null;
+            if (!paid && every) {
+                continue;
+            }
+            if (paid) {
+                gone.add(c);
+            }
+            final boolean ok = completes(b, sa, next, set, at + 1, artifacts, later, gone, every);
+            if (paid) {
+                gone.remove(c);
+            }
+            if (ok) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a set answered leaves no completion of the payment (interface version 6, point 3): the place where
+     *  point 1 will exclude it. False where the bound does not read the board. */
+    static boolean strands(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> set,
+            boolean artifacts, int stage) {
+        final Boolean s = V2Opt.quiet(g, "set_strands", () -> {
+            final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+            if (b.wild != null || b.computed || b.power) {
+                return false;
+            }
+            final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
+            final V2Check.Keys later = V2Check.keys(b, sa, sa.getHostCard(), tapsHost, stage + 1);
+            return !completes(b, sa, cost, set, artifacts, later, false);
+        });
+        return s != null && s;
+    }
+
+    /**
+     * Delve: a set of the cards of the graveyard, as many as the generic part takes at the most. With the spell and
+     * its cost as the engine has adjusted it before delve (`atDelve`; null where it is not known), a card is
+     * offered only while some number of cards delved leaves the rest payable by the bound, the keywords asked after
+     * delve counted, and the least and the most are those numbers (interface version 6, point 3). Every card of a
+     * graveyard pays alike, so the numbers that leave the rest payable run from the least to the most.
+     */
+    static CardCollectionView delve(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCostBeingPaid atDelve,
+            int generic, CardCollection grave, java.util.function.Supplier<CardCollectionView> stock) {
         final List<Card> can = new ArrayList<>(grave);
         can.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
         final int max = Math.min(generic, can.size());
         if (max <= 0) {
             return CardCollection.EMPTY;
         }
+        int lo = 0;
+        int hi = max;
+        List<Card> offered = can;
+        String need = null;
+        if (sa != null && atDelve != null && !V2Judge.free()) {
+            final Game g = seat.getGame();
+            final Player p = seat.getPlayer();
+            need = need(atDelve);
+            final int[] range = V2Opt.quiet(g, "delve_bound", () -> {
+                final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+                if (b.wild != null || b.computed || b.power) {
+                    return null;
+                }
+                final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
+                final V2Check.Keys later = V2Check.keys(b, sa, sa.getHostCard(), tapsHost, V2Check.CONVOKED);
+                int least = -1;
+                int most = -1;
+                for (int k = 0; k <= max; k++) {
+                    final ManaCostBeingPaid left = new ManaCostBeingPaid(atDelve);
+                    left.decreaseGenericMana(k);
+                    if (V2Check.rest(b, sa, left.getUnpaidShards(), null, false, later, null)) {
+                        least = least < 0 ? k : least;
+                        most = k;
+                    }
+                }
+                return new int[] {least, most};
+            });
+            if (range == null) {
+                asks.count("set_unbound");
+            } else if (range[0] < 0) {
+                asks.count("set_none:delve");
+                if (seat.marked()) {
+                    seat.refuse("set_none");
+                }
+            } else {
+                asks.count("set_bound");
+                lo = range[0];
+                hi = range[1];
+                if (hi == 0) {
+                    offered = new ArrayList<>();
+                }
+            }
+        } else if (!V2Judge.free()) {
+            asks.count("set_unbound");
+        }
         try {
-            return new CardCollection(asks.set(DELVE, null, asks.obs(), can, 0, max, null, null, false,
+            return new CardCollection(asks.set(DELVE, null, asks.obs(), offered, lo, hi, null, null, false, need,
                     V2Asks.<List<Card>>noStock()));
         } catch (V2Asks.StepFault e) {
             return fault(asks, DELVE, e, stock);

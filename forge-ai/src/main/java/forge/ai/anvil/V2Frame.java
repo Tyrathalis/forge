@@ -333,7 +333,7 @@ public final class V2Frame {
     }
 
     static synchronized void count(Game g, String key) {
-        if (on(g)) {
+        if (on(g) && !V2Judge.on()) {
             int n = counts.merge(key, 1, Integer::sum);
             if (n <= 2 && TRACE && (key.startsWith("live:") || key.startsWith("unrepresented:")
                     || key.startsWith("stock_pick") || key.endsWith("_error"))) {
@@ -477,6 +477,11 @@ public final class V2Frame {
         }
         if (a.need != null) {
             sb.append(",\"need\":").append(a.need);
+        }
+        if (a.trunc != null) {
+            // a range or a list cut for a reason other than the soundness rule's (interface version 6, the rule
+            // under points 1 to 3): a reader never takes it for a complete one
+            sb.append(",\"trunc\":{\"why\":").append(Obs.q(a.trunc)).append('}');
         }
         Action act = actions.peek();
         if (a.priority && !passOnly && !stopped) {

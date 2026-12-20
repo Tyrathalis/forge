@@ -351,19 +351,21 @@ public class V2PayTest extends V2SeatFixture {
         final List<Card> forests = addCards("Forest", 4, p);
         final Card wurm = addCardToZone("Siege Wurm", p, ZoneType.Hand);
         final Script script = new Script().play(wurm);
-        script.on("chooseCardsForConvokeOrImprovise", null, a -> picks(a, e(bears.get(0)), e(bears.get(1)),
-                e(bears.get(2))));
         sit(game, p, script);
         frame(game);
         round(game);
 
-        final List<Seen> convoke = script.of("chooseCardsForConvokeOrImprovise", null);
-        AssertJUnit.assertEquals(script.dump(), 1, convoke.size());
+        // four Forests pay four of seven, so only a set of all three creatures completes the payment (interface
+        // version 6, point 3): the set is the least and the most, and the ask is forced
+        AssertJUnit.assertTrue(script.dump(), script.of("chooseCardsForConvokeOrImprovise", null).isEmpty());
+        final List<Dec> convoke = decs("chooseCardsForConvokeOrImprovise", null);
+        AssertJUnit.assertEquals(dumpDecs(), 1, convoke.size());
         AssertJUnit.assertEquals("set", convoke.get(0).form);
-        AssertJUnit.assertEquals(0, convoke.get(0).min);
-        AssertJUnit.assertEquals("the three creatures and no land: " + convoke.get(0).opts, 3,
-                convoke.get(0).opts.size());
-        AssertJUnit.assertEquals(3, convoke.get(0).max);
+        AssertJUnit.assertEquals(3, (int) convoke.get(0).min);
+        AssertJUnit.assertEquals(3, (int) convoke.get(0).max);
+        AssertJUnit.assertTrue(convoke.get(0).forced);
+        AssertJUnit.assertEquals("the set's ask carries what the cost needs before it",
+                "[" + G + "," + G + "," + generic(5) + "]", convoke.get(0).need);
         final List<Dec> pay = decs("payManaCost", "source");
         AssertJUnit.assertEquals("four lands pay what three creatures left of seven" + dumpDecs(), 4, pay.size());
         AssertJUnit.assertEquals("two green and one generic were convoked", "[" + generic(4) + "]", pay.get(0).need);
@@ -389,15 +391,17 @@ public class V2PayTest extends V2SeatFixture {
         }
         final Card angler = addCardToZone("Gurmag Angler", p, ZoneType.Hand);
         final Script script = new Script().play(angler);
-        script.on("chooseCardsToDelve", null, a -> List.of(0, 1, 2, 3, 4));
         sit(game, p, script);
         frame(game);
         round(game);
 
-        final List<Seen> delve = script.of("chooseCardsToDelve", null);
-        AssertJUnit.assertEquals(script.dump(), 1, delve.size());
-        AssertJUnit.assertEquals(0, delve.get(0).min);
-        AssertJUnit.assertEquals("as many as the graveyard holds and the generic part takes", 5, delve.get(0).max);
+        // two Swamps pay two of seven, so only all five cards delved complete the payment (point 3): forced
+        final List<Dec> delve = decs("chooseCardsToDelve", null);
+        AssertJUnit.assertEquals(dumpDecs(), 1, delve.size());
+        AssertJUnit.assertEquals(5, (int) delve.get(0).min);
+        AssertJUnit.assertEquals("as many as the graveyard holds and the generic part takes", 5, (int) delve.get(0).max);
+        AssertJUnit.assertTrue(delve.get(0).forced);
+        AssertJUnit.assertEquals("[" + B + "," + generic(6) + "]", delve.get(0).need);
         final List<Dec> pay = decs("payManaCost", "source");
         AssertJUnit.assertEquals(dumpDecs(), 2, pay.size());
         AssertJUnit.assertEquals("[" + B + "," + generic(1) + "]", pay.get(0).need);

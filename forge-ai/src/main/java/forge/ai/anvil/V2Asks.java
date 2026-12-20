@@ -107,6 +107,20 @@ final class V2Asks {
      */
     private <T> T put(V2Ask a, boolean first, Supplier<T> stock, Function<T, List<Integer>> encode,
             Function<List<Integer>, T> decode) {
+        if (judge != null && !stockAnswers()) {
+            // a judged play (interface version 6, point 14): the judge answers, and nothing is written
+            if (!a.form.equals("number") && a.opts.isEmpty()) {
+                a.form = "set";
+                a.min = 0;
+                a.max = 0;
+            }
+            judge.seen(a);
+            final int n = a.answers();
+            if (n == 0) {
+                throw new V2Judge.Stop("no_answer:" + a.cb);
+            }
+            return decode.apply(n == 1 ? V2Answerer.only(a) : judge.pick(a));
+        }
         if (stockAnswers()) {
             if (faulting != null) {
                 a.by = "fault";
@@ -327,6 +341,9 @@ final class V2Asks {
 
     /** An ask the frame cannot hold. A recorded seat's is counted and not written; the model's is a fault. */
     private <T> T unheld(String cb, Supplier<T> stock) {
+        if (judge != null && !stockAnswers()) {
+            throw new V2Judge.Stop("unheld:" + cb);     // a judged play takes no heuristic answer
+        }
         if (stockAnswers()) {
             count("unrepresented:" + cb);
             return stock.get();
@@ -421,6 +438,9 @@ final class V2Asks {
         return V2Frame.ask(g(), me(), a);
     }
 
+    /** Who answers the seat's asks in a judged play (interface version 6, point 14); null in play. */
+    V2Judge.Pick judge;
+
     /** What the model's seat runs before each of its asks is put, with whether the ask is a choice (it has more
      *  than one answer): the proof's injections (O-167), and the name a refusal is counted under. */
     java.util.function.BiConsumer<String, Boolean> before;
@@ -447,10 +467,7 @@ final class V2Asks {
     }
 
     int stepNumber(V2Ask a) {
-        if ((long) a.hi - a.lo > NUMBER_SPAN) {
-            a.hi = a.lo + NUMBER_SPAN;
-            count("number_cut:" + a.cb);
-        }
+        cut(a);
         return put(a, false, V2Asks.<Integer>noStock(), r -> List.of(r), p -> p.get(0));
     }
 
@@ -478,11 +495,19 @@ final class V2Asks {
      *  row are then written with no answer, as an answer outside the range is (interface version 6, point 6). */
     static final int NONE = Integer.MIN_VALUE;
 
-    int number(V2Ask a, IntSupplier stock) {
-        if ((long) a.hi - a.lo > NUMBER_SPAN) {
+    /** A range wider than the span is cut to it, unless its top is the bound's own; a cut is a truncation and the
+     *  ask carries it (interface version 6, point 2), with the reason its caller gave where it gave one. */
+    private void cut(V2Ask a) {
+        if (!a.bounded && (long) a.hi - a.lo > NUMBER_SPAN) {
             a.hi = a.lo + NUMBER_SPAN;
             count("number_cut:" + a.cb);
+            a.trunc = a.cutWhy != null ? a.cutWhy : "span";
+            count("trunc:" + a.trunc);
         }
+    }
+
+    int number(V2Ask a, IntSupplier stock) {
+        cut(a);
         // A stock answer outside the range the ask states is not written clamped (version 5, point 12): a
         // recorded seat's ask is then not written, and a fault's row holds no answer. The ask is written once
         // the stock answer is known, which a number's never changes the game before.
@@ -586,9 +611,16 @@ final class V2Asks {
     /** Some of a list of cards or players, in pick order. */
     <T> List<T> set(String cb, String step, String obs, List<T> options, int min, int max, SpellAbility sa,
             String subj, boolean whole, Supplier<? extends Iterable<? extends T>> stock0) {
+        return set(cb, step, obs, options, min, max, sa, subj, whole, null, stock0);
+    }
+
+    /** The same, with what a payment's set pays toward (`need`, a payment ask's list of identities). */
+    <T> List<T> set(String cb, String step, String obs, List<T> options, int min, int max, SpellAbility sa,
+            String subj, boolean whole, String need, Supplier<? extends Iterable<? extends T>> stock0) {
         Once<Iterable<? extends T>> stock = first(stock0);
         V2Ask a = about(V2Ask.set(cb, Math.max(0, Math.min(min, options.size())),
                 Math.max(0, Math.min(max, options.size()))), sa);
+        a.need = need;
         a.obs = obs;
         a.step = step;
         a.subj = subj;
@@ -914,7 +946,7 @@ final class V2Asks {
     /** The count of a keyword's cost: the engine gives no maximum, and the ask's is the most the seat's mana
      *  can pay beside the ability's own cost, where the payability bound says (O-072). */
     int chooseNumberForKeywordCost(SpellAbility sa, forge.game.cost.Cost cost, int max, IntSupplier stock) {
-        int most = V2Opt.most(g(), me(), sa, cost);
+        int most = V2Judge.free() ? -1 : V2Opt.most(g(), me(), sa, cost);
         if (most >= 0 && most < max) {
             count("number_bound");
             max = most;
