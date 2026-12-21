@@ -1780,6 +1780,14 @@ public class V2Controller extends V2Base {
         }
     }
 
+    /** An ability's root, and for a trigger on the stack the ability it wraps: the play effect of a trigger asks
+     *  with the wrapped ability, and the stack resolves its wrapper (a Miracle; registry O-193). */
+    private static SpellAbility bare(SpellAbility sa) {
+        final SpellAbility root = sa.getRootAbility();
+        return root instanceof forge.game.trigger.WrappedAbility
+                ? ((forge.game.trigger.WrappedAbility) root).getWrappedAbility() : root;
+    }
+
     /** Play it or not, then the engine's cast procedure. An effect that asked the seat whether to play just
      *  before is not asked twice. */
     @Override
@@ -1792,7 +1800,7 @@ public class V2Controller extends V2Base {
         // any ask between them (the half of a split card) part of the attempt
         final SpellAbility resolving = getGame().getStack().getResolvingAbility();
         final boolean agreed = playConfirmed != null && resolving != null
-                && playConfirmed.getRootAbility() == resolving.getRootAbility();
+                && bare(playConfirmed) == bare(resolving);
         long from = agreed ? playConfirmedAt : V2Frame.lastAsk(getGame()) + 1;
         playConfirmed = null;
         if (!agreed) {
