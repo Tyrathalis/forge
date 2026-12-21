@@ -782,16 +782,19 @@ public class V2Controller extends V2Base {
             }
             count("audit:" + (o.shut == null ? "open" : o.shut) + ">" + outcome);
             // the judge of interface version 6, point 14: a closed option paid by the seat's own payment, and an
-            // open one with an X answered one past the bound's top
+            // open one with an X answered one past the bound's top, or played with the cuts inside the action read
+            // and not applied (the audit of the cuts, O-197). A closed option that stands, an X above the top that
+            // stands and a cut answer that stands are each unsound; an open option that stands is not.
             final forge.game.cost.Cost oc = o.way.base.getPayCosts();
             final boolean hasX = oc != null && oc.getCostMana() != null && oc.getCostMana().getAmountOfX() > 0;
-            if (o.shut != null || hasX) {
-                final String judged = judgeAll(o, o.shut == null);
+            if (o.shut != null || hasX || CUTS) {
+                final String judged = judgeAll(o, o.shut == null && hasX, o.shut == null && CUTS);
                 if (g.isGameOver()) {
                     return;
                 }
-                count("judge:" + (o.shut == null ? "x" : o.shut) + ">" + judged);
-                if (judged.equals("stood") || judged.equals("x_above")) {
+                count("judge:" + (o.shut == null ? hasX ? "x" : "open" : o.shut) + ">"
+                        + (judged.startsWith("cut:") ? "cut:" + judged.substring(4).split("[:=]")[0] : judged));
+                if (o.shut != null ? judged.equals("stood") : judged.equals("x_above") || judged.startsWith("cut:")) {
                     count("judge_unsound");
                     if (unsoundPrinted++ < 60) {
                         System.err.println("[v2-check] JUDGE_UNSOUND " + judged + " " + o.shut + " | "
@@ -903,6 +906,9 @@ public class V2Controller extends V2Base {
 
     /** The seeds the judge pays a closed option under in the audit (interface version 6, point 14). */
     private static final int JUDGE_SEEDS = Integer.getInteger("anvil.v2.judge.seeds", 8);
+    /** The audit of the cuts inside an action (O-197): each open option is judged as well, the bounds of its asks
+     *  read and not applied. On wherever the audit is; -Danvil.v2.check.audit.cuts=0 turns it off. */
+    private static final boolean CUTS = Integer.getInteger("anvil.v2.check.audit.cuts", 1) > 0;
 
     /**
      * Judges an option the listing closed by the seat's own payment (interface version 6, point 14; registry
@@ -911,25 +917,50 @@ public class V2Controller extends V2Base {
      * "x_above" says one stood.
      */
     private String judgeAll(V2Opt.Built opt, boolean above) {
+        return judgeAll(opt, above, false);
+    }
+
+    /** `cuts`: each play reads the bounds of its asks without applying them, and the verdict is "cut:<what>" where
+     *  a play stood after an answer one of them would have cut (O-197). The plays of `above` are then followed by as
+     *  many with plain seeded answers, and a play that stands with no cut answer is no verdict on its own. */
+    private String judgeAll(V2Opt.Built opt, boolean above, boolean cuts) {
         String out = "refused";
-        for (int k = 0; k < JUDGE_SEEDS; k++) {
+        for (int k = 0; k < JUDGE_SEEDS * (cuts && above ? 2 : 1); k++) {
             final V2Judge.Pick seeded = V2Judge.seeded(0x5eedL * 1000003L + k);
             final boolean[] tried = {false};      // a value above the bound was answered (O-187)
-            final V2Judge.Pick pick = !above ? seeded : a -> {
+            final V2Judge.Pick pick = !above || k >= JUDGE_SEEDS ? seeded : a -> {
                 if (a.form.equals("number") && "X".equals(a.q) && a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
                     tried[0] = true;
                     return List.of(a.boundHi + 1);
                 }
                 return seeded.pick(a);
             };
-            final String r = judge(opt, pick);
+            V2Judge.collect(cuts);
+            final String r;
+            final String cut;
+            try {
+                r = judge(opt, pick);
+                cut = V2Judge.cutTaken();
+            } finally {
+                V2Judge.collect(false);
+            }
             if (r.equals("void")) {
                 return r;
             }
             if (r.equals("stood")) {
-                return tried[0] ? "x_above" : "stood";
+                if (tried[0]) {
+                    return "x_above";
+                }
+                if (cut != null) {
+                    return "cut:" + cut;
+                }
+                if (!cuts) {
+                    return "stood";
+                }
+                out = "stood";
+                continue;
             }
-            if (!r.equals("refused")) {
+            if (!r.equals("refused") && !out.equals("stood")) {
                 out = r;
             }
         }
@@ -1363,6 +1394,9 @@ public class V2Controller extends V2Base {
             final Integer r = stock.get();
             return r == null ? V2Asks.NONE : r;
         });
+        if (judged && top != Integer.MAX_VALUE && n > top) {
+            V2Judge.cut("announce:" + announce + "=" + n + " above " + top);     // the audit of the cuts (O-197)
+        }
         return stock.taken() ? stock.get() : Integer.valueOf(n);
     }
 
@@ -1524,7 +1558,8 @@ public class V2Controller extends V2Base {
             return super.chooseCardsToDelve(genericAmount, grave);
         }
         final SpellAbility sa = paying;
-        final forge.game.mana.ManaCostBeingPaid at = V2Judge.free() ? null : atDelve(sa, genericAmount);
+        final forge.game.mana.ManaCostBeingPaid at = V2Judge.free() && !V2Judge.collecting() ? null
+                : atDelve(sa, genericAmount);
         if (at == null && !V2Judge.free()) {
             count("delve_cost_unknown");
         }

@@ -757,6 +757,9 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         final Card forest = ready("Forest", p, true);
         addCard("Glittering Frost", p).attachToEntity(forest, null);
         game.getAction().checkStaticAbilities();
+        // a card put on the battlefield by a test is not yet seen by the trigger handler: without this the Aura's
+        // mana never comes, which first read as the engine refusing {S}{S} (O-197, 12-21)
+        game.getTriggerHandler().resetActiveTriggers();
         final V2Controller seat = seat(game);
         V2Opt.Built b = null;
         for (final V2Opt.Built x : V2Opt.listingAll(game, p)) {
@@ -773,10 +776,10 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         say("N18 forest snow=" + forest.isSnow() + " frost snow=" + forest.getAttachedCards().iterator().next().isSnow()
                 + "; {S}{S} listed shut=" + b.shut + "; judge pays: " + pays + "; the heuristic's payability test: "
                 + stock);
-        // the engine itself does not pay {S}{S} here (the judge and the heuristic's test agree): the listing is held
-        // to agree with the judge, and whether the trigger's mana is snow is the engine's question (O-197)
-        AssertJUnit.assertEquals("the listing agrees with the judge: shut=" + b.shut + " judged=" + pays, !pays,
-                b.shut != null);
+        // the trigger's mana is made by the Aura, which is snow, so the Forest's one tap pays {S}{S}: the judge pays
+        // it, and the listing must leave it open (O-197, 12-21)
+        AssertJUnit.assertTrue("the judge pays {S}{S} with the Forest and its Aura's mana", pays);
+        AssertJUnit.assertNull("the listing closes an option the judge pays: " + b.shut, b.shut);
     }
 
     @Test

@@ -44,6 +44,36 @@ final class V2Judge {
         DEPTH.get()[1] -= free ? 1 : 0;
     }
 
+    /**
+     * The audit of the cuts inside an action (registry O-197): while it is on, a judged play with every bound off
+     * still reads each bound as the live seat would, without applying it, and notes the first answer it takes that
+     * the bound would have cut (a payment's source, a colour of a source, a set's member or size, a delve count, a
+     * value above an X's top). A judged play that stands after such an answer shows that cut unsound.
+     */
+    private static final ThreadLocal<String[]> CUT = ThreadLocal.withInitial(() -> new String[2]);
+
+    /** Whether the cuts are read in the judged play under way. */
+    static boolean collecting() {
+        return free() && CUT.get()[0] != null;
+    }
+
+    static void collect(boolean on) {
+        CUT.get()[0] = on ? "on" : null;
+        CUT.get()[1] = null;
+    }
+
+    /** The judged play took an answer the bound would have cut. */
+    static void cut(String what) {
+        if (collecting() && CUT.get()[1] == null) {
+            CUT.get()[1] = what;
+        }
+    }
+
+    /** The first cut answer of the judged play since {@link #collect}; null for none. */
+    static String cutTaken() {
+        return CUT.get()[1];
+    }
+
     /** An ask of a judged play with no answer the seat could give: the play is refused there. */
     static final class Stop extends RuntimeException {
         private static final long serialVersionUID = 1L;

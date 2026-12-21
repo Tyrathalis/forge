@@ -66,6 +66,10 @@ final class V2Pay {
         String json;
         /** For a source read ahead: the colours it may make that leave the rest of the cost coverable; 0, any. */
         byte viable;
+        /** The audit of the cuts (V2Judge.collecting): the bound would not offer it, and the colours it would let
+         *  it make (0, any). */
+        boolean cut;
+        byte viableCut;
     }
 
     /**
@@ -274,7 +278,9 @@ final class V2Pay {
         if (converted && !sources.isEmpty()) {
             V2Frame.count(g, "pay_unbound:convert");
         }
-        if (BOUND && !converted && !V2Judge.free()) {
+        // the audit of the cuts reads the bound in a judged play without applying it (V2Judge.collecting)
+        final boolean collect = V2Judge.collecting();
+        if (BOUND && !converted && (!V2Judge.free() || collect)) {
             final V2Check.Board b = V2Check.board(g, p, cards);
             final List<ManaCostShard> left = cost.getUnpaidShards();
             final List<Opt> open = new ArrayList<>();
@@ -316,7 +322,17 @@ final class V2Pay {
                     V2Frame.count(g, "pay_source_closed");
                 }
             }
-            if (open.isEmpty() && !V2Check.rest(b, sa, left, null)) {
+            if (collect) {
+                final boolean dead = open.isEmpty() && !V2Check.rest(b, sa, left, null);
+                for (Opt o : sources) {
+                    o.cut = dead || (!open.isEmpty() && !open.contains(o));
+                    o.viableCut = o.viable;
+                    o.viable = 0;
+                }
+                for (Opt o : out) {
+                    o.cut = dead;
+                }
+            } else if (open.isEmpty() && !V2Check.rest(b, sa, left, null)) {
                 // no source, and the whole of what is left cannot be covered by everything the seat can make, its
                 // floating mana counted and a Phyrexian part taken as paid with life: the payment ends here, before
                 // anything more is tapped or spent for it (interface version 6, point 6). Floating mana or life
@@ -324,8 +340,8 @@ final class V2Pay {
                 V2Frame.count(g, "pay_unpayable");
                 return new ArrayList<>();
             }
-            if (sources.isEmpty()) {
-                // nothing to close: the floating mana and the life stand as they are
+            if (collect || sources.isEmpty()) {
+                // nothing to close: the floating mana and the life stand as they are (or the cuts are only read)
             } else if (open.isEmpty()) {
                 V2Frame.count(g, "pay_bound_closed_all");
                 for (Opt o : sources) {
@@ -449,6 +465,9 @@ final class V2Pay {
                 try {
                     o = opts.get(asks.step(a).get(0));
                     picked = V2Frame.lastAsk(g);
+                    if (o.cut) {
+                        V2Judge.cut("pay_source:" + a.opts.get(opts.indexOf(o)) + " need " + a.need);
+                    }
                 } catch (V2Asks.StepFault e) {
                     if (asks.lost()) {
                         return settle(p, sa, life, effect, asks.voided(() -> rest.getAsBoolean()));
@@ -472,7 +491,7 @@ final class V2Pay {
                     cost.decreaseShard(ManaCostShard.BLACK, 1);
                     life += 2;
                 } else {
-                    final String failed = activate(seat, p, pool, cost, sa, o.ma, o.viable);
+                    final String failed = activate(seat, p, pool, cost, sa, o.ma, o.viable, o.viableCut, a.need);
                     if (failed != null) {
                         // the pick and what the activation asked did not stand, and the payment goes on
                         // (interface version 6, point 10)
@@ -541,7 +560,7 @@ final class V2Pay {
     /** Returns why the activation did not stand (the engine refused it, or the land reflects nothing the payment
      *  can use); null where it stood, its mana on the cost or floating. */
     private static String activate(V2Controller seat, Player p, ManaPool pool, ManaCostBeingPaid cost,
-            SpellAbility sa, SpellAbility chosen, byte viable) {
+            SpellAbility sa, SpellAbility chosen, byte viable, byte viableCut, String need) {
         byte canUse = 0;
         byte needed = 0;
         for (final byte color : ManaAtom.MANATYPES) {
@@ -565,6 +584,8 @@ final class V2Pay {
         if (viable != 0 && (produced & viable) != 0) {
             produced &= viable;         // of the colours the cost takes, those that leave the rest coverable
         }
+        // the audit of the cuts (V2Judge.collecting): the colours the live seat would not have let it make
+        final int colourCut = viableCut != 0 && (produced & viableCut) != 0 ? produced & ~viableCut : 0;
         if (chosen.getApi() == forge.game.ability.ApiType.ManaReflected) {
             // A reflected land (Reflecting Pool, Cactus Preserve) makes no colour by its own script, so the engine's
             // menu was every type it can reflect, those the payment cannot use among them, and a colour so picked
@@ -588,6 +609,13 @@ final class V2Pay {
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
         if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
             return "activation_refused";
+        }
+        if (colourCut != 0 && chosen.getManaPart() != null && chosen.getManaPart().getLastManaProduced() != null) {
+            for (Mana m : chosen.getManaPart().getLastManaProduced()) {
+                if ((m.getColor() & colourCut) != 0) {
+                    V2Judge.cut("pay_colour:" + m + " of " + chosen.getHostCard() + " need " + need);
+                }
+            }
         }
         for (AbilityManaPart part : chosen.getAllManaParts()) {
             if (!part.meetsManaRestrictions(sa)) {
@@ -633,8 +661,10 @@ final class V2Pay {
                 : sa.isSpell() && host != null && host.hasKeyword(forge.game.keyword.Keyword.CONVOKE)
                         ? V2Check.CONVOKED : V2Check.TAPPED_FOR_MANA;
         final int most = max;
-        final Sets sets = V2Judge.free() ? null : V2Opt.quiet(g, "set_bound",
+        final boolean collect = V2Judge.collecting();
+        final Sets read = V2Judge.free() && !collect ? null : V2Opt.quiet(g, "set_bound",
                 () -> sets(seat, g, p, sa, manaCost, can, artifacts, most, stage));
+        final Sets sets = V2Judge.free() ? null : read;     // the audit of the cuts reads it and does not apply it
         List<Card> offered = can;
         int lo = 0;
         int hi = max;
@@ -679,6 +709,16 @@ final class V2Pay {
                     final boolean idle = !everyMemberPays(chosen, 0, new ManaCostBeingPaid(manaCost), artifacts);
                     if (!idle && (sets == null || sets.none()
                             || !strands(seat, g, p, sa, manaCost, chosen, artifacts, stage))) {
+                        if (collect && read != null && !idle) {
+                            final String kind = read.none() ? "set_none"
+                                    : !read.members.containsAll(chosen) ? "set_member"
+                                    : chosen.size() < read.lo || chosen.size() > read.hi ? "set_size"
+                                    : strands(seat, g, p, sa, manaCost, chosen, artifacts, stage) ? "set_strands" : null;
+                            if (kind != null) {
+                                V2Judge.cut(kind + ":" + chosen + " of " + read.members + " " + read.lo + ".." + read.hi
+                                        + " for " + host);
+                            }
+                        }
                         break;
                     }
                     asks.count(idle ? "set_idle" : "set_strands");
@@ -933,7 +973,9 @@ final class V2Pay {
         int hi = max;
         List<Card> offered = can;
         String need = null;
-        if (sa != null && atDelve != null && !V2Judge.free()) {
+        final boolean collect = V2Judge.collecting();
+        int[] cutRange = null;      // the audit of the cuts: the range the bound would give, not applied
+        if (sa != null && atDelve != null && (!V2Judge.free() || collect)) {
             final Game g = seat.getGame();
             final Player p = seat.getPlayer();
             need = need(atDelve);
@@ -956,7 +998,9 @@ final class V2Pay {
                 }
                 return new int[] {least, most};
             });
-            if (range == null) {
+            if (collect) {
+                cutRange = range;
+            } else if (range == null) {
                 asks.count("set_unbound");
             } else if (range[0] < 0) {
                 asks.count("set_none:delve");
@@ -975,8 +1019,13 @@ final class V2Pay {
             asks.count("set_unbound");
         }
         try {
-            return new CardCollection(asks.set(DELVE, null, asks.obs(), offered, lo, hi, null, null, false, need,
-                    V2Asks.<List<Card>>noStock()));
+            final List<Card> delved = asks.set(DELVE, null, asks.obs(), offered, lo, hi, null, null, false, need,
+                    V2Asks.<List<Card>>noStock());
+            if (cutRange != null && (cutRange[0] < 0 || delved.size() < cutRange[0] || delved.size() > cutRange[1])) {
+                V2Judge.cut("delve:" + delved.size() + " of " + cutRange[0] + ".." + cutRange[1] + " for "
+                        + (sa == null ? null : sa.getHostCard()));
+            }
+            return new CardCollection(delved);
         } catch (V2Asks.StepFault e) {
             return fault(asks, DELVE, e, stock);
         }

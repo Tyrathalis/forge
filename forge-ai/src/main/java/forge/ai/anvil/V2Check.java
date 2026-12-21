@@ -151,8 +151,11 @@ final class V2Check {
         /** The mana one activation costs. */
         int costs;
         boolean taps;
-        /** The units, of any type, that triggers add when its card is tapped for mana (a land's aura, a doubler). */
+        /** The units, of any type, that triggers add when its card is tapped for mana (a land's aura, a doubler),
+         *  and how many of them are snow: a trigger's mana is made by the trigger's card (Glittering Frost, a snow
+         *  Aura, makes snow mana; registry O-197). */
         int extra;
+        int extraSnow;
         /** An amount of its mana is counted from the board as it stands, and one is its card's power. */
         boolean computed;
         boolean power;
@@ -307,6 +310,9 @@ final class V2Check {
                 final Trigger t = b.tapTriggers.get(i);
                 if (moves || (t.matchesValidParam("ValidCard", s.host) && t.matchesValidParam("Activator", p))) {
                     s.extra += b.tapUnits.get(i);
+                    if (t.getHostCard() != null && t.getHostCard().isSnow()) {
+                        s.extraSnow += b.tapUnits.get(i);
+                    }
                 }
             }
         }
@@ -1181,7 +1187,7 @@ final class V2Check {
             }
             if (once > 0 && s.taps) {
                 for (int c = 0; c < s.extra && u.size() < 4096; c++) {
-                    u.add(ALL);
+                    u.add(ALL | (c < s.extraSnow ? SNOW : 0));
                 }
                 once += s.extra;
             }
@@ -1490,6 +1496,14 @@ final class V2Check {
                     return "stack:coststatic";  // Liesa, Shroud of Dusk pays her commander tax with life
                 }
             }
+            // a conversion the card makes for itself, which works only once it is cast (prismatic's AnyType to
+            // AnyColor on the stack, registry O-197): the engine applies it at the payment, and the board's scan
+            // reads only what works from where the card is now
+            for (StaticAbility st : host.getStaticAbilities()) {
+                if (st.checkMode(StaticAbilityMode.ManaConvert)) {
+                    return "convert";
+                }
+            }
             final CardPlayOption option = host.mayPlay(sa.getMayPlay());
             if (option != null && (option.isIgnoreManaCostColor() || option.isIgnoreManaCostType()
                     || option.isIgnoreSnowSourceManaCostColor())) {
@@ -1656,15 +1670,21 @@ final class V2Check {
                 V2Frame.count(g, "tgt_open:" + recast);
                 return null;
             }
-            if (sa.getApi() == ApiType.Charm) {
-                return charm(g, sa);
-            }
             // what a cast sets before or while it targets, and a count taken now would not hold: a value it
             // announces, and the targets an earlier cast left anywhere on the chain (a node reads the others')
             // an X in the cost changes the count only where a node reads it (Logic Knot's target does not)
             final Cost cost = sa.getPayCosts();
-            if (sa.hasParam("Announce") || sa.hasParam("AnnounceType")
-                    || (cost != null && cost.hasXInAnyCostPart() && readsX(sa))) {
+            final boolean x = cost != null && cost.hasXInAnyCostPart();
+            if (sa.getApi() == ApiType.Charm) {
+                // a mode's candidates may turn on the value too (Confront the Past returns a planeswalker of mana
+                // value X or less, none at the X the listing holds; registry O-197): its modes are not counted
+                if ((x || sa.hasParam("Announce") || sa.hasParam("AnnounceType")) && readsX(sa)) {
+                    V2Frame.count(g, "tgt_open:x");
+                    return null;
+                }
+                return charm(g, sa);
+            }
+            if (sa.hasParam("Announce") || sa.hasParam("AnnounceType") || (x && readsX(sa))) {
                 V2Frame.count(g, "tgt_open:x");
                 return null;
             }
@@ -1694,14 +1714,62 @@ final class V2Check {
      *  many (ValidTgts, Target*, Tgt*), so that its candidates or its count turn on the announced value. A node
      *  that names none is counted as it stands whatever X is (Logic Knot's X is its `UnlessCost`). */
     private static boolean readsX(SpellAbility sa) {
+        final Set<String> announced = new java.util.HashSet<>();
+        for (String key : new String[] {"Announce", "AnnounceType"}) {
+            if (sa.hasParam(key)) {
+                for (String v : sa.getParam(key).split(",")) {
+                    announced.add(v.trim());
+                }
+            }
+        }
+        final List<SpellAbility> nodes = new ArrayList<>();
         for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
+            nodes.add(node);
+        }
+        // a charm's modes and what each leads to (registry O-197)
+        for (AbilitySub ch : sa.getAdditionalAbilityList("Choices")) {
+            for (SpellAbility node = ch; node != null; node = node.getSubAbility()) {
+                nodes.add(node);
+            }
+        }
+        for (SpellAbility node : nodes) {
             if (!node.usesTargeting()) {
                 continue;
             }
             for (Map.Entry<String, String> e : node.getMapParams().entrySet()) {
                 final String k = e.getKey();
                 final boolean aims = k.equals("ValidTgts") || k.startsWith("Target") || k.startsWith("Tgt");
-                if (aims && e.getValue() != null && X_VALUE.matcher(e.getValue()).find()) {
+                if (aims && e.getValue() != null && namesX(node, e.getValue(), announced, 0)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static final java.util.regex.Pattern COMPARED =
+            java.util.regex.Pattern.compile("(LE|GE|EQ|LT|GT|NE)([A-Za-z0-9_]+)$");
+
+    /** Whether a parameter's value names X, an announced value, or a variable of the script that reads either
+     *  (Erebos's Intervention's `XX`, Count$xPaid twice over): what it names cannot be read before the cast sets
+     *  it. A variable is followed six deep. */
+    private static boolean namesX(SpellAbility node, String value, Set<String> announced, int depth) {
+        if (X_VALUE.matcher(value).find() || value.contains("xPaid")) {
+            return true;
+        }
+        if (depth > 6) {
+            return true;
+        }
+        for (String w : value.split("[^A-Za-z0-9_]+")) {
+            if (w.isEmpty()) {
+                continue;
+            }
+            final java.util.regex.Matcher m = COMPARED.matcher(w);
+            for (String name : m.find() ? new String[] {w, m.group(2)} : new String[] {w}) {
+                if (announced.contains(name)) {
+                    return true;
+                }
+                if (node.hasSVar(name) && namesX(node, node.getSVar(name), announced, depth + 1)) {
                     return true;
                 }
             }
