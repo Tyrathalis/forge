@@ -1,0 +1,325 @@
+package forge.ai.anvil;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import org.testng.AssertJUnit;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.Test;
+
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.player.Player;
+import forge.game.zone.ZoneType;
+
+/**
+ * The power of the audit of the payment bounds (Anvil's registry O-201; the bar of 12-21 in its running record).
+ * Each test runs the audit itself on a board, on the road a game takes ({@code V2Controller.audit}), and reads what
+ * it counted. The audit must catch a deliberately unsound bound of each kind ({@link V2Judge#PLANT}) and the boards
+ * the reviews of 12-21 reproduced where the listing closes a payable option, and must pass the two boards whose
+ * lines in the deeper audit were the instrument's own.
+ *
+ * The first three tests are Opus's of 12-21, turned round: they passed while the audit missed what they planted.
+ */
+public class V2AuditPowerTest extends V2SeatFixture {
+
+    private static void say(final String s) {
+        System.out.println("[audit-power] " + s);
+    }
+
+    @AfterMethod
+    public void unplant() {
+        V2Judge.PLANT = null;
+    }
+
+    private static void settle(final Game game) {
+        game.getAction().checkStaticAbilities();
+        game.getTriggerHandler().resetActiveTriggers();
+    }
+
+    /** The audit of one option of `card`, as a game runs it, and what it counted. */
+    private Map<String, Integer> audit(final Game game, final Player p, final Card card, final String shut) {
+        final V2Controller seat = sit(game, p, new Script());
+        frame(game);
+        final V2Opt.Built b = V2ReviewCheckCTest.option(game, p, card);
+        if (shut != null) {
+            b.shut = shut;
+        }
+        try {
+            final Method m = V2Controller.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
+            m.setAccessible(true);
+            m.invoke(seat, game, p, List.of(b));
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+        final Map<String, Integer> shown = new TreeMap<>();
+        for (final Map.Entry<String, Integer> e : counters(game).entrySet()) {
+            final String k = e.getKey();
+            if (k.startsWith("audit") || k.startsWith("judge") || k.startsWith("cut_") || k.startsWith("planted")) {
+                shown.put(k, e.getValue());
+            }
+        }
+        say(card + (V2Judge.PLANT == null ? "" : " planted " + V2Judge.PLANT) + ": listed " + b.shut + "; " + shown);
+        return shown;
+    }
+
+    private static int at(final Map<String, Integer> n, final String prefix) {
+        int out = 0;
+        for (final Map.Entry<String, Integer> e : n.entrySet()) {
+            out += e.getKey().startsWith(prefix) ? e.getValue() : 0;
+        }
+        return out;
+    }
+
+    private static void caught(final String what, final Map<String, Integer> n, final String line) {
+        AssertJUnit.assertTrue(what + ": the audit did not catch it: " + n, at(n, "judge_unsound") > 0);
+        AssertJUnit.assertTrue(what + ": the audit's line is not " + line + ": " + n, at(n, line) > 0);
+    }
+
+    private static void passed(final String what, final Map<String, Integer> n) {
+        AssertJUnit.assertEquals(what + ": the audit called a sound board unsound: " + n, 0, at(n, "judge_unsound"));
+        AssertJUnit.assertEquals(what + ": a play threw: " + n, 0, at(n, "judge_threw"));
+    }
+
+    // ------------------------------------------------------------------
+    // the seeds
+
+    /** Eight seeds of one option take more than one first answer of a menu of 2, 4, 8 or 16: under
+     *  java.util.Random and consecutive seeds every one of them took the first. */
+    @Test
+    public void theSeedsOfAnOptionTakeMoreThanTheFirstAnswer() {
+        for (final int n : new int[] {2, 4, 8, 16}) {
+            final Set<Integer> first = new HashSet<>();
+            for (int k = 0; k < 8; k++) {
+                final V2Ask a = new V2Ask("chooseSingleEntityForEffect()", "one");
+                for (int i = 0; i < n; i++) {
+                    a.opts.add("{}");
+                }
+                first.add(V2Judge.seeded(0x5eedL + 0x9E3779B97F4A7C15L + k * 0x94D049BB133111EBL).pick(a).get(0));
+            }
+            say("menu of " + n + ": first answers of eight seeds " + first);
+            AssertJUnit.assertTrue("a menu of " + n + " is answered one way by every seed: " + first, first.size() > 1);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Opus's board: an Island, then Mystic Gate; Academy Loremaster ({U}{U}) is paid only by the Gate's filter
+    // first, its {W/U} paid by the Island
+
+    private Card loremaster(final Game game, final Player p) {
+        addCard("Island", p);
+        addCard("Mystic Gate", p);
+        return addCardToZone("Academy Loremaster", p, ZoneType.Hand);
+    }
+
+    @Test
+    public void theRealBoundPassesOnTheFilterBoard() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Map<String, Integer> n = audit(game, p, loremaster(game, p), null);
+        passed("Academy Loremaster", n);
+        AssertJUnit.assertTrue("the option's plays were walked whole: " + n, at(n, "judge_walked") > 0);
+    }
+
+    /** A closure of a play that only its second answer pays: the audit's judge refused it on every seed. */
+    @Test
+    public void aClosureOfAPlayPaidOnlyBySecondAnswerIsCaught() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        caught("a closure of the Loremaster", audit(game, p, loremaster(game, p), "pay:colour"),
+                "judge:pay:colour>stood");
+    }
+
+    /** The planted source cut: a source that costs more than its tap is never offered, so the Gate is cut. */
+    @Test
+    public void aPlantedSourceCutIsCaught() {
+        V2Judge.PLANT = "source";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Map<String, Integer> n = audit(game, p, loremaster(game, p), null);
+        caught("the planted source cut", n, "judge:open>cut:pay_source");
+        AssertJUnit.assertTrue("the cut is counted where it is taken: " + n, at(n, "cut_tried:pay_source") > 0);
+    }
+
+    // ------------------------------------------------------------------
+    // a planted bound of each other kind
+
+    /** A source read ahead may make one colour alone: Azorius Guildgate pays Bonesplitter's {1} with either. */
+    @Test
+    public void aPlantedColourCutIsCaught() {
+        V2Judge.PLANT = "colour";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Azorius Guildgate", p);
+        final Card split = addCardToZone("Bonesplitter", p, ZoneType.Hand);
+        caught("the planted colour cut", audit(game, p, split, null), "judge:open>cut:pay_colour");
+    }
+
+    /** The listing closes an option whose mana its sources just cover: Grizzly Bears with two Forests. */
+    @Test
+    public void aPlantedClosureIsCaught() {
+        V2Judge.PLANT = "count";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Forest", 2, p);
+        final Card bears = addCardToZone("Grizzly Bears", p, ZoneType.Hand);
+        final Map<String, Integer> n = audit(game, p, bears, null);
+        caught("the planted closure", n, "judge:pay:count>stood");
+        AssertJUnit.assertTrue("the heuristic's trial stood as well: " + n, at(n, "audit:pay:count>stood") > 0);
+    }
+
+    /** An X's top is one below what the bound read: Endless One with three Forests is paid at X=3. */
+    @Test
+    public void aPlantedTopOfAnXIsCaught() {
+        V2Judge.PLANT = "x";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Forest", 3, p);
+        final Card one = addCardToZone("Endless One", p, ZoneType.Hand);
+        caught("the planted top of an X", audit(game, p, one, null), "judge:x>x_above");
+    }
+
+    /** A convoke set may hold one card fewer: Stoke the Flames ({2}{R}{R}) with three Mountains and two red
+     *  creatures is paid with both tapped. */
+    @Test
+    public void aPlantedSetBoundIsCaught() {
+        V2Judge.PLANT = "set";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Mountain", 3, p);
+        ready("Raging Goblin", p);
+        ready("Raging Goblin", p);
+        addCard("Grizzly Bears", oppOf(game));
+        final Card stoke = addCardToZone("Stoke the Flames", p, ZoneType.Hand);
+        settle(game);
+        final Map<String, Integer> n = audit(game, p, stoke, null);
+        caught("the planted set bound", n, "judge:open>cut:set_size");
+        AssertJUnit.assertTrue("the set cut is counted: " + n, at(n, "cut_tried:set_size") > 0);
+    }
+
+    /** A delve may take one card fewer: Treasure Cruise ({7}{U}) with three Islands and seven cards in the
+     *  graveyard is paid by delving all seven. */
+    @Test
+    public void aPlantedDelveBoundIsCaught() {
+        V2Judge.PLANT = "delve";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Island", 3, p);
+        for (int i = 0; i < 7; i++) {
+            addCardToZone("Grizzly Bears", p, ZoneType.Graveyard);
+        }
+        for (int i = 0; i < 4; i++) {
+            addCardToZone("Island", p, ZoneType.Library);
+        }
+        final Card cruise = addCardToZone("Treasure Cruise", p, ZoneType.Hand);
+        caught("the planted delve bound", audit(game, p, cruise, null), "judge:open>cut:delve");
+    }
+
+    /** A keyword cost's count is one below what the bound read: Everflowing Chalice with four Islands is paid with
+     *  its multikicker twice. */
+    @Test
+    public void aPlantedKeywordCountIsCaught() {
+        V2Judge.PLANT = "kw";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Island", 4, p);
+        final Card chalice = addCardToZone("Everflowing Chalice", p, ZoneType.Hand);
+        caught("the planted keyword count", audit(game, p, chalice, null), "judge:open>cut:keyword_count");
+    }
+
+    // ------------------------------------------------------------------
+    // the boards the reviews of 12-21 reproduced where the listing closes a payable option (O-197, O-168). Each is
+    // caught on the bound as it stands; the fix of each bound turns its test round.
+
+    /** Phyrexian Tower's sacrifice of Elvish Visionary turns Lys Alana Dignitary's condition on inside one payment
+     *  (checker A's A2). */
+    @Test
+    public void theTowerAndTheDignitaryAreCaught() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Phyrexian Tower", p);
+        ready("Lys Alana Dignitary", p);
+        ready("Elvish Visionary", p);
+        final Card garruk = addCardToZone("Garruk Wildspeaker", p, ZoneType.Hand);
+        settle(game);
+        caught("Garruk Wildspeaker by the Tower and the Dignitary", audit(game, p, garruk, null), "judge:pay:");
+    }
+
+    /** Kinnan's extra mana on Wizard's Rockets, a filter the tap triggers are not counted on (checker A's A6). */
+    @Test
+    public void kinnanAndTheRocketsAreCaught() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Kinnan, Bonder Prodigy", p);
+        ready("Wizard's Rockets", p);
+        ready("Forest", p);
+        final Card bears = addCardToZone("Grizzly Bears", p, ZoneType.Hand);
+        settle(game);
+        caught("Grizzly Bears by Kinnan and the Rockets", audit(game, p, bears, null), "judge:pay:");
+    }
+
+    /** Untaidake's own mana pays a legendary spell alone, and Wild Growth's trigger adds {G} for anything (checker
+     *  B's N7). The seat's payment does not offer the land, so only a wide play pays the Elves. */
+    @Test
+    public void untaidakeUnderWildGrowthIsCaughtByAWidePlay() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card land = addCard("Untaidake, the Cloud Keeper", p);
+        land.setTapped(false);
+        addCard("Wild Growth", p).attachToEntity(land, null);
+        settle(game);
+        final Card elves = addCardToZone("Llanowar Elves", p, ZoneType.Hand);
+        final Map<String, Integer> n = audit(game, p, elves, null);
+        caught("Llanowar Elves by Untaidake under Wild Growth", n, "judge:pay:");
+        AssertJUnit.assertTrue("the land was offered as a cut of the eligibility test: " + n,
+                at(n, "cut_tried:pay_elig") > 0);
+    }
+
+    // ------------------------------------------------------------------
+    // the deeper audit's three lines, which were the instrument's (checker A's J1)
+
+    /** Arcum's Astrolabe ({S}): a land that is not snow, tapped, floats mana that pays nothing, and the cut of it
+     *  is sound. The cut is counted as tried and does not stand. */
+    @Test
+    public void manaThatOnlyFloatsIsNoStandingCut() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Seat of the Synod", p);
+        ready("Darksteel Citadel", p);
+        ready("Snow-Covered Island", p);
+        final Card astro = addCardToZone("Arcum's Astrolabe", p, ZoneType.Hand);
+        settle(game);
+        final Map<String, Integer> n = audit(game, p, astro, null);
+        passed("Arcum's Astrolabe", n);
+        AssertJUnit.assertTrue("the cut sources were tried: " + n, at(n, "cut_tried:pay_source") > 0);
+    }
+
+    /** Insidious Fungus ({2}): a cut answer taken inside an activation of Castle Garenbrig that the engine refuses
+     *  is taken back with it. */
+    @Test
+    public void aCutInsideARefusedActivationIsNoStandingCut() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Cabaretti Courtyard", p);
+        ready("Castle Garenbrig", p);
+        final Card fungus = ready("Insidious Fungus", p);
+        ready("Shifting Woodland", p);
+        ready("Talon Gates of Madara", p);
+        addCard("Sol Ring", oppOf(game));
+        addCardToZone("Forest", p, ZoneType.Library);
+        addCardToZone("Forest", p, ZoneType.Library);
+        settle(game);
+        passed("Insidious Fungus", audit(game, p, fungus, null));
+    }
+
+    /** The list a reader of this class wants in one place. */
+    static List<String> kinds() {
+        return new ArrayList<>(List.of("pay_source", "pay_colour", "pay_elig", "pay_reflect", "pay_twin", "set_none",
+                "set_member", "set_size", "set_strands", "delve", "keyword_count", "announce"));
+    }
+}

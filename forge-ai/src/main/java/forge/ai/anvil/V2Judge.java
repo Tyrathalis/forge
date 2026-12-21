@@ -3,7 +3,6 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Random;
 
 /**
  * The payment judge of interface version 6, point 14 (Anvil's docs/design/v2-interface.md; registry O-187). It
@@ -13,11 +12,29 @@ import java.util.Random;
  * back to the mark after it. The heuristic answers none of the seat's asks, so an option is judged payable where
  * the seat could pay it, whether or not the heuristic could.
  *
- * A judge is either seeded (a random answer of each ask, for the served arm's read) or a walk (every answer of
- * every ask in turn, for the fork's tests on small boards, which enumerate a board whole).
+ * A judge is either seeded (a random answer of each ask) or a walk (every answer of every ask in turn). The audit
+ * walks an option whole where its plays are few and samples it under seeds where they are not
+ * ({@code V2Controller.judgeAll}); the fork's tests walk small boards whole.
+ *
+ * A deliberately unsound bound can be planted ({@link #PLANT}), to show that the audit catches it.
  */
 final class V2Judge {
     private V2Judge() {
+    }
+
+    /**
+     * A deliberately unsound bound, for showing the audit's power (registry O-201): null in every game that is not
+     * such a show. {@code -Danvil.v2.plant=<name>} sets it at launch and a fork test sets it for its own board.
+     * "source": a mana source that costs more than its tap is never offered, and one that costs its tap alone
+     * always is. "colour": a source read ahead may make
+     * one colour alone. "x": an X's top is one below what the bound read. "set": a convoke, improvise or waterbend
+     * set may hold one card fewer. "delve": a delve may take one card fewer. "kw": a keyword cost's count is one
+     * below what the bound read. "count": the listing closes an option whose mana its sources just cover.
+     */
+    static String PLANT = System.getProperty("anvil.v2.plant");
+
+    static boolean plant(String name) {
+        return name.equals(PLANT);
     }
 
     /** On this thread: the depth of judged plays, and of those with every bound off. */
@@ -45,33 +62,101 @@ final class V2Judge {
     }
 
     /**
-     * The audit of the cuts inside an action (registry O-197): while it is on, a judged play with every bound off
-     * still reads each bound as the live seat would, without applying it, and notes the first answer it takes that
-     * the bound would have cut (a payment's source, a colour of a source, a set's member or size, a delve count, a
-     * value above an X's top). A judged play that stands after such an answer shows that cut unsound.
+     * The audit of the cuts inside an action (registry O-197, O-201). While it is on, a judged play with every
+     * bound off still reads each bound as the live seat would, without applying it, and notes each answer it takes
+     * that the bound would have cut (a payment's source, a colour of a source, a set's member or size, a delve
+     * count, a keyword's count, a value above an X's top). A cut answer is counted by its kind when it is taken
+     * ({@link #tried}), so that a pass has a count of what was tried; it stands ({@link #stand}) only where the
+     * answer took part in what stood: a source's mana paid the cost, inside an activation the engine did not refuse.
+     * A judged play that stands with a standing cut shows that cut unsound.
+     *
+     * A wide play ({@link #wide}) also leaves off what the seat's own payment narrows before any bound: a source
+     * the engine's eligibility test would not offer, the merge of alike sources, a reflecting land the payment
+     * cannot use. Each is read as a cut of its own kind.
      */
-    private static final ThreadLocal<String[]> CUT = ThreadLocal.withInitial(() -> new String[2]);
+    private static final class Cuts {
+        boolean on;
+        boolean wide;
+        final List<String> tried = new ArrayList<>();
+        final List<String> standing = new ArrayList<>();
+    }
+
+    private static final ThreadLocal<Cuts> CUT = ThreadLocal.withInitial(Cuts::new);
 
     /** Whether the cuts are read in the judged play under way. */
     static boolean collecting() {
-        return free() && CUT.get()[0] != null;
+        return free() && CUT.get().on;
+    }
+
+    /** Whether the judged play under way leaves off the seat's own narrowings of what may pay. */
+    static boolean wide() {
+        return free() && CUT.get().wide;
     }
 
     static void collect(boolean on) {
-        CUT.get()[0] = on ? "on" : null;
-        CUT.get()[1] = null;
+        collect(on, false);
     }
 
-    /** The judged play took an answer the bound would have cut. */
+    /** Sets what the next judged play reads, and forgets the cuts of the last. */
+    static void collect(boolean on, boolean wide) {
+        final Cuts c = CUT.get();
+        c.on = on;
+        c.wide = wide;
+        c.tried.clear();
+        c.standing.clear();
+    }
+
+    private static boolean reading() {
+        return free() && (CUT.get().on || CUT.get().wide);
+    }
+
+    /** The kind of a cut: its description up to the first colon. */
+    static String kind(String what) {
+        final int at = what.indexOf(':');
+        return at < 0 ? what : what.substring(0, at);
+    }
+
+    /** The judged play took an answer the bound would have cut, and nothing can take it back. */
     static void cut(String what) {
-        if (collecting() && CUT.get()[1] == null) {
-            CUT.get()[1] = what;
+        tried(kind(what));
+        stand(what);
+    }
+
+    /** The judged play took a cut answer of this kind, whether or not it comes to stand. */
+    static void tried(String kind) {
+        if (reading()) {
+            CUT.get().tried.add(kind);
         }
     }
 
-    /** The first cut answer of the judged play since {@link #collect}; null for none. */
+    /** A cut answer the judged play took has come to stand. */
+    static void stand(String what) {
+        if (reading()) {
+            CUT.get().standing.add(what);
+        }
+    }
+
+    /** A place in the standing cuts, to go back to where the activation they were taken in is refused. */
+    static int cutsAt() {
+        return CUT.get().standing.size();
+    }
+
+    static void cutsBack(int at) {
+        final List<String> st = CUT.get().standing;
+        while (st.size() > at) {
+            st.remove(st.size() - 1);
+        }
+    }
+
+    /** The first standing cut of the judged play since {@link #collect}; null for none. */
     static String cutTaken() {
-        return CUT.get()[1];
+        final List<String> st = CUT.get().standing;
+        return st.isEmpty() ? null : st.get(0);
+    }
+
+    /** The kinds of the cut answers the judged play took since {@link #collect}, standing or not. */
+    static List<String> cutsTried() {
+        return new ArrayList<>(CUT.get().tried);
     }
 
     /** An ask of a judged play with no answer the seat could give: the play is refused there. */
@@ -96,9 +181,14 @@ final class V2Judge {
     /** The values of a number ask a judge tries, at most: a judged range is the span wide. */
     static final int NUMBERS = 13;
 
-    /** A random answer of each ask, drawn from its own stream (never the game's). */
+    /**
+     * A random answer of each ask, drawn from its own stream (never the game's). The stream is a
+     * {@link java.util.SplittableRandom}, which mixes its seed: {@code java.util.Random} only XORs it, so that the
+     * first draws of consecutive seeds shared their high bits and every one of them took the first answer of a
+     * menu of 2, 4, 8 or 16 (the reviews of 12-21, registry O-201).
+     */
     static Pick seeded(long seed) {
-        final Random r = new Random(seed);
+        final java.util.SplittableRandom r = new java.util.SplittableRandom(seed);
         return a -> {
             if (a.form.equals("number")) {
                 return List.of(a.lo + r.nextInt((int) Math.min(NUMBERS, (long) a.hi - a.lo + 1)));
@@ -111,7 +201,9 @@ final class V2Judge {
             for (int i = 0; i < n; i++) {
                 all.add(i);
             }
-            Collections.shuffle(all, r);
+            for (int i = n - 1; i > 0; i--) {
+                Collections.swap(all, i, r.nextInt(i + 1));
+            }
             if (a.form.equals("order")) {
                 return all;
             }

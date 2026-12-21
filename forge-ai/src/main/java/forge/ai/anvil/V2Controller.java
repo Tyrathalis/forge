@@ -762,6 +762,9 @@ public class V2Controller extends V2Base {
      * it, and is printed. The ask is counted by whether any option stood and whether any was open.
      */
     private void audit(Game g, Player p, List<V2Opt.Built> all) {
+        if (V2Judge.PLANT != null) {
+            count("planted:" + V2Judge.PLANT);      // a show of the audit's power, and no read of the bounds
+        }
         int stood = 0;
         int open = 0;
         int unsound = 0;
@@ -904,67 +907,142 @@ public class V2Controller extends V2Base {
         return out;
     }
 
-    /** The seeds the judge pays a closed option under in the audit (interface version 6, point 14). */
+    /** The seeded plays an option is judged under where its plays are too many to walk whole. */
     private static final int JUDGE_SEEDS = Integer.getInteger("anvil.v2.judge.seeds", 8);
+    /** The most plays of an option that are walked in turn before it is sampled under seeds (registry O-201). */
+    private static final int JUDGE_WALK = Integer.getInteger("anvil.v2.judge.walk", 64);
+    /** Whether an option is also judged with the seat's own narrowings of what may pay left off (V2Judge.wide). */
+    private static final boolean WIDE = Integer.getInteger("anvil.v2.judge.wide", 1) > 0;
     /** The audit of the cuts inside an action (O-197): each open option is judged as well, the bounds of its asks
      *  read and not applied. On wherever the audit is; -Danvil.v2.check.audit.cuts=0 turns it off. */
     private static final boolean CUTS = Integer.getInteger("anvil.v2.check.audit.cuts", 1) > 0;
+    /** The options this seat has judged, which each option's seeds are mixed with. */
+    private long judgedOptions;
 
-    /**
-     * Judges an option the listing closed by the seat's own payment (interface version 6, point 14; registry
-     * O-187): it is played under {@link #JUDGE_SEEDS} seeded judges, and "stood" where any of them stood. Where
-     * the option has an X whose top the bound read, a second set of plays answers that X one past the top, and
-     * "x_above" says one stood.
-     */
     private String judgeAll(V2Opt.Built opt, boolean above) {
         return judgeAll(opt, above, false);
     }
 
-    /** `cuts`: each play reads the bounds of its asks without applying them, and the verdict is "cut:<what>" where
-     *  a play stood after an answer one of them would have cut (O-197). The plays of `above` are then followed by as
-     *  many with plain seeded answers, and a play that stands with no cut answer is no verdict on its own. */
+    /**
+     * Judges an option by the seat's own payment (interface version 6, point 14; registry O-187, O-197, O-201).
+     * The option is played in up to three passes: with an X answered one past the top its bound read (`above`),
+     * plainly, and wide (the seat's own narrowings of what may pay left off). A pass walks every answer of every
+     * ask in turn where that takes at most {@link #JUDGE_WALK} plays, and otherwise adds {@link #JUDGE_SEEDS}
+     * plays under seeds of this option's own.
+     *
+     * "stood" where a play stood; "x_above" where one stood on the X past the top; and with `cuts`, where each play
+     * reads the bounds of its asks without applying them, "cut:<what>" where a play stood with a cut answer standing
+     * in it. Each of the three shows a closure or a bound unsound, the first for an option the listing closed. A
+     * play that stands with no cut answer is no verdict on an open option.
+     */
     private String judgeAll(V2Opt.Built opt, boolean above, boolean cuts) {
-        String out = "refused";
-        for (int k = 0; k < JUDGE_SEEDS * (cuts && above ? 2 : 1); k++) {
-            final V2Judge.Pick seeded = V2Judge.seeded(0x5eedL * 1000003L + k);
-            final boolean[] tried = {false};      // a value above the bound was answered (O-187)
-            final V2Judge.Pick pick = !above || k >= JUDGE_SEEDS ? seeded : a -> {
-                if (a.form.equals("number") && "X".equals(a.q) && a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
-                    tried[0] = true;
-                    return List.of(a.boundHi + 1);
+        final long salt = 0x5eedL + (++judgedOptions) * 0x9E3779B97F4A7C15L;
+        final String[] out = {"refused"};
+        final Map<String, Integer> tried = new java.util.TreeMap<>();
+        final List<boolean[]> passes = new ArrayList<>();       // {the X past its top, wide}
+        if (above) {
+            passes.add(new boolean[] {true, false});
+        }
+        passes.add(new boolean[] {false, false});
+        if (WIDE) {
+            passes.add(new boolean[] {false, true});
+        }
+        int plays = 0;
+        boolean whole = true;
+        String verdict = null;
+        passes:
+        for (int at = 0; at < passes.size(); at++) {
+            final boolean[] pass = passes.get(at);
+            final V2Judge.Walk walk = new V2Judge.Walk();
+            boolean more = true;
+            for (int n = 0; more && n < JUDGE_WALK; n++) {
+                verdict = judgedPlay(opt, walk, pass[0], cuts, pass[1], out, tried);
+                plays++;
+                if (verdict != null) {
+                    break passes;
                 }
-                return seeded.pick(a);
-            };
-            V2Judge.collect(cuts);
-            final String r;
-            final String cut;
-            try {
-                r = judge(opt, pick);
-                cut = V2Judge.cutTaken();
-            } finally {
-                V2Judge.collect(false);
+                more = walk.next();
             }
-            if (r.equals("void")) {
-                return r;
-            }
-            if (r.equals("stood")) {
-                if (tried[0]) {
-                    return "x_above";
+            if (more) {
+                whole = false;
+                for (int k = 0; k < JUDGE_SEEDS; k++) {
+                    final V2Judge.Pick seeded = V2Judge.seeded(salt + at * 0xBF58476D1CE4E5B9L + k * 0x94D049BB133111EBL);
+                    verdict = judgedPlay(opt, seeded, pass[0], cuts, pass[1], out, tried);
+                    plays++;
+                    if (verdict != null) {
+                        break passes;
+                    }
                 }
-                if (cut != null) {
-                    return "cut:" + cut;
-                }
-                if (!cuts) {
-                    return "stood";
-                }
-                out = "stood";
-                continue;
-            }
-            if (!r.equals("refused") && !out.equals("stood")) {
-                out = r;
             }
         }
-        return out;
+        if (!"void".equals(verdict)) {
+            for (int i = 0; i < plays; i++) {
+                count("judge_plays");
+            }
+            count(whole ? "judge_walked" : "judge_sampled");
+            for (Map.Entry<String, Integer> e : tried.entrySet()) {
+                for (int i = 0; i < e.getValue(); i++) {
+                    count("cut_tried:" + e.getKey());
+                }
+            }
+        }
+        return verdict != null ? verdict : out[0];
+    }
+
+    /** One play of {@link #judgeAll}: the verdict it settles, or null where the next play is to be made. */
+    private String judgedPlay(V2Opt.Built opt, V2Judge.Pick base, boolean above, boolean cuts, boolean wide,
+            String[] out, Map<String, Integer> tried) {
+        final boolean[] took = {false};         // a value above the bound was answered (O-187)
+        final V2Judge.Pick pick = !above ? base : new V2Judge.Pick() {
+            @Override
+            public List<Integer> pick(V2Ask a) {
+                if (a.form.equals("number") && "X".equals(a.q) && a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
+                    took[0] = true;
+                    return List.of(a.boundHi + 1);
+                }
+                return base.pick(a);
+            }
+
+            @Override
+            public void seen(V2Ask a) {
+                base.seen(a);
+            }
+        };
+        V2Judge.collect(cuts, wide);
+        final String r;
+        final String cut;
+        try {
+            r = judge(opt, pick);
+            cut = V2Judge.cutTaken();
+            for (String kind : V2Judge.cutsTried()) {
+                tried.merge(kind, 1, Integer::sum);
+            }
+        } finally {
+            V2Judge.collect(false);
+        }
+        if (r.equals("void")) {
+            return r;
+        }
+        if (r.equals("threw")) {
+            count("judge_threw");
+        }
+        if (r.equals("stood")) {
+            if (took[0]) {
+                return "x_above";
+            }
+            if (cuts && cut != null) {
+                return "cut:" + cut;
+            }
+            if (!cuts) {
+                return "stood";
+            }
+            out[0] = "stood";
+            return null;
+        }
+        if (!r.equals("refused") && !out[0].equals("stood")) {
+            out[0] = r;
+        }
+        return null;
     }
 
     /**
@@ -1367,6 +1445,9 @@ public class V2Controller extends V2Base {
                 unread = "announce:" + announce;
             }
         }
+        if (V2Judge.plant("x") && top != Integer.MAX_VALUE && top > min) {
+            top--;          // a planted unsound bound: one below what the bound read
+        }
         final boolean judged = V2Judge.free();
         if (!judged && top != Integer.MAX_VALUE) {
             if (top < min) {
@@ -1681,7 +1762,8 @@ public class V2Controller extends V2Base {
             return true;        // a judged play is bounded by nothing
         }
         final Player p = getPlayer();
-        return V2Opt.quiet(getGame(), "payable", () -> {
+        final boolean[] bound = {false};        // the no is the mana bound's, and not the engine's own test's
+        final boolean yes = V2Opt.quiet(getGame(), "payable", () -> {
             try {
                 if (!cost.canPay(sa, p, true)) {
                     return false;
@@ -1701,11 +1783,47 @@ public class V2Controller extends V2Base {
                     return true;
                 }
                 final V2Check.Keys keys = V2Check.keys(board, sa, sa.getHostCard(), cost.hasTapCost(), 0);
-                return V2Check.rest(board, sa, left.getUnpaidShards(), null, false, keys, null);
+                bound[0] = !V2Check.rest(board, sa, left.getUnpaidShards(), null, false, keys, null);
+                return !bound[0];
             } catch (RuntimeException e) {
+                bound[0] = false;
                 return true;
             }
         });
+        if (!yes && bound[0] && AUDIT > 0 && !V2Probe.on() && !V2Judge.on()) {
+            payableCheck(cost, sa);
+        }
+        return yes;
+    }
+
+    private static int payablePrinted;
+
+    /**
+     * The audit's cross-check of a yes that {@link #payable} removes off priority (an optional cost, a payment
+     * to prevent an effect, a trigger's cost; registry O-201). No judged play is made there, since nothing marks
+     * the game inside a resolution. The heuristic's own test of the payment is put beside the bound's no: where it
+     * would pay, the bound closed a payable answer. It is no judge: a no of both shows nothing.
+     */
+    private void payableCheck(Cost cost, SpellAbility sa) {
+        count("payable_no");
+        boolean can;
+        try {
+            can = V2Opt.quiet(getGame(), "payable_check", () -> forge.ai.ComputerUtilMana.canPayManaCost(
+                    new forge.game.mana.ManaCostBeingPaid(cost.getCostMana().getManaCostFor(sa)), sa, getPlayer(),
+                    false));
+        } catch (RuntimeException e) {
+            count("payable_no:error");
+            return;
+        }
+        if (can) {
+            count("payable_no:heuristic_yes");
+            if (payablePrinted++ < 60) {
+                System.err.println("[v2-check] PAYABLE_UNSOUND "
+                        + sa.getHostCard() + " | " + V2Opt.trunc(String.valueOf(sa)).replace('\n', ' ') + " | cost "
+                        + cost + " | turn " + getGame().getPhaseHandler().getTurn() + " "
+                        + getGame().getPhaseHandler().getPhase());
+            }
+        }
     }
 
     private static String need(Cost cost, SpellAbility sa) {

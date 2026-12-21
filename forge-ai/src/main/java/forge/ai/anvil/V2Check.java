@@ -1008,8 +1008,8 @@ final class V2Check {
             return;
         }
         // too few once each source's own mana cost is taken off
-        if (reach < shards.size()) {
-            out.shut = "count";
+        if (reach < shards.size() || V2Judge.plant("count") && reach == shards.size()) {
+            out.shut = "count";     // or a planted unsound bound: its sources just cover it
             return;
         }
         if (!covers(shards, units)) {

@@ -1084,7 +1084,8 @@ final class V2Asks {
     /** The count of a keyword's cost: the engine gives no maximum, and the ask's is the most the seat's mana
      *  can pay beside the ability's own cost, where the payability bound says (O-072). */
     int chooseNumberForKeywordCost(SpellAbility sa, forge.game.cost.Cost cost, int max, IntSupplier stock) {
-        final int read = V2Judge.free() && !V2Judge.collecting() ? -1 : V2Opt.most(g(), me(), sa, cost);
+        final int read0 = V2Judge.free() && !V2Judge.collecting() ? -1 : V2Opt.most(g(), me(), sa, cost);
+        final int read = V2Judge.plant("kw") && read0 > 0 ? read0 - 1 : read0;     // planted: one fewer
         final int most = V2Judge.free() ? -1 : read;    // the audit of the cuts reads it and does not apply it
         if (most >= 0 && most < max) {
             count("number_bound");

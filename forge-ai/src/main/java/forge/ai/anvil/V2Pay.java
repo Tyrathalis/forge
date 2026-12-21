@@ -70,6 +70,22 @@ final class V2Pay {
          *  it make (0, any). */
         boolean cut;
         byte viableCut;
+        /** The kind of the cut: "pay_source" by the bound, "pay_elig" by the engine's eligibility test (a wide
+         *  judged play alone offers such a source). */
+        String cutKind = "pay_source";
+        boolean inelig;
+        /** In a wide judged play: a source the live seat would have merged into the first alike. */
+        boolean twin;
+    }
+
+    /** The mana a payment can see: what floats and what is on the cost, by identity. */
+    private static java.util.Set<Mana> manaNow(ManaPool pool, SpellAbility sa) {
+        final java.util.Set<Mana> out = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Mana m : pool) {
+            out.add(m);
+        }
+        out.addAll(sa.getPayingMana());
+        return out;
     }
 
     /**
@@ -241,22 +257,29 @@ final class V2Pay {
         final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
         final List<Card> cards = V2Opt.sources(g, p);
         final List<Opt> sources = new ArrayList<>();
+        // a wide judged play offers what the seat's own payment narrows away before any bound, each as a cut of
+        // its own kind (registry O-201)
+        final boolean wide = V2Judge.wide();
         for (Card c : cards) {
             if (c.getManaAbilities().isEmpty()) {
                 continue;
             }
             for (SpellAbility ma : abilities(c, p)) {
                 ma.setActivatingPlayer(p);
-                if (!ma.isManaAbilityFor(sa, canUse) || shut.contains(ma)) {
+                if (shut.contains(ma)) {
                     continue;
                 }
-                // the ability paid for taps its own card as a cost: tapping it for mana leaves that cost unpaid
-                if (tapsHost && c == host && ma.getPayCosts() != null && ma.getPayCosts().hasTapCost()) {
+                // not a source for this payment by the engine's test; or the ability paid for taps its own card as
+                // a cost, so that tapping it for mana leaves that cost unpaid
+                final boolean inelig = !ma.isManaAbilityFor(sa, canUse)
+                        || tapsHost && c == host && ma.getPayCosts() != null && ma.getPayCosts().hasTapCost();
+                if (inelig && !wide) {
                     continue;
                 }
                 Opt o = new Opt();
                 o.kind = 'a';
                 o.ma = ma;
+                o.inelig = inelig;
                 o.built = V2Opt.build(g, p, ma, false);
                 String shown = MERGE ? shown(g, c) : null;
                 String id = o.built.id;
@@ -285,6 +308,9 @@ final class V2Pay {
             final List<ManaCostShard> left = cost.getUnpaidShards();
             final List<Opt> open = new ArrayList<>();
             for (Opt o : sources) {
+                if (o.inelig) {
+                    continue;       // the bound reads the sources the live seat is offered
+                }
                 V2Check.Source used = null;
                 for (V2Check.Source s : b.sources) {
                     if (s.ma == o.ma) {
@@ -316,6 +342,14 @@ final class V2Pay {
                 } else {
                     ok = V2Check.rest(b, sa, left, used);
                 }
+                if (V2Judge.plant("source")) {
+                    // a planted unsound bound (Opus's of 12-21): a source that costs more than its tap is never
+                    // offered, and one that costs its tap alone always is
+                    ok = !(o.ma.getPayCosts() != null && o.ma.getPayCosts().getCostParts().size() > 1);
+                }
+                if (V2Judge.plant("colour") && Integer.bitCount(o.viable & 0xff) > 1) {
+                    o.viable = (byte) Integer.lowestOneBit(o.viable & 0xff);     // planted: one colour alone
+                }
                 if (ok) {
                     open.add(o);
                 } else {
@@ -325,6 +359,9 @@ final class V2Pay {
             if (collect) {
                 final boolean dead = open.isEmpty() && !V2Check.rest(b, sa, left, null);
                 for (Opt o : sources) {
+                    if (o.inelig) {
+                        continue;
+                    }
                     o.cut = dead || (!open.isEmpty() && !open.contains(o));
                     o.viableCut = o.viable;
                     o.viable = 0;
@@ -351,10 +388,21 @@ final class V2Pay {
                 sources.retainAll(open);
             }
         }
+        for (Opt o : sources) {
+            if (o.inelig) {
+                o.cut = true;
+                o.cutKind = "pay_elig";
+            }
+        }
         // sources alike in everything the seat is shown are one option, which is the first of them
         final Map<String, Opt> firsts = new LinkedHashMap<>();
         for (Opt o : sources) {
             Opt first = o.same == null ? null : firsts.get(o.same);
+            if (first != null && wide) {
+                o.twin = true;      // a wide judged play picks each of them apart
+                out.add(o);
+                continue;
+            }
             if (first != null) {
                 first.n++;
                 continue;
@@ -424,6 +472,9 @@ final class V2Pay {
         // rest of this payment, as a refused action is closed for the rest of its priority
         final java.util.Set<SpellAbility> shut = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         final java.util.Map<V2Excl, Integer> began = asks.stepsNow();
+        // the audit of the cuts: each cut pick of this payment with the mana that came of it, to be read when the
+        // payment has stood
+        final List<Object[]> pending = new ArrayList<>();
         try (V2Asks.Call call = asks.call(CB)) {
             while (!cost.isPaid()) {
                 if (matrix != null) {
@@ -477,6 +528,16 @@ final class V2Pay {
                 }
                 final int before = cost.getUnpaidShards().size();
                 final int floating = pool.totalMana();
+                final boolean reads = V2Judge.collecting() || V2Judge.wide();
+                final java.util.Set<Mana> had = reads && o.kind == 'a' ? manaNow(pool, sa) : null;
+                final int cutsAt = V2Judge.cutsAt();
+                String cutWhat = !o.cut ? null : o.cutKind + ":" + a.opts.get(opts.indexOf(o)) + " need " + a.need;
+                if (o.cut) {
+                    V2Judge.tried(o.cutKind);
+                }
+                if (o.twin) {
+                    V2Judge.tried("pay_twin");
+                }
                 if (o.kind == 'f') {
                     pool.tryPayCostWithColor(o.color, sa, cost, sa.getPayingMana());
                 } else if (o.kind == 'l') {
@@ -488,18 +549,39 @@ final class V2Pay {
                     cost.decreaseShard(ManaCostShard.BLACK, 1);
                     life += 2;
                 } else {
-                    final String failed = activate(seat, p, pool, cost, sa, o.ma, o.viable, o.viableCut, a.need);
+                    final String[] note = new String[1];
+                    final List<Mana> cutColours = new ArrayList<>();
+                    final String failed = activate(seat, p, pool, cost, sa, o.ma, o.viable, o.viableCut, a.need,
+                            note, cutColours);
                     if (failed != null) {
                         // the pick and what the activation asked did not stand, and the payment goes on
                         // (interface version 6, point 10)
                         V2Frame.drop(g, p, call.id, picked, failed);
+                        // nor does a cut answer taken inside it, in its own payment: the engine took it back
+                        V2Judge.cutsBack(cutsAt);
+                    } else if (had != null) {
+                        if (note[0] != null) {
+                            cutWhat = note[0] + " need " + a.need;
+                        }
+                        if (cutWhat != null) {
+                            // the mana that came of the pick, its triggers' among it (Wild Growth on a land)
+                            final java.util.Set<Mana> came = manaNow(pool, sa);
+                            came.removeAll(had);
+                            pending.add(new Object[] {cutWhat, came});
+                        }
+                        for (Mana m : cutColours) {
+                            final java.util.Set<Mana> one =
+                                    java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                            one.add(m);
+                            pending.add(new Object[] {"pay_colour:" + m + " of " + o.ma.getHostCard() + " need "
+                                    + a.need, one});
+                        }
                     }
                 }
                 final boolean moved = cost.getUnpaidShards().size() < before || pool.totalMana() != floating;
-                if (o.cut && moved) {
-                    // the audit of the cuts: a cut pick counts where it stood; one the engine refused (a filter
-                    // land whose own {1} only its own tap could pay) took nothing the bound kept from the seat
-                    V2Judge.cut("pay_source:" + a.opts.get(opts.indexOf(o)) + " need " + a.need);
+                if (o.cut && o.kind != 'a' && cost.getUnpaidShards().size() < before) {
+                    // floating mana or life taken where the bound read the payment dead
+                    V2Judge.stand("pay_source:" + a.opts.get(opts.indexOf(o)) + " need " + a.need);
                 }
                 if (!moved && o.kind == 'a') {
                     shut.add(o.ma);
@@ -509,6 +591,17 @@ final class V2Pay {
             }
             if (life > 0) {
                 p.payLife(life, sa, effect);
+            }
+            // the audit of the cuts: a cut pick stands where mana that came of it is on the cost now that the cost
+            // is paid. Mana that only floated (a land that is not snow tapped for {S}) took nothing the bound kept
+            // from the seat, and what a refused activation took was taken back (registry O-201).
+            for (Object[] cutPick : pending) {
+                for (Mana m : sa.getPayingMana()) {
+                    if (((java.util.Set<?>) cutPick[1]).contains(m)) {
+                        V2Judge.stand((String) cutPick[0]);
+                        break;
+                    }
+                }
             }
             return true;
         } finally {
@@ -562,7 +655,8 @@ final class V2Pay {
     /** Returns why the activation did not stand (the engine refused it, or the land reflects nothing the payment
      *  can use); null where it stood, its mana on the cost or floating. */
     private static String activate(V2Controller seat, Player p, ManaPool pool, ManaCostBeingPaid cost,
-            SpellAbility sa, SpellAbility chosen, byte viable, byte viableCut, String need) {
+            SpellAbility sa, SpellAbility chosen, byte viable, byte viableCut, String need, String[] note,
+            List<Mana> cutColours) {
         byte canUse = 0;
         byte needed = 0;
         for (final byte color : ManaAtom.MANATYPES) {
@@ -602,11 +696,18 @@ final class V2Pay {
             }
             final int usable = (canUse & ManaAtom.GENERIC) != 0 ? reflect
                     : reflect & (needed | canUse) & (MagicColor.ALL_COLORS | ManaAtom.COLORLESS);
-            if (usable == 0) {
+            if (usable == 0 && !V2Judge.wide()) {
                 V2Frame.count(seat.getGame(), "pay_reflect_none");
                 return "reflect_none";
             }
-            produced = (usable & ManaAtom.COLORLESS) != 0 ? 0 : usable;
+            if (usable == 0) {
+                // a wide judged play taps it all the same, with the engine's own menu of what it reflects
+                V2Judge.tried("pay_reflect");
+                note[0] = "pay_reflect:" + chosen.getHostCard();
+                produced = 0;
+            } else {
+                produced = (usable & ManaAtom.COLORLESS) != 0 ? 0 : usable;
+            }
         }
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
         if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
@@ -615,7 +716,8 @@ final class V2Pay {
         if (colourCut != 0 && chosen.getManaPart() != null && chosen.getManaPart().getLastManaProduced() != null) {
             for (Mana m : chosen.getManaPart().getLastManaProduced()) {
                 if ((m.getColor() & colourCut) != 0) {
-                    V2Judge.cut("pay_colour:" + m + " of " + chosen.getHostCard() + " need " + need);
+                    V2Judge.tried("pay_colour");
+                    cutColours.add(m);      // it stands where it is on the cost when the cost is paid
                 }
             }
         }
@@ -666,6 +768,9 @@ final class V2Pay {
         final boolean collect = V2Judge.collecting();
         final Sets read = V2Judge.free() && !collect ? null : V2Opt.quiet(g, "set_bound",
                 () -> sets(seat, g, p, sa, manaCost, can, artifacts, most, stage));
+        if (V2Judge.plant("set") && read != null && !read.none() && read.hi > read.lo) {
+            read.hi--;          // a planted unsound bound: one card fewer
+        }
         final Sets sets = V2Judge.free() ? null : read;     // the audit of the cuts reads it and does not apply it
         List<Card> offered = can;
         int lo = 0;
@@ -998,7 +1103,8 @@ final class V2Pay {
                         most = k;
                     }
                 }
-                return new int[] {least, most};
+                // planted: one card fewer
+                return new int[] {least, V2Judge.plant("delve") && most > least ? most - 1 : most};
             });
             if (collect) {
                 cutRange = range;

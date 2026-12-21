@@ -211,7 +211,8 @@ public class V2BoundClaimsTest extends V2SeatFixture {
     // the audit of the cuts inside an action (V2Judge.collecting; V2Controller's audit)
 
     /** Every judged play of `opt` walked whole, with the cuts of its asks read and not applied: for each play, the
-     *  first cut answer it took (null: none) and whether it stood. */
+     *  first cut answer that came to stand in it (null: none), whether it stood, and the kinds of the cut answers it
+     *  took. */
     private static List<String[]> walkCuts(final V2Controller seat, final V2Opt.Built opt,
             final Map<String, Integer> values) {
         return walkCuts(seat, opt, values, null);
@@ -233,7 +234,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
                     final List<Integer> f = also == null ? null : also.apply(a);
                     return f != null ? f : walk.pick(a);
                 });
-                out.add(new String[] {V2Judge.cutTaken(), r});
+                out.add(new String[] {V2Judge.cutTaken(), r, String.join(",", V2Judge.cutsTried())});
             } finally {
                 V2Judge.collect(false);
             }
@@ -247,10 +248,12 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         int stood = 0;
         final StringBuilder sb = new StringBuilder();
         for (final String[] pl : plays) {
-            sb.append(pl[0]).append(" -> ").append(pl[1]).append("; ");
+            sb.append(pl[2]).append(pl[0] == null ? "" : " standing " + pl[0]).append(" -> ").append(pl[1])
+                    .append("; ");
             stood += pl[1].equals("stood") ? 1 : 0;
+            // a cut answer is counted where it is taken; it stands only where it took part in what stood
+            cut += pl[2].isEmpty() ? 0 : 1;
             if (pl[0] != null) {
-                cut++;
                 AssertJUnit.assertFalse(what + ": a cut answer stood: " + pl[0], pl[1].equals("stood"));
             }
         }
