@@ -111,6 +111,19 @@ public class V2ChangedTest extends V2SeatFixture {
     }
 
     @Test
+    public void aKeywordIsWrittenByItsNameAndParameterAndNamesNoPlayer() {
+        initAndCreateGame();
+        final List<forge.game.keyword.KeywordInterface> kis = List.of(
+                forge.game.keyword.Keyword.getInstance("Protection:Player.PlayerUID_1:Heur-dc-863362"),
+                forge.game.keyword.Keyword.getInstance("Protection:Card.Red:red"),
+                forge.game.keyword.Keyword.getInstance("Ward:2"),
+                forge.game.keyword.Keyword.getInstance("Flying"),
+                forge.game.keyword.Keyword.getInstance("ETBReplacement:Other:ChooseP"));
+        AssertJUnit.assertEquals(List.of("Flying", "Protection:Card.Red", "Protection:Player", "Ward:2"),
+                V2Snap.keywords(kis));
+    }
+
+    @Test
     public void aFaceDownCardIsWrittenAsBefore() {
         // a face-down card's characteristics are point 4's, written whether or not they differ (V2FaceDownTest)
         final Game game = initAndCreateGame();

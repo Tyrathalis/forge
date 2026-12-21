@@ -417,12 +417,20 @@ final class V2Snap {
         return col;
     }
 
-    private static List<String> keywords(Iterable<forge.game.keyword.KeywordInterface> kis) {
+    /**
+     * Keywords as a seat reads them: a keyword the engine defines, by its name and its parameter (Ward:2,
+     * Protection:Card.Red), never its description, and a player it names only as Player, since the engine's string
+     * holds the player's lobby name (Protection:Player.PlayerUID_1:<name>) and the chosen player is in `cho`. An
+     * engine-internal keyword (ETBReplacement:...) is no characteristic and is left out.
+     */
+    static List<String> keywords(Iterable<forge.game.keyword.KeywordInterface> kis) {
         List<String> kw = new ArrayList<>();
         for (forge.game.keyword.KeywordInterface ki : kis) {
-            if (ki.getOriginal() != null) {
-                kw.add(V2Know.ENGINE_ID.matcher(ki.getOriginal()).replaceAll(""));
+            if (ki.getOriginal() == null || ki.getKeyword() == forge.game.keyword.Keyword.UNDEFINED) {
+                continue;
             }
+            String[] parts = V2Know.ENGINE_ID.matcher(ki.getOriginal()).replaceAll("").split(":", 3);
+            kw.add(parts.length < 2 ? parts[0] : parts[0] + ":" + (parts[1].startsWith("Player") ? "Player" : parts[1]));
         }
         java.util.Collections.sort(kw);
         return kw;
