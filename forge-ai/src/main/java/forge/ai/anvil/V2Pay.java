@@ -409,8 +409,10 @@ final class V2Pay {
                     a.opts.add(o.json);
                 }
                 final Opt o;
+                final long picked;
                 try {
                     o = opts.get(asks.step(a).get(0));
+                    picked = V2Frame.lastAsk(g);
                 } catch (V2Asks.StepFault e) {
                     if (asks.lost()) {
                         return settle(p, sa, life, effect, asks.voided(() -> rest.getAsBoolean()));
@@ -434,7 +436,12 @@ final class V2Pay {
                     cost.decreaseShard(ManaCostShard.BLACK, 1);
                     life += 2;
                 } else {
-                    activate(seat, p, pool, cost, sa, o.ma, o.viable);
+                    final String failed = activate(seat, p, pool, cost, sa, o.ma, o.viable);
+                    if (failed != null) {
+                        // the pick and what the activation asked did not stand, and the payment goes on
+                        // (interface version 6, point 10)
+                        V2Frame.drop(g, p, call.id, picked, failed);
+                    }
                 }
                 final boolean moved = cost.getUnpaidShards().size() < before || pool.totalMana() != floating;
                 if (!moved && o.kind == 'a') {
@@ -495,8 +502,10 @@ final class V2Pay {
         }
     }
 
-    private static void activate(V2Controller seat, Player p, ManaPool pool, ManaCostBeingPaid cost, SpellAbility sa,
-            SpellAbility chosen, byte viable) {
+    /** Returns why the activation did not stand (the engine refused it, or the land reflects nothing the payment
+     *  can use); null where it stood, its mana on the cost or floating. */
+    private static String activate(V2Controller seat, Player p, ManaPool pool, ManaCostBeingPaid cost,
+            SpellAbility sa, SpellAbility chosen, byte viable) {
         byte canUse = 0;
         byte needed = 0;
         for (final byte color : ManaAtom.MANATYPES) {
@@ -539,19 +548,20 @@ final class V2Pay {
                 produced = 0;
             } else {
                 V2Frame.count(seat.getGame(), "pay_reflect_none");
-                return;
+                return "reflect_none";
             }
         }
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
         if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
-            return;
+            return "activation_refused";
         }
         for (AbilityManaPart part : chosen.getAllManaParts()) {
             if (!part.meetsManaRestrictions(sa)) {
-                return;
+                return null;            // the mana stands in the pool
             }
         }
         pool.payManaFromAbility(sa, cost, chosen);
+        return null;
     }
 
     // ------------------------------------------------------------------

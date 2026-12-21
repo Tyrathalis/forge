@@ -1445,7 +1445,22 @@ public class V2Controller extends V2Base {
             super.playSpellAbilityNoStack(effectSA, mayChoseNewTargets);
             return;
         }
-        PlaySpellAbility.playSpellAbilityNoStack(this, getPlayer(), effectSA, !mayChoseNewTargets);
+        final long before = V2Frame.lastAsk(getGame());
+        dropIfRefused(PlaySpellAbility.playSpellAbilityNoStack(this, getPlayer(), effectSA, !mayChoseNewTargets),
+                before + 1, "play_refused");
+    }
+
+    /**
+     * A play the seat answered while an effect resolves (a cast it was offered, a trigger it put on the stack, a
+     * play with no stack) that the engine refused: no mark of ours stands there to undo it, so every ask from
+     * `from` on did not stand, and is marked `drop` with no invocation that goes on (interface version 6, point
+     * 10). Returns `ok`.
+     */
+    private boolean dropIfRefused(boolean ok, long from, String why) {
+        if (!ok && from >= 0 && V2Frame.lastAsk(getGame()) >= from) {
+            V2Frame.drop(getGame(), getPlayer(), -1, from, why);
+        }
+        return ok;
     }
 
     @Override
@@ -1454,7 +1469,9 @@ public class V2Controller extends V2Base {
         if (STOCK_PLAYS || !live()) {
             return super.playTrigger(host, wrapperAbility, isMandatory);
         }
-        return PlaySpellAbility.playSpellAbilityNoStack(this, getPlayer(), wrapperAbility, false);
+        final long before = V2Frame.lastAsk(getGame());
+        return dropIfRefused(PlaySpellAbility.playSpellAbilityNoStack(this, getPlayer(), wrapperAbility, false),
+                before + 1, "trigger_refused");
     }
 
     /** A person's: the order is the seat's ask, and each is put on the stack by the engine's cast procedure,
@@ -1499,6 +1516,8 @@ public class V2Controller extends V2Base {
         if (STOCK_PLAYS || !live()) {
             return super.playSaFromPlayEffect(tgtSA);
         }
+        // the attempt begins at the yes: asked here, or by the effect just before (confirmAction)
+        long from = V2Frame.lastAsk(getGame()) + (confirmedAt == asks.puts ? 0 : 1);
         if (confirmedAt != asks.puts) {
             final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(() -> super.playSaFromPlayEffect(tgtSA));
             final boolean yes = asks.decide("playSaFromPlayEffect(SpellAbility)", tgtSA, null, true, stock::get);
@@ -1506,7 +1525,7 @@ public class V2Controller extends V2Base {
                 return yes;         // a fault or a void game: the heuristic decided, and played
             }
         }
-        return PlaySpellAbility.playSpellAbility(this, getPlayer(), tgtSA);
+        return dropIfRefused(PlaySpellAbility.playSpellAbility(this, getPlayer(), tgtSA), from, "cast_refused");
     }
 
     /** Whether a cost can be paid, by the engine's own test of its parts and the listing's bound on its mana.

@@ -581,6 +581,33 @@ public final class V2Frame {
         write(sb);
     }
 
+    /** The place of the last ask written; -1 when none is, or the game is not written. */
+    static synchronized long lastAsk(Game g) {
+        return on(g) && !shut ? seq - 1 : -1;
+    }
+
+    /**
+     * An attempt the seat answered inside an action did not stand while the action went on (interface version 6,
+     * point 10): a mana ability the seat chose in a payment that the engine refused or that the seat could not
+     * finish. Every ask of seat `p` from `from` to this mark is the attempt's: the pick of the source, which is an
+     * ask of the payment's invocation `call`, and every ask the activation put. The invocation `call` goes on. A
+     * call refused whole and asked again is marked `redo`, and an action that did not stand `undo`; what has none
+     * of the three marks stood.
+     */
+    static synchronized void drop(Game g, Player p, int call, long from, String why) {
+        if (!on(g) || shut || from < 0) {
+            return;
+        }
+        flush();
+        counts.merge("drop:" + why, 1, Integer::sum);
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"k\":\"mark\",\"m\":\"drop\",\"s\":").append(seq - 1).append(",\"t\":").append(turn())
+                .append(",\"call\":").append(call).append(",\"from\":").append(from)
+                .append(",\"p\":").append(g.getRegisteredPlayers().indexOf(p))
+                .append(",\"why\":").append(Obs.q(why)).append('}');
+        write(sb);
+    }
+
     // ------------------------------------------------------------------
     // actions
 
