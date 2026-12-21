@@ -1812,7 +1812,7 @@ public class V2Controller extends V2Base {
                 // the cost is read as written: where something in play changes costs, or gives a spell a keyword
                 // once it is on the stack (Inspiring Statuary's improvise), it is not known too dear (O-197;
                 // Astra's review of the build, 1f). What the cost's own keywords may pay is counted.
-                if (board.reducers || board.stackGrant) {
+                if (board.reducers || board.stackGrant || board.costWild || V2Check.lowersItself(sa)) {
                     return true;
                 }
                 final V2Check.Keys keys = V2Check.keys(board, sa, sa.getHostCard(), cost.hasTapCost(), 0);

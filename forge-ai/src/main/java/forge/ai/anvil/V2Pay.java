@@ -260,6 +260,7 @@ final class V2Pay {
         // a wide judged play offers what the seat's own payment narrows away before any bound, each as a cut of
         // its own kind (registry O-201)
         final boolean wide = V2Judge.wide();
+        final Map<Card, Boolean> added = new java.util.IdentityHashMap<>();
         for (Card c : cards) {
             if (c.getManaAbilities().isEmpty()) {
                 continue;
@@ -271,8 +272,12 @@ final class V2Pay {
                 }
                 // not a source for this payment by the engine's test; or the ability paid for taps its own card as
                 // a cost, so that tapping it for mana leaves that cost unpaid
-                final boolean inelig = !ma.isManaAbilityFor(sa, canUse)
-                        || tapsHost && c == host && ma.getPayCosts() != null && ma.getPayCosts().hasTapCost();
+                final boolean tapsIt = ma.getPayCosts() != null && ma.getPayCosts().hasTapCost();
+                final boolean own = tapsHost && c == host && tapsIt;
+                // a source whose own mana cannot pay is still one where a trigger adds mana at its tap, which
+                // carries none of the ability's restrictions (Untaidake under Wild Growth; checker B's N7, 12-21)
+                final boolean inelig = own || !ma.isManaAbilityFor(sa, canUse)
+                        && !(tapsIt && added.computeIfAbsent(c, k -> V2Check.tapAdds(g, p, k)));
                 if (inelig && !wide) {
                     continue;
                 }
@@ -445,6 +450,13 @@ final class V2Pay {
                 return false;
             }
         }
+        // what a tap made must not have depended on the ability picked: no trigger or replacement that reads the
+        // mana made (Forsaken Monument adds {C} to a tap for {C} and nothing to Wastes' {B} under Urborg), and
+        // below, one amount for every ability of a card, none of it restricted (Eldrazi Temple's {C} and its
+        // {C}{C} for Eldrazi; checker A's A1 and the Opus review's N8, 12-21)
+        if (V2Check.manaWatched(g)) {
+            return false;
+        }
         for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
             if (c.getManaAbilities().isEmpty()) {
                 continue;
@@ -452,14 +464,29 @@ final class V2Pay {
             if (!c.isTapped()) {
                 return false;
             }
+            String amount = null;
             for (SpellAbility ma : c.getManaAbilities()) {
                 final forge.game.cost.Cost mc = ma.getPayCosts();
                 if (mc == null || !mc.hasTapCost() || mc.getCostParts().size() != 1) {
                     return false;
                 }
+                final forge.game.spellability.AbilityManaPart mp = ma.getManaPart();
+                final String n = ma.getParamOrDefault("Amount", "1");
+                final String made = mp == null ? null : mp.getOrigProduced();
+                if (mp == null || ma.getSubAbility() != null || !org.apache.commons.lang3.StringUtils.isNumeric(n)
+                        || (amount != null && !amount.equals(n)) || made == null || made.contains("Special")
+                        || (made.trim().contains(" ") && !made.startsWith("Combo"))
+                        || !isEmpty(mp.getManaRestrictions()) || !isEmpty(mp.getExtraManaRestriction())) {
+                    return false;
+                }
+                amount = n;
             }
         }
         return true;
+    }
+
+    private static boolean isEmpty(String s) {
+        return s == null || s.isEmpty();
     }
 
     static boolean pay(V2Controller seat, V2Asks asks, ManaCostBeingPaid cost, SpellAbility sa,
@@ -838,7 +865,7 @@ final class V2Pay {
                     if (!seat.marked()) {
                         break;      // no action to undo: the set stands as chosen, as version 5 had it
                     }
-                    if (asks.refusedIn(sc, CONVOKE) || tries >= V2Asks.REASKS) {
+                    if (asks.refusedIn(sc, CONVOKE, tries >= V2Asks.REASKS) || tries >= V2Asks.REASKS) {
                         seat.refuse("set_strands");     // the action's undo closes the call
                     }
                     asks.redo(call, "refused");
@@ -927,7 +954,7 @@ final class V2Pay {
     static Sets sets(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> can,
             boolean artifacts, int max, int stage) {
         final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
-        if (b.wild != null || b.computed || b.power) {
+        if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
             return null;
         }
         final Card host = sa.getHostCard();
@@ -1057,7 +1084,7 @@ final class V2Pay {
             boolean artifacts, int stage) {
         final Boolean s = V2Opt.quiet(g, "set_strands", () -> {
             final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
-            if (b.wild != null || b.computed || b.power) {
+            if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
                 return false;
             }
             final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
@@ -1094,7 +1121,7 @@ final class V2Pay {
             need = need(atDelve);
             final int[] range = V2Opt.quiet(g, "delve_bound", () -> {
                 final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
-                if (b.wild != null || b.computed || b.power) {
+                if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
                     return null;
                 }
                 final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();

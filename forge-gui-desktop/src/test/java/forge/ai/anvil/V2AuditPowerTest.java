@@ -234,12 +234,18 @@ public class V2AuditPowerTest extends V2SeatFixture {
 
     // ------------------------------------------------------------------
     // the boards the reviews of 12-21 reproduced where the listing closes a payable option (O-197, O-168). Each is
-    // caught on the bound as it stands; the fix of each bound turns its test round.
+    // caught on the bound as it stood then; each bound is fixed, and its test is turned round: the option is open,
+    // a plain play pays it, and the audit finds nothing unsound.
+
+    private static void paid(final String what, final Map<String, Integer> n) {
+        passed(what, n);
+        AssertJUnit.assertTrue(what + ": no play of the open option stood: " + n, at(n, "judge:open>stood") + at(n, "judge:x>stood") > 0);
+    }
 
     /** Phyrexian Tower's sacrifice of Elvish Visionary turns Lys Alana Dignitary's condition on inside one payment
      *  (checker A's A2). */
     @Test
-    public void theTowerAndTheDignitaryAreCaught() {
+    public void theTowerAndTheDignitaryPayGarruk() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         ready("Phyrexian Tower", p);
@@ -247,12 +253,46 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Elvish Visionary", p);
         final Card garruk = addCardToZone("Garruk Wildspeaker", p, ZoneType.Hand);
         settle(game);
-        caught("Garruk Wildspeaker by the Tower and the Dignitary", audit(game, p, garruk, null), "judge:pay:");
+        paid("Garruk Wildspeaker by the Tower and the Dignitary", audit(game, p, garruk, null));
+    }
+
+    /** The same board with eight Forests: Stonecoil Serpent's X is not cut at 10 where 12 is paid. */
+    @Test
+    public void theTowerAndTheDignitaryLeaveAnXUncut() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Phyrexian Tower", p);
+        ready("Lys Alana Dignitary", p);
+        ready("Elvish Visionary", p);
+        for (int i = 0; i < 8; i++) {
+            ready("Forest", p);
+        }
+        final Card coil = addCardToZone("Stonecoil Serpent", p, ZoneType.Hand);
+        settle(game);
+        paid("Stonecoil Serpent by the Tower and the Dignitary", audit(game, p, coil, null));
+    }
+
+    /** A dormant source alone opens nothing: Temple of the False God at four lands, with nothing that raises a
+     *  count, leaves a spell the lands cannot pay closed. */
+    @Test
+    public void aDormantSourceAloneOpensNothing() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Temple of the False God", p);
+        ready("Forest", p);
+        ready("Forest", p);
+        ready("Forest", p);
+        ready("Treasure Map", p);
+        final Card craw = addCardToZone("Craw Wurm", p, ZoneType.Hand);
+        settle(game);
+        final Map<String, Integer> n = audit(game, p, craw, null);
+        passed("Craw Wurm at four lands", n);
+        AssertJUnit.assertTrue("the Wurm is closed by the count: " + n, at(n, "judge:pay:count") > 0);
     }
 
     /** Kinnan's extra mana on Wizard's Rockets, a filter the tap triggers are not counted on (checker A's A6). */
     @Test
-    public void kinnanAndTheRocketsAreCaught() {
+    public void kinnanAndTheRocketsPayTheBears() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         ready("Kinnan, Bonder Prodigy", p);
@@ -260,13 +300,13 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Forest", p);
         final Card bears = addCardToZone("Grizzly Bears", p, ZoneType.Hand);
         settle(game);
-        caught("Grizzly Bears by Kinnan and the Rockets", audit(game, p, bears, null), "judge:pay:");
+        paid("Grizzly Bears by Kinnan and the Rockets", audit(game, p, bears, null));
     }
 
     /** Untaidake's own mana pays a legendary spell alone, and Wild Growth's trigger adds {G} for anything (checker
-     *  B's N7). The seat's payment does not offer the land, so only a wide play pays the Elves. */
+     *  B's N7). The seat's payment offers the land, and a plain play pays the Elves. */
     @Test
-    public void untaidakeUnderWildGrowthIsCaughtByAWidePlay() {
+    public void untaidakeUnderWildGrowthPaysTheElves() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         final Card land = addCard("Untaidake, the Cloud Keeper", p);
@@ -274,10 +314,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         addCard("Wild Growth", p).attachToEntity(land, null);
         settle(game);
         final Card elves = addCardToZone("Llanowar Elves", p, ZoneType.Hand);
-        final Map<String, Integer> n = audit(game, p, elves, null);
-        caught("Llanowar Elves by Untaidake under Wild Growth", n, "judge:pay:");
-        AssertJUnit.assertTrue("the land was offered as a cut of the eligibility test: " + n,
-                at(n, "cut_tried:pay_elig") > 0);
+        paid("Llanowar Elves by Untaidake under Wild Growth", audit(game, p, elves, null));
     }
 
     // ------------------------------------------------------------------

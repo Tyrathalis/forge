@@ -58,7 +58,7 @@ final class V2CostAsks implements V2CostDecision.Chooser {
                 }
                 asks.count("whole_refused:" + CB);
                 // the refused set is excluded from the asks that follow (interface version 6, point 1)
-                final boolean spent = asks.refusedIn(sc, CB);
+                final boolean spent = asks.refusedIn(sc, CB, tries >= V2Asks.REASKS);
                 asks.redo(call, "refused");
                 if (spent) {
                     break;

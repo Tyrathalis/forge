@@ -198,6 +198,10 @@ final class V2Check {
         boolean stackGrant;
         /** The sources whose cost holds X and that make that X in other types (interface version 6, point 2). */
         final List<Source> filters = new ArrayList<>();
+        /** A mana ability the engine's play test refuses now by a condition of its own (Lys Alana Dignitary with no
+         *  Elf in the graveyard, Temple of the False God at four lands): bit 1 where anything a payment does may
+         *  meet the condition, bit 2 where only what raises a count on the battlefield may (registry O-168). */
+        int dormant;
 
         Board(Game g, Player p) {
             this.g = g;
@@ -280,6 +284,7 @@ final class V2Check {
                 try {
                     ma.setActivatingPlayer(p);
                     if (!ma.canPlay()) {
+                        b.dormant |= dormant(ma);
                         continue;
                     }
                     Source s = source(b, c, ma);
@@ -299,12 +304,32 @@ final class V2Check {
             moves |= s.moves;
             shifts |= s.shifts;
         }
+        for (Source s : b.filters) {
+            moves |= s.moves;
+            shifts |= s.shifts;
+        }
+        if (((b.dormant & 1) != 0 && shifts) || ((b.dormant & 2) != 0 && moves)) {
+            // a source's cost or effect may meet the condition of a mana ability that is refused now, inside one
+            // payment (Phyrexian Tower's sacrifice of an Elf beside Lys Alana Dignitary; checker A's A2, 12-21)
+            wild(b, "source:dormant");
+        }
         if ((b.computed && moves) || (b.power && shifts)) {
             wild(b, "amount:moved");        // one source's cost or effect can raise what another is computed from
         }
         // a trigger on a tap for mana adds its units to each source it reads (the engine's own test of the card and
         // the activator, TriggerTapsForMana; what it asks of the mana made is not tested, so it may count too much).
         // Where a source's effect can change what a card is, every trigger is counted on every source that taps.
+        for (Source s : b.filters) {
+            for (int i = 0; s.taps && i < b.tapTriggers.size(); i++) {
+                final Trigger t = b.tapTriggers.get(i);
+                if (b.tapUnits.get(i) > 0
+                        && (moves || (t.matchesValidParam("ValidCard", s.host) && t.matchesValidParam("Activator", p)))) {
+                    // a filter nets no mana by the bound's reading, and a trigger on its tap adds some (Kinnan on
+                    // Wizard's Rockets; checker A's A6, 12-21)
+                    wild(b, "trigger:filter");
+                }
+            }
+        }
         for (Source s : b.sources) {
             for (int i = 0; s.taps && i < b.tapTriggers.size(); i++) {
                 final Trigger t = b.tapTriggers.get(i);
@@ -334,6 +359,97 @@ final class V2Check {
             }
         }
         return out;
+    }
+
+    /** Whether a mana ability the play test refuses carries a condition of its own that a payment could meet: 0
+     *  for none (a tapped or summoning-sick card, a limit, a turn or a phase stay as they are within a payment), 2
+     *  for a presence on the battlefield of at least some number, which only a raised count meets, and 1 for any
+     *  other (a count of a graveyard, a computed value, metalcraft). */
+    private static int dormant(SpellAbility ma) {
+        if (ma.hasParam("CheckSVar") || ma.hasParam("Activation")) {
+            return 1;
+        }
+        if (!ma.hasParam("IsPresent")) {
+            return 0;
+        }
+        final String compare = ma.getParamOrDefault("PresentCompare", "GE1");
+        return !ma.hasParam("PresentZone") && (compare.startsWith("GE") || compare.startsWith("GT")) ? 2 : 1;
+    }
+
+    /** Whether an option's own cost may meet the condition of a dormant mana ability, as a source's may. */
+    static boolean stirs(Board b, SpellAbility sa) {
+        if (b.dormant == 0 || sa.getPayCosts() == null) {
+            return false;
+        }
+        for (CostPart part : sa.getPayCosts().getCostParts()) {
+            if ((b.dormant & 1) != 0 ? !(part instanceof CostPartMana) : !lowers(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the ability or its own card lowers or sets what it costs: the board's scan leaves a card's own
+     *  cost static to the listing's read of that card's options, which a test off priority does not make
+     *  (Johann's Stopgap bargained at an effect's cast; checker B's N8, 12-21). */
+    static boolean lowersItself(SpellAbility sa) {
+        if (sa.hasParam("ReduceCost")) {
+            return true;
+        }
+        final Card host = sa.getHostCard();
+        if (host != null) {
+            for (StaticAbility st : host.getStaticAbilities()) {
+                if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.SetCost)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether anything in play reads the mana a tap makes: a trigger on a tap for mana or on mana added, or a
+     *  replacement of mana made that sets an amount or reads the ability, whoever it is for. A replacement of
+     *  the type alone is by the card, and leaves two abilities of one card the amounts they had. */
+    static boolean manaWatched(Game g) {
+        for (Card c : g.getCardsIn(Arrays.asList(ACTIVE))) {
+            final Zone at = g.getZoneOf(c);
+            for (ReplacementEffect re : c.getReplacementEffects()) {
+                if (re.getMode() == ReplacementType.ProduceMana && re.zonesCheck(at)) {
+                    final String with = re.hasParam("ReplaceWith") ? c.getSVar(re.getParam("ReplaceWith")) : null;
+                    if (with == null || with.isEmpty() || with.contains("ReplaceAmount")
+                            || with.contains("ReplaceOnly") || re.hasParam("ManaAmount") || re.hasParam("ValidSA")) {
+                        return true;
+                    }
+                }
+            }
+            for (Trigger t : c.getTriggers()) {
+                final TriggerType m = t.getMode();
+                if ((m == TriggerType.TapsForMana || m == TriggerType.ManaAdded) && t.zonesCheck(at)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a trigger adds mana when `c` is tapped for mana by `p`, by the board's own reading of such
+     *  triggers. A source whose own mana may not be spent on a payment is still a source for it then. */
+    static boolean tapAdds(Game g, Player p, Card c) {
+        for (Card other : g.getCardsIn(Arrays.asList(ACTIVE))) {
+            final Zone at = g.getZoneOf(other);
+            for (Trigger t : other.getTriggers()) {
+                if (t.getMode() != TriggerType.TapsForMana || !t.zonesCheck(at)) {
+                    continue;
+                }
+                final String exec = t.getParam("Execute");
+                final String script = exec == null ? null : other.getSVar(exec);
+                if ((script == null || script.isEmpty() || script.contains("Mana"))
+                        && t.matchesValidParam("ValidCard", c) && t.matchesValidParam("Activator", p)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Keywords a spell may be given on the stack that change nothing of what it costs or how it is paid. */
@@ -991,6 +1107,10 @@ final class V2Check {
         if (shards.isEmpty() && out.room == 0) {
             return;
         }
+        if (stirs(b, sa)) {
+            out.open = "source:dormant";        // the option's own cost may turn a refused source on
+            return;
+        }
         if (b.computed || b.power) {
             for (CostPart part : base.getCostParts()) {
                 if (b.power ? !(part instanceof CostPartMana) && !(part instanceof CostTap) : !lowers(part)) {
@@ -1185,7 +1305,10 @@ final class V2Check {
                 }
                 once += s.units.get(k) * masks.length;
             }
-            if (once > 0 && s.taps) {
+            // what a trigger adds when the card is tapped for mana is not the ability's mana and carries none of
+            // its restrictions: it counts where the ability's own mana may not be spent on the option (Untaidake
+            // under Wild Growth; checker B's N7, 12-21)
+            if (s.taps) {
                 for (int c = 0; c < s.extra && u.size() < 4096; c++) {
                     u.add(ALL | (c < s.extraSnow ? SNOW : 0));
                 }
@@ -1368,7 +1491,7 @@ final class V2Check {
      *  still pay (`later`), for the sets of interface version 6, point 3. */
     static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used, boolean spent,
             Keys later, Set<Card> gone) {
-        if (b.wild != null || b.computed || b.power) {
+        if (b.wild != null || b.computed || b.power || stirs(b, sa)) {
             return true;
         }
         final List<ManaCostShard> shards = new ArrayList<>();

@@ -292,15 +292,23 @@ final class V2Asks {
     /** The attempt of a re-asked invocation was refused whole: its prefix is excluded from the attempts that
      *  follow. True where no answer is left that the engine has not refused, and nothing is asked again. */
     boolean refusedIn(Scope sc, String cb) {
+        return refusedIn(sc, cb, false);
+    }
+
+    /** The same, `last` where the caller asks no more after this refusal and its action is undone: the refused
+     *  attempt is then the outer scopes' last step, so their exclusion names it and not the choice before it,
+     *  which other answers here could still follow (Reverse Engineer's fifth stranding set; checker B's N4, 12-21).
+     *  Where this scope is exhausted no answer here stands, and the failure is the step before, as ever. */
+    boolean refusedIn(Scope sc, String cb, boolean last) {
         // the refused attempt's steps are on every scope outside this one too: they are taken off there, so an
         // outer exclusion holds the steps that stood and matches the replay that skips the refused attempt
         final int n = sc.ex.steps();
+        sc.ex.fail();
         for (V2Excl outer : scopes) {
-            if (outer != sc.ex) {
+            if (outer != sc.ex && (!last || sc.ex.exhausted)) {
                 outer.forget(n);
             }
         }
-        sc.ex.fail();
         if (sc.ex.exhausted) {
             count("exhausted:" + cb);
             return true;
