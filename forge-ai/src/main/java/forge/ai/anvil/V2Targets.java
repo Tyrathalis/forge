@@ -248,7 +248,19 @@ final class V2Targets {
                 final List<Object> added = new ArrayList<>();
                 String refused = null;
                 Card last = null;
-                for (int at : picks) {
+                List<Integer> order = picks;
+                if (sa.hasParam("MaxTotalTargetPower") || sa.hasParam("MaxTotalTargetCMC")) {
+                    // The engine checks a total as each target is added, so a set whose total holds is refused
+                    // in an order that passes the limit on the way (a negative power last). A set is a set: it is
+                    // added smallest first, where no running total passes the larger of the first and the whole
+                    // (O-181; Astra's review of the build, 3b).
+                    order = new ArrayList<>(picks);
+                    order.sort(java.util.Comparator.comparingInt(
+                            (Integer i) -> node.options.get(i) instanceof Card ? sa.hasParam("MaxTotalTargetPower")
+                                    ? ((Card) node.options.get(i)).getNetPower()
+                                    : ((Card) node.options.get(i)).getCMC() : 0));
+                }
+                for (int at : order) {
                     final Object o = node.options.get(at);
                     refused = node.stackOnly ? null : refuse(sa, tgt, added, o, last);
                     if (refused == null && !(o instanceof SpellAbility ? sa.getTargets().add((SpellAbility) o)

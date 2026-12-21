@@ -70,6 +70,12 @@ public final class PaymentTelemetry {
         // M11 mining-rung finding (m11-routing-probes-spec.md): 61% of
         // effect=true rows carried an empty sa string — host card + api
         // make the fallthrough row attributable. Record-only; no behavior.
+        Census.rec(g, p, "payManaCost", plainKey(sa, prompt, effect));
+    }
+
+    /** The key-values of the record's plain row: the row of every payment while the telemetry is off, which
+     *  v2's seat counts its loop by (interface version 6, point 7; v2 does not run with the telemetry on). */
+    public static Object[] plainKey(SpellAbility sa, String prompt, boolean effect) {
         String src = null;
         String api = null;
         try {
@@ -81,7 +87,6 @@ public final class PaymentTelemetry {
             }
         } catch (Exception ignored) {
         }
-        Census.rec(g, p, "payManaCost", "sa", Census.str(sa), "prompt", prompt,
-                "effect", effect, "src", src, "api", api);
+        return new Object[] {"sa", Census.str(sa), "prompt", prompt, "effect", effect, "src", src, "api", api};
     }
 }

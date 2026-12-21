@@ -233,6 +233,12 @@ public final class ChoiceDirective {
      *  generator's REC_OVERRIDES so the generated file stays logic-free. */
     public static void recPrevent(Game g, Player p, Cost cost, SpellAbility sa,
             boolean alreadyPaid, FCollectionView<Player> allPayers) {
+        Census.rec(g, p, "payCostToPreventEffect", preventKey(sa, alreadyPaid, allPayers));
+    }
+
+    /** The record's key-values of a prevention payment, which v2's seat counts its loop by too (interface
+     *  version 6, point 7). */
+    public static Object[] preventKey(SpellAbility sa, boolean alreadyPaid, FCollectionView<Player> allPayers) {
         String src = null;
         String api = null;
         try {
@@ -244,8 +250,7 @@ public final class ChoiceDirective {
             }
         } catch (Exception ignored) {
         }
-        Census.rec(g, p, "payCostToPreventEffect", "sa", Census.str(sa),
-                "src", src, "api", api,
-                "alreadyPaid", alreadyPaid, "allPayers", Census.sz(allPayers));
+        return new Object[] {"sa", Census.str(sa), "src", src, "api", api,
+                "alreadyPaid", alreadyPaid, "allPayers", Census.sz(allPayers)};
     }
 }

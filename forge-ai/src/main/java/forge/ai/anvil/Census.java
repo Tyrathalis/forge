@@ -114,6 +114,11 @@ public final class Census {
     // whether or not a census file is open (the guard is not telemetry).
     private static final int LOOP_TRIP = Integer.getInteger("anvil.loop.trip", 256);
 
+    /** The count of identical callbacks that caps a game. */
+    static int loopTrip() {
+        return LOOP_TRIP;
+    }
+
     private static final class LoopState {
         String lastKey;
         int n;
@@ -165,8 +170,8 @@ public final class Census {
      * A callback of a v2 seat, at its entry (interface version 6, point 7): counted as the stock seat counts it,
      * with CensusPlayerController's own key. The seat's heuristic is a CensusPlayerController, so a stock answer of
      * the same callback reaches loopCheck with the same key at once; that second count is skipped, and the stream
-     * of keys is the stock seat's. A probe (the listing's tests, the heuristic's test of a payment, the payment
-     * judge's plays) is counted as the stock seat counts its own probes.
+     * of keys is the stock seat's. A probe (the listing's tests, the heuristic's test of a payment) is counted
+     * as the stock seat counts its own probes; the payment judge's plays are not counted, since they are undone.
      */
     public static synchronized void entered(Game g, Player p, String method, Object... kv) {
         if (g == null || g.isGameOver() || g.isSimulationCopy() && !Obs.isLogging(g) && !SearchDirective.isCopy(g)) {
@@ -180,7 +185,10 @@ public final class Census {
     }
 
     private static void count(Game g, LoopState st, String method, String key) {
-        boolean probe = V2Probe.probing() || V2Judge.on();
+        if (V2Judge.on()) {
+            return;             // the judge's plays are undone and are no callbacks of the game's (O-187)
+        }
+        boolean probe = V2Probe.probing();
         if (key.equals(st.lastKey)) {
             st.n++;
             st.allProbe &= probe;

@@ -508,6 +508,14 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals("the charm's modes were asked inside the action", 1, inside.inner);
         AssertJUnit.assertEquals(before, state(game));
         AssertJUnit.assertFalse("a fault voids nothing", game.isGameOver());
+        // a refusal after a fault establishes no prefix (O-181): the charm stays open, and is closed whole, a
+        // truncation, at its third refusal
+        for (int n = 2; n <= 3; n++) {
+            final List<SpellAbility> again = offeredUnpayableCharm(c);
+            AssertJUnit.assertNotNull("refusal " + (n - 1) + " leaves the charm open", again);
+            AssertJUnit.assertFalse(c.playChosenSpellAbility(again.get(0)));
+            AssertJUnit.assertEquals(before, state(game));
+        }
         AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
         AssertJUnit.assertFalse(game.isGameOver());
     }

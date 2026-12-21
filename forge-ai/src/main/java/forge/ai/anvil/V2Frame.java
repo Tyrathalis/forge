@@ -254,7 +254,8 @@ public final class V2Frame {
         }
         sb.append("],\"caps\":{\"turn\":").append(g.getRules().getAnvilTurnCap())
                 .append(",\"windows\":").append(g.getRules().getAnvilWindowCap())
-                .append(",\"loop\":999,\"stack\":0},\"handover\":[],\"events\":true")
+                .append(",\"loop\":").append(Census.loopTrip())     // the stock seat's loop cap (point 7)
+                .append(",\"stack\":0},\"handover\":[],\"events\":true")
                 // the two settings of what a seat is asked (point 11); the parts of a cost are paid in the engine's order
                 .append(",\"asks\":{\"plain_taps\":").append(plainTaps).append(",\"cost_order\":false}");
         if (V2Stops.on()) {
@@ -595,7 +596,7 @@ public final class V2Frame {
      * of the three marks stood.
      */
     static synchronized void drop(Game g, Player p, int call, long from, String why) {
-        if (!on(g) || shut || from < 0) {
+        if (!on(g) || shut || from < 0 || V2Judge.on()) {      // the judge writes nothing (O-187)
             return;
         }
         flush();

@@ -1234,7 +1234,8 @@ final class V2Check {
             keyed.keySet().removeAll(gone);
             bend.removeAll(gone);
         }
-        for (List<Integer> group : groups) {
+        for (int gi = 0; gi < groups.size(); gi++) {
+            final List<Integer> group = groups.get(gi);
             final List<Integer> merged = new ArrayList<>();
             Card card = null;
             for (int i : group) {
@@ -1263,6 +1264,11 @@ final class V2Check {
                     reach++;
                 } else {
                     merged.set(0, merged.get(0) | key);
+                    if (gives[gi] == 0) {
+                        // its mana costs what it makes (Prophetic Prism), and the keyword's tap costs nothing
+                        // (O-197; Astra's review of the build, 1a)
+                        reach++;
+                    }
                 }
             }
             units.addAll(merged);
@@ -1291,6 +1297,23 @@ final class V2Check {
         if (filter != 0) {
             for (int i = 0; i < units.size(); i++) {
                 units.set(i, units.get(i) | filter);
+            }
+            // Mana that may not be spent on the option may be paid into the filter's X (Pit Automaton's for
+            // abilities, Rosheen Meanderer's for costs with X), and comes out as mana that may (O-197; Astra's
+            // review of the build, 1b and 1c). It was counted against sources' costs above too, which can only
+            // leave more open.
+            for (int i = 0; i < away && units.size() < 8192; i++) {
+                units.add(filter);
+                reach++;
+            }
+        }
+        // a permission to cast it with mana of any type, or of any colour (Tinybones' stash, Gonti): every unit
+        // may then pay any part (O-197; Astra's review of the build, 1e)
+        final forge.game.card.CardPlayOption play = sa.getMayPlayOption();
+        if (play != null && (play.isIgnoreManaCostType() || play.isIgnoreManaCostColor()
+                || play.isIgnoreSnowSourceManaCostColor())) {
+            for (int i = 0; i < units.size(); i++) {
+                units.set(i, units.get(i) | ALL);
             }
         }
         return reach;

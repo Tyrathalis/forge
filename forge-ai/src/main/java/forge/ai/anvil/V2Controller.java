@@ -429,6 +429,9 @@ public class V2Controller extends V2Base {
         a.opts.add(V2Opt.lit("pass"));
         for (V2Opt.Built b : opts) {
             a.opts.add(b.json());
+            if (b.way != null && b.way.costsCut) {
+                a.trunc = "optional_costs";     // the menu is not every combination (O-168; Astra's review, 5d)
+            }
         }
         int pick = 0;
         // A fixed stop: the ask is written with what it offered and answered with the pass, and the answerer is
@@ -861,14 +864,20 @@ public class V2Controller extends V2Base {
         String out = "refused";
         for (int k = 0; k < JUDGE_SEEDS; k++) {
             final V2Judge.Pick seeded = V2Judge.seeded(0x5eedL * 1000003L + k);
-            final V2Judge.Pick pick = !above ? seeded : a -> a.form.equals("number") && "X".equals(a.q)
-                    && a.boundHi >= 0 && a.boundHi + 1 <= a.hi ? List.of(a.boundHi + 1) : seeded.pick(a);
+            final boolean[] tried = {false};      // a value above the bound was answered (O-187)
+            final V2Judge.Pick pick = !above ? seeded : a -> {
+                if (a.form.equals("number") && "X".equals(a.q) && a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
+                    tried[0] = true;
+                    return List.of(a.boundHi + 1);
+                }
+                return seeded.pick(a);
+            };
             final String r = judge(opt, pick);
             if (r.equals("void")) {
                 return r;
             }
             if (r.equals("stood")) {
-                return above ? "x_above" : "stood";
+                return tried[0] ? "x_above" : "stood";
             }
             if (!r.equals("refused")) {
                 out = r;
@@ -1135,6 +1144,7 @@ public class V2Controller extends V2Base {
     @Override
     public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana,
             SpellAbility sa, String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        Census.entered(getGame(), getPlayer(), "payManaCost", PaymentTelemetry.plainKey(sa, prompt, effect));
         if (STOCK_PAY || !live()) {
             return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
         }
@@ -1471,7 +1481,10 @@ public class V2Controller extends V2Base {
     private static final boolean STOCK_PLAYS = STOCK.contains("plays");
     private static final boolean STOCK_DAMAGE = STOCK.contains("damage");
     /** The count of the seat's asks when it last said yes to a confirmation of an effect. */
-    private int confirmedAt = -1;
+    /** The resolving ability a yes to a play effect was given for, and the frame place of that yes: the play it
+     *  agreed to is not asked again, whatever asks come between (O-195; Astra's review of the build, 5c). */
+    private SpellAbility playConfirmed;
+    private long playConfirmedAt = -1;
 
     @Override
     public void playSpellAbilityNoStack(SpellAbility effectSA, boolean mayChoseNewTargets) {
@@ -1551,9 +1564,14 @@ public class V2Controller extends V2Base {
         if (STOCK_PLAYS || !live()) {
             return super.playSaFromPlayEffect(tgtSA);
         }
-        // the attempt begins at the yes: asked here, or by the effect just before (confirmAction)
-        long from = V2Frame.lastAsk(getGame()) + (confirmedAt == asks.puts ? 0 : 1);
-        if (confirmedAt != asks.puts) {
+        // the attempt begins at the yes: asked here, or by the play effect now resolving (confirmAction), with
+        // any ask between them (the half of a split card) part of the attempt
+        final SpellAbility resolving = getGame().getStack().getResolvingAbility();
+        final boolean agreed = playConfirmed != null && resolving != null
+                && playConfirmed.getRootAbility() == resolving.getRootAbility();
+        long from = agreed ? playConfirmedAt : V2Frame.lastAsk(getGame()) + 1;
+        playConfirmed = null;
+        if (!agreed) {
             final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(() -> super.playSaFromPlayEffect(tgtSA));
             final boolean yes = asks.decide("playSaFromPlayEffect(SpellAbility)", tgtSA, null, true, stock::get);
             if (stock.taken() || !yes) {
@@ -1583,8 +1601,14 @@ public class V2Controller extends V2Base {
                         new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
                 final List<Card> cards = V2Opt.sources(getGame(), p);
                 final V2Check.Board board = V2Check.board(getGame(), p, cards);
-                // the cost is read as written: where something in play changes costs, it is not known too dear
-                return board.reducers || V2Check.rest(board, sa, left.getUnpaidShards(), null);
+                // the cost is read as written: where something in play changes costs, or gives a spell a keyword
+                // once it is on the stack (Inspiring Statuary's improvise), it is not known too dear (O-197;
+                // Astra's review of the build, 1f). What the cost's own keywords may pay is counted.
+                if (board.reducers || board.stackGrant) {
+                    return true;
+                }
+                final V2Check.Keys keys = V2Check.keys(board, sa, sa.getHostCard(), cost.hasTapCost(), 0);
+                return V2Check.rest(board, sa, left.getUnpaidShards(), null, false, keys, null);
             } catch (RuntimeException e) {
                 return true;
             }
@@ -1614,6 +1638,8 @@ public class V2Controller extends V2Base {
     @Override
     public boolean payCostToPreventEffect(Cost cost, SpellAbility sa, boolean alreadyPaid,
             FCollectionView<Player> allPayers) {
+        Census.entered(getGame(), getPlayer(), "payCostToPreventEffect",
+                ChoiceDirective.preventKey(sa, alreadyPaid, allPayers));
         if (STOCK_PLAYS || !live()) {
             return super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
         }
@@ -1703,7 +1729,10 @@ public class V2Controller extends V2Base {
         }
         final boolean yes = asks.confirmAction(sa, mode,
                 () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
-        confirmedAt = yes ? asks.puts : -1;
+        if (yes && sa != null && sa.getApi() == forge.game.ability.ApiType.Play) {
+            playConfirmed = sa;
+            playConfirmedAt = V2Frame.lastAsk(getGame());
+        }
         return yes;
     }
 

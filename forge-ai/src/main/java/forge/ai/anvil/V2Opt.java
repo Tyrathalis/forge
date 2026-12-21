@@ -142,6 +142,8 @@ final class V2Opt {
         int add = -1;
         int adds;
         List<OptionalCost> optional = new ArrayList<>();
+        /** Its optional costs were more than the listing builds, so only none and all are offered (O-168). */
+        boolean costsCut;
     }
 
     static final class Built {
@@ -572,12 +574,14 @@ final class V2Opt {
             int n = costs.size();
             int from = 0;
             int to = 1 << n;
-            if (n > MAX_OPTIONAL) {
+            final boolean cut = n > MAX_OPTIONAL;
+            if (cut) {
                 V2Frame.count(g, "optional_costs_capped");
                 from = (1 << n) - 1;       // none, and all
             }
             for (int mask = 0; mask < to; mask = mask == 0 && from > 0 ? from : mask + 1) {
                 Way w = new Way();
+                w.costsCut = cut;
                 w.base = base;
                 w.add = at;
                 w.adds = adds.size();

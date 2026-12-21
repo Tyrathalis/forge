@@ -77,7 +77,7 @@ public class V2FaceDownTest extends V2SeatFixture {
         AssertJUnit.assertTrue(stack, stack.contains("\"pt\":[2,2],\"ty\":[\"Creature\"]"));
         final String last = records("dec").get(records("dec").size() - 1);
         AssertJUnit.assertTrue(last, last.contains("\"z\":\"battlefield\",\"c\":" + seat
-                + ",\"sick\":1,\"fd\":1,\"pt\":[2,2],\"ty\":[\"Creature\"]}"));
+                + ",\"sick\":1,\"fd\":1,\"pt\":[2,2],\"ty\":[\"Creature\"],\"col\":[],\"kw\":[]}"));
         AssertJUnit.assertTrue(noStock(game).get("face_key") > 0);
     }
 
@@ -112,7 +112,7 @@ public class V2FaceDownTest extends V2SeatFixture {
         final Game game = initAndCreateGame();
         castFaceDown(game, seatOf(game), "Alley Assailant");
         final String last = records("dec").get(records("dec").size() - 1);
-        AssertJUnit.assertTrue(last, last.contains("\"fd\":1,\"pt\":[2,2],\"ty\":[\"Creature\"],\"kw\":[\"Ward:2\"]"));
+        AssertJUnit.assertTrue(last, last.contains("\"fd\":1,\"pt\":[2,2],\"ty\":[\"Creature\"],\"col\":[],\"kw\":[\"Ward:2\"]"));
     }
 
     @Test

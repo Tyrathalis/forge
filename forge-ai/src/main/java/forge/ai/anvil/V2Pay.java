@@ -532,24 +532,22 @@ final class V2Pay {
         if (chosen.getApi() == forge.game.ability.ApiType.ManaReflected) {
             // A reflected land (Reflecting Pool, Cactus Preserve) makes no colour by its own script, so the engine's
             // menu was every type it can reflect, those the payment cannot use among them, and a colour so picked
-            // was wasted (O-189). The menu is cut to the reflected colours the payment can use; where it can use
-            // only colourless the engine's own menu stands, and where it can use nothing the land is closed for
-            // this payment (interface version 6, point 6).
+            // was wasted (O-189). The menu is cut to the reflected types the payment can use (interface version 6,
+            // point 6), and never below them: any type pays a generic part, and colourless is a type of its own
+            // (ManaAtom.COLORLESS; MagicColor.COLORLESS is 0, which no test can find, O-197). Where colourless is
+            // among the usable types the engine's own menu stands, since a colour set cannot name it; where the
+            // payment can use nothing the land reflects, the land is closed for this payment.
             int reflect = 0;
             for (String name : forge.game.card.CardUtil.getReflectableManaColors(chosen)) {
-                reflect |= MagicColor.fromName(name);
+                reflect |= MagicColor.Constant.COLORLESS.equals(name) ? ManaAtom.COLORLESS : MagicColor.fromName(name);
             }
-            final int usable = (0 == needed ? canUse : needed) & 0xFF;
-            final int colours = reflect & usable & MagicColor.ALL_COLORS;
-            if (colours != 0) {
-                produced = colours;
-            } else if ((reflect & MagicColor.COLORLESS) != 0
-                    && ((usable & MagicColor.COLORLESS) != 0 || (canUse & ManaAtom.GENERIC) != 0)) {
-                produced = 0;
-            } else {
+            final int usable = (canUse & ManaAtom.GENERIC) != 0 ? reflect
+                    : reflect & (needed | canUse) & (MagicColor.ALL_COLORS | ManaAtom.COLORLESS);
+            if (usable == 0) {
                 V2Frame.count(seat.getGame(), "pay_reflect_none");
                 return "reflect_none";
             }
+            produced = (usable & ManaAtom.COLORLESS) != 0 ? 0 : usable;
         }
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
         if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
@@ -635,10 +633,14 @@ final class V2Pay {
                     } catch (V2Asks.StepFault e) {
                         return fault(asks, CONVOKE, e, stock);
                     }
-                    if (sets == null || sets.none() || !strands(seat, g, p, sa, manaCost, chosen, artifacts, stage)) {
+                    // A member that would pay nothing is not tapped, so such a set is not the set applied: it is
+                    // refused at the ask as a stranding set is (O-195; Astra's review of the build, 5a).
+                    final boolean idle = !everyMemberPays(chosen, 0, new ManaCostBeingPaid(manaCost), artifacts);
+                    if (!idle && (sets == null || sets.none()
+                            || !strands(seat, g, p, sa, manaCost, chosen, artifacts, stage))) {
                         break;
                     }
-                    asks.count("set_strands");
+                    asks.count(idle ? "set_idle" : "set_strands");
                     if (!seat.marked()) {
                         break;      // no action to undo: the set stands as chosen, as version 5 had it
                     }
@@ -650,14 +652,25 @@ final class V2Pay {
             }
         }
         final ManaCostBeingPaid left = new ManaCostBeingPaid(manaCost);
-        for (Card c : chosen) {
+        for (int i = 0; i < chosen.size(); i++) {
+            final Card c = chosen.get(i);
             byte color;
             if (artifacts) {
                 color = ManaCostShard.COLORLESS.getColorMask();
             } else {
                 ColorSet colors = c.getColor();
                 if (colors.isMulticolor()) {
-                    colors = ColorSet.fromMask(colors.getColor() & left.getUnpaidColors());
+                    // the colours that leave every later member something to pay (O-195)
+                    byte keep = 0;
+                    for (MagicColor.Color col : ColorSet.fromMask(colors.getColor() & left.getUnpaidColors())) {
+                        final byte one = col.getColorMask();
+                        final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
+                        if (after.payManaViaConvoke(one) != null
+                                && everyMemberPays(chosen, i + 1, after, false)) {
+                            keep |= one;
+                        }
+                    }
+                    colors = ColorSet.fromMask(keep != 0 ? keep : colors.getColor() & left.getUnpaidColors());
                 }
                 color = colors.isMulticolor()
                         ? seat.chooseColorAllowColorless("Convoke " + c + " for which color?", c, colors)
@@ -671,6 +684,30 @@ final class V2Pay {
             out.put(c, shard);
         }
         return out;
+    }
+
+    /** Whether the members of `set` from `from` on can each pay a part of `left`, in the set's order and as the
+     *  engine applies a convoke or an improvise: a card of one colour pays that colour or a generic part, and a card
+     *  of several pays one of the colours still unpaid. */
+    static boolean everyMemberPays(List<Card> set, int from, ManaCostBeingPaid left, boolean artifacts) {
+        if (from >= set.size()) {
+            return true;
+        }
+        final Card c = set.get(from);
+        final ColorSet colors = artifacts ? null : c.getColor();
+        if (artifacts || !colors.isMulticolor()) {
+            final byte color = artifacts ? ManaCostShard.COLORLESS.getColorMask() : colors.getColor();
+            final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
+            return after.payManaViaConvoke(color) != null && everyMemberPays(set, from + 1, after, false);
+        }
+        for (MagicColor.Color col : ColorSet.fromMask(colors.getColor() & left.getUnpaidColors())) {
+            final byte one = col.getColorMask();
+            final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
+            if (after.payManaViaConvoke(one) != null && everyMemberPays(set, from + 1, after, false)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** What a keyword's set may hold (interface version 6, point 3): the cards some completion holds, and the

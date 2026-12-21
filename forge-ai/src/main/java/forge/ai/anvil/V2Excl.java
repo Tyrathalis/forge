@@ -29,6 +29,9 @@ final class V2Excl {
     static final long CAP = 1L << 16;
 
     /** One ask of a path. */
+    /** A refusal no prefix is established for: {@link #fail} after a fault. */
+    static final String UNATTRIBUTED = "?";
+
     static final class Step {
         /** What the ask was ({@link #id}). */
         final String id;
@@ -40,13 +43,20 @@ final class V2Excl {
         final long total;
         /** Its place in the frame; -1 where it was not written. */
         final long s;
+        /** It came to a fault: the heuristic answered it, or nothing did. */
+        final boolean fault;
 
         Step(String id, List<Integer> ans, boolean choice, long total, long s) {
+            this(id, ans, choice, total, s, false);
+        }
+
+        Step(String id, List<Integer> ans, boolean choice, long total, long s, boolean fault) {
             this.id = id;
             this.ans = ans;
             this.choice = choice;
             this.total = total;
             this.s = s;
+            this.fault = fault;
         }
     }
 
@@ -72,8 +82,11 @@ final class V2Excl {
 
     /** What an ask is, for a match: its callback, step, form and the shape of its menu. */
     static String id(V2Ask a) {
+        // What the ask is about is part of its place: a colour or a division asked for one card is not the same
+        // ask for another, whatever order the cards were picked in (O-181).
         return a.cb + "|" + a.step + "|" + a.form + "|"
-                + (a.form.equals("number") ? a.lo + ".." + a.hi : a.opts.size() + ":" + a.min + ".." + a.max);
+                + (a.form.equals("number") ? a.lo + ".." + a.hi : a.opts.size() + ":" + a.min + ".." + a.max)
+                + "|" + a.q + "|" + a.subj + "|" + (a.host == null ? "" : a.host.getId()) + "|" + a.ak;
     }
 
     /** An attempt begins: its path is empty. */
@@ -126,7 +139,7 @@ final class V2Excl {
             return;
         }
         path.add(new Step(id(a), ans == null ? null : a.form.equals("number") ? ans : a.canon(ans), choice,
-                a.total(CAP), s));
+                a.total(CAP), s, "fault".equals(a.by)));
     }
 
     /** The attempt was refused: the path up to its last choice is excluded. Returns the ask the failure is
@@ -136,6 +149,17 @@ final class V2Excl {
             return null;
         }
         int j = lastChoice(path, path.size() - 1);
+        for (int i = j + 1; i < path.size(); i++) {
+            if (path.get(i).fault) {
+                // A fault after the last choice establishes nothing: the heuristic's answer, or none, may be what
+                // the engine refused, and an answer the seat could give may stand (O-181; Astra's review of the
+                // build, 3a). Nothing is excluded, and the refusal counts toward the option's closure as a
+                // truncation.
+                refused++;
+                last = UNATTRIBUTED;
+                return null;
+            }
+        }
         if (j < 0) {
             exhausted = true;
             last = "";
@@ -150,6 +174,11 @@ final class V2Excl {
 
     /** A refusal the run an oracle follows saw ({@link #last}), applied as {@link #fail} applied it. */
     void replay(String refusal) {
+        if (UNATTRIBUTED.equals(refusal)) {
+            refused++;
+            last = refusal;
+            return;
+        }
         if (refusal == null || refusal.isEmpty()) {
             exhausted = true;
             last = "";

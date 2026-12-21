@@ -64,7 +64,7 @@ public class V2ChangedTest extends V2SeatFixture {
         final Card plains = addCard("Plains", p);
         final String e = entity(board(game, p, new Script()), plains);
         AssertJUnit.assertTrue(e, e.contains("\"pt\":[2,2],\"ty\":[\"Basic\",\"Creature\",\"Land\",\"Plains\"]"));
-        AssertJUnit.assertFalse("a plains is colourless: " + e, e.contains("\"col\""));
+        AssertJUnit.assertTrue("a plains is colourless, and says so: " + e, e.contains("\"col\":[]"));
     }
 
     @Test
@@ -84,8 +84,7 @@ public class V2ChangedTest extends V2SeatFixture {
         addCard("Darkest Hour", oppOf(game));
         final Card bear = ready("Grizzly Bears", p);
         final String e = entity(board(game, p, new Script()), bear);
-        AssertJUnit.assertTrue(e, e.contains("\"ty\":[\"Bear\",\"Creature\"],\"col\":[\"B\"]"));
-        AssertJUnit.assertFalse(e, e.contains("\"kw\""));
+        AssertJUnit.assertTrue(e, e.contains("\"ty\":[\"Bear\",\"Creature\"],\"col\":[\"B\"],\"kw\":[]"));
     }
 
     @Test
@@ -131,6 +130,6 @@ public class V2ChangedTest extends V2SeatFixture {
         final Card bear = ready("Grizzly Bears", p);
         bear.turnFaceDown(true);
         final String e = entity(board(game, p, new Script()), bear);
-        AssertJUnit.assertTrue(e, e.contains("\"fd\":1,\"pt\":[2,2],\"ty\":[\"Creature\"]}"));
+        AssertJUnit.assertTrue(e, e.contains("\"fd\":1,\"pt\":[2,2],\"ty\":[\"Creature\"],\"col\":[],\"kw\":[]}"));
     }
 }

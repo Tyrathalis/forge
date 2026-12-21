@@ -7,7 +7,6 @@ import java.util.Map;
 
 import com.google.common.collect.Multiset;
 
-import forge.card.MagicColor;
 import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.card.Card;
@@ -78,8 +77,10 @@ final class V2Snap {
             }
             counters(sb, p.getCounters());
             boolean any = false;
-            for (int c = 0; c < MagicColor.WUBRGC.length; c++) {
-                int n = p.getManaPool().getAmountOfColor(MagicColor.WUBRGC[c]);
+            // The pool is indexed by mana type, colourless its own (ManaAtom.COLORLESS); MagicColor's colourless is
+            // 0 and finds nothing (O-197).
+            for (int c = 0; c < forge.card.mana.ManaAtom.MANATYPES.length; c++) {
+                int n = p.getManaPool().getAmountOfColor(forge.card.mana.ManaAtom.MANATYPES[c]);
                 if (n > 0) {
                     sb.append(any ? "," : ",\"mana\":{").append('"').append(MANA_KEYS[c]).append("\":").append(n);
                     any = true;
@@ -298,8 +299,10 @@ final class V2Snap {
         }
         if (fdPublic) {
             faceDown(sb, c);
-        } else if (!fd && !hidden && changed(c)) {
-            faceDown(sb, c);                // a face-up card an effect changed (version 6, point 4, O-196)
+        } else if (!fd && !hidden && (changed(c) || c.getName().isEmpty())) {
+            // a face-up card an effect changed (version 6, point 4, O-196), or one with no name and so no row
+            // of the card table, such as a copy of a face-down creature
+            faceDown(sb, c);
         }
         if (!hidden) {
             counters(sb, c.getCounters());
@@ -349,16 +352,10 @@ final class V2Snap {
      * face-down Yedora that is a Forest is a Forest; a disguised card has ward. Written in sorted order.
      */
     private static void faceDown(StringBuilder sb, Card c) {
-        List<String> ty = types(c.getType());
-        list(sb, "ty", ty);
-        List<String> col = colours(c.getColor());
-        if (!col.isEmpty()) {
-            list(sb, "col", col);
-        }
-        List<String> kw = keywords(c.getKeywords());
-        if (!kw.isEmpty()) {
-            list(sb, "kw", kw);
-        }
+        // all three, an empty list included: a card that lost every colour or keyword says so (O-196)
+        list(sb, "ty", types(c.getType()));
+        list(sb, "col", colours(c.getColor()));
+        list(sb, "kw", keywords(c.getKeywords()));
     }
 
     /**
