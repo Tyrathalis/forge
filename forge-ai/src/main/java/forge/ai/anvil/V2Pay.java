@@ -600,6 +600,16 @@ final class V2Pay {
                             // the mana that came of the pick, its triggers' among it (Wild Growth on a land)
                             final java.util.Set<Mana> came = manaNow(pool, sa);
                             came.removeAll(had);
+                            // not the mana another card's ability made as the seat paid this pick's own cost: what
+                            // is left of it came of that source, which the seat is offered (Rakdos Carnarium's {B}
+                            // beside Arena of Glory)
+                            final Card picked0 = o.ma.getHostCard();
+                            came.removeIf(m -> {
+                                final forge.game.spellability.AbilityManaPart part = m.getManaAbility();
+                                final SpellAbility from = part == null ? null : part.getSourceSA();
+                                return from != null && from.getRootAbility().isActivatedAbility()
+                                        && from.getHostCard() != picked0;
+                            });
                             pending.add(new Object[] {cutWhat, came});
                         }
                         for (Mana m : cutColours) {

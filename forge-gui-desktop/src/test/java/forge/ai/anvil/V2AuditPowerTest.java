@@ -317,6 +317,23 @@ public class V2AuditPowerTest extends V2SeatFixture {
         paid("Llanowar Elves by Untaidake under Wild Growth", audit(game, p, elves, null));
     }
 
+    /** Arena of Glory ({R}, {T}, exert: {R}{R}) cannot pay Duress's {B}. A wide play picks it, pays its {R} from
+     *  Rakdos Carnarium's {B}{R}, and the {B} left over pays the spell: that mana came of the Carnarium, a source
+     *  the seat is offered, and the Arena's cut does not stand (the smoke of 12-21 on `forge-b1-v6j.jar`). */
+    @Test
+    public void manaLeftOfASourcesOwnCostIsNotTheSourcesMana() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Arena of Glory", p);
+        ready("Rakdos Carnarium", p);
+        final Card duress = addCardToZone("Duress", p, ZoneType.Hand);
+        settle(game);
+        final Map<String, Integer> n = audit(game, p, duress, null);
+        passed("Duress by the Carnarium beside Arena of Glory", n);
+        AssertJUnit.assertTrue("the Arena was tried as a cut of the eligibility test: " + n,
+                at(n, "cut_tried:pay_elig") > 0);
+    }
+
     // ------------------------------------------------------------------
     // the deeper audit's three lines, which were the instrument's (checker A's J1)
 
