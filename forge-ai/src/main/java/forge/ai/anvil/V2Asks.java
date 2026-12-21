@@ -1517,6 +1517,18 @@ final class V2Asks {
         return out;
     }
 
+    /** A list in the opposite order, as a new list; null for null. */
+    static <T> List<T> turned(List<T> l) {
+        if (l == null) {
+            return null;
+        }
+        final List<T> out = new ArrayList<>(l);
+        java.util.Collections.reverse(out);
+        return out;
+    }
+
+    /** The order simultaneous abilities are put on the stack in, as the answer's convention has it on every seat:
+     *  the first item of the answer resolves first (registry O-202). */
     List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs, Supplier<List<SpellAbility>> stock) {
         String obs = obs();
         List<SpellAbility> opts = new ArrayList<>(activePlayerSAs);

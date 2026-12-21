@@ -660,7 +660,11 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.orderSimultaneousSa(activePlayerSAs);
         }
-        return asks.orderSimultaneousSa(activePlayerSAs, () -> super.orderSimultaneousSa(activePlayerSAs));
+        // The ask's answer is v2's convention, the person's controller's: its first item resolves first. The
+        // heuristic's list is pushed as it stands, so its first item resolves last: it is written turned round,
+        // and turned back for the heuristic's own push (registry O-202; the user, 12-21).
+        return V2Asks.turned(asks.orderSimultaneousSa(activePlayerSAs,
+                () -> V2Asks.turned(super.orderSimultaneousSa(activePlayerSAs))));
     }
 
     @Override

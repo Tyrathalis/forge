@@ -485,6 +485,19 @@ abstract class V2Base extends PlayerController {
         return stock("chooseNumber(SpellAbility,String,int,int)", () -> ai().chooseNumber(sa, title, min, max));
     }
 
+    // The overloads with a map of parameters: the engine's default sends each to the overload without one, which
+    // on v2's seat is the seat's own ask, so a fault's stock answer asked a second time (registry O-203; checker
+    // B's N3, 12-21). The heuristic's own are called here.
+    @Override
+    public int chooseNumber(SpellAbility sa, String title, int min, int max, Map<String, Object> params) {
+        return stock("chooseNumber(SpellAbility,String,int,int,Map)", () -> ai().chooseNumber(sa, title, min, max, params));
+    }
+
+    @Override
+    public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType kindOfChoice, Map<String, Object> params) {
+        return stock("chooseBinary(SpellAbility,String,BinaryChoiceType,Map)", () -> ai().chooseBinary(sa, question, kindOfChoice, params));
+    }
+
     @Override
     public int chooseNumber(SpellAbility sa, String title, List<Integer> values, Player relatedPlayer) {
         return stock("chooseNumber(SpellAbility,String,List,Player)", () -> ai().chooseNumber(sa, title, values, relatedPlayer));

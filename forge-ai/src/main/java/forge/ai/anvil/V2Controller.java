@@ -1564,8 +1564,25 @@ public class V2Controller extends V2Base {
             return super.chooseCardsForZoneChange(destination, origin, sa, fetchList, min, max, delayedReveal,
                     selectPrompt, decider);
         }
-        final V2Asks.Once<List<Card>> stock = new V2Asks.Once<>(() -> super.chooseCardsForZoneChange(destination,
-                origin, sa, fetchList, min, max, delayedReveal, selectPrompt, decider));
+        // The heuristic has no answer for several cards at once (its method returns null, and the engine asks it
+        // for one card at a time): at a fault its answer is its single picks, one after another, as the engine
+        // would have asked them (registry O-203; checker B's N2, 12-21)
+        final V2Asks.Once<List<Card>> stock = new V2Asks.Once<>(() -> stock(
+                "chooseCardsForZoneChange(ZoneType,List,SpellAbility,CardCollection,int,int,DelayedReveal,String,Player)",
+                () -> {
+                    final CardCollection left = new CardCollection(fetchList);
+                    final List<Card> out = new ArrayList<>();
+                    while (out.size() < max && !left.isEmpty()) {
+                        final Card c = ai().chooseSingleCardForZoneChange(destination, origin, sa, left,
+                                out.isEmpty() ? delayedReveal : null, selectPrompt, out.size() >= min, decider);
+                        if (c == null) {
+                            break;
+                        }
+                        out.add(c);
+                        left.remove(c);
+                    }
+                    return out;
+                }));
         final List<Card> picked = asks.set(
                 "chooseCardsForZoneChange(ZoneType,List,SpellAbility,CardCollection,int,int,DelayedReveal,String,Player)",
                 null, asks.obs(fetchList, delayedReveal), V2Asks.<Card>list(fetchList), min, max, sa, null, false,
@@ -2373,7 +2390,10 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.orderSimultaneousSa(activePlayerSAs);
         }
-        return asks.orderSimultaneousSa(activePlayerSAs, () -> super.orderSimultaneousSa(activePlayerSAs));
+        // the answer's first item resolves first; at a fault the heuristic's list, whose first item resolves last
+        // under its own push, is turned round for the push below (registry O-202)
+        return asks.orderSimultaneousSa(activePlayerSAs,
+                () -> V2Asks.turned(super.orderSimultaneousSa(activePlayerSAs)));
     }
 
     @Override
