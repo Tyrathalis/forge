@@ -465,9 +465,6 @@ final class V2Pay {
                 try {
                     o = opts.get(asks.step(a).get(0));
                     picked = V2Frame.lastAsk(g);
-                    if (o.cut) {
-                        V2Judge.cut("pay_source:" + a.opts.get(opts.indexOf(o)) + " need " + a.need);
-                    }
                 } catch (V2Asks.StepFault e) {
                     if (asks.lost()) {
                         return settle(p, sa, life, effect, asks.voided(() -> rest.getAsBoolean()));
@@ -499,6 +496,11 @@ final class V2Pay {
                     }
                 }
                 final boolean moved = cost.getUnpaidShards().size() < before || pool.totalMana() != floating;
+                if (o.cut && moved) {
+                    // the audit of the cuts: a cut pick counts where it stood; one the engine refused (a filter
+                    // land whose own {1} only its own tap could pay) took nothing the bound kept from the seat
+                    V2Judge.cut("pay_source:" + a.opts.get(opts.indexOf(o)) + " need " + a.need);
+                }
                 if (!moved && o.kind == 'a') {
                     shut.add(o.ma);
                     V2Frame.count(g, "pay_source_refused");

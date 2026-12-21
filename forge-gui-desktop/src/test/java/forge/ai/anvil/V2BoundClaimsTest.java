@@ -319,4 +319,31 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         plays.addAll(walkCuts(seat, opt, Map.of("X", 3)));
         cutsSound("Stonecoil Serpent", plays);
     }
+
+    /** The audit's 19 lines of 12-21 (O-197): a land with {T}: Add {C} and {1}, {T}: Add one mana of any color (Capital
+     *  City), alone, for a cost of {1} (Sol Ring). The bound cuts the second ability, and rightly: its own {1} can be
+     *  paid only by the same land's tap, so the engine refuses it, and the play stands on {C}. The audit counted the
+     *  pick before the engine answered it; a cut counts now where the pick stood. Two plays (the filter, then {C};
+     *  {C} alone), no cut taken, both stood. */
+    @Test
+    public void aFilterLandsSecondAbilityCutForItsLastGeneric() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        ready("Capital City", p);
+        final Card ring = addCardToZone("Sol Ring", p, ZoneType.Hand);
+        final V2Controller seat = seat(game);
+        final V2Opt.Built opt = V2ReviewCheckCTest.option(game, p, ring);
+        final String asked = String.valueOf(V2BoundTest.asked(seat, opt, new HashMap<>(), null));
+        say("Capital City asks with the bounds on: " + asked);
+        AssertJUnit.assertFalse("the bound offers the filter ability", asked.contains("one mana of any color"));
+        final List<String[]> plays = walkCuts(seat, opt, new HashMap<>());
+        final StringBuilder sb = new StringBuilder();
+        for (final String[] pl : plays) {
+            sb.append(pl[0]).append(" -> ").append(pl[1]).append("; ");
+            AssertJUnit.assertNull("a refused pick counted as a cut: " + pl[0], pl[0]);
+            AssertJUnit.assertEquals("a play of the walk did not stand", "stood", pl[1]);
+        }
+        say("Capital City: " + sb);
+        AssertJUnit.assertEquals("the walk did not try the filter ability", 2, plays.size());
+    }
 }
