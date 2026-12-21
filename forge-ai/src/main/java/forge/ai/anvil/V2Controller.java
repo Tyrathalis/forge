@@ -453,6 +453,10 @@ public class V2Controller extends V2Base {
                 a.by = "fault";
                 a.why = answerer.fault() == null ? "invalid_reply" : answerer.fault();
                 pick = stockPriority(g, p, opts, a.why);
+                // the heuristic draws from the game's random stream, which an undo does not put back: the window
+                // is stamped after it, so a refusal that follows keeps the window's exclusions (Neon's review of
+                // the build, N11)
+                stamp = stamp(g);
             }
         }
         V2Frame.answer(g, s, a, List.of(pick), null);
@@ -911,6 +915,7 @@ public class V2Controller extends V2Base {
         }
         Object tracker = V2Frame.mark(g);
         Object ans = answerer.save();
+        final Object loop = Census.saveLoop(g);     // what the play's callbacks count is undone with it (N15)
         String out;
         V2Judge.enter(free);
         asks.judge = pick;
@@ -946,6 +951,7 @@ public class V2Controller extends V2Base {
         boolean clean = AnvilUndo.undo(mark);
         V2Frame.afterUndo(g, tracker);
         answerer.restore(ans);
+        Census.restoreLoop(g, loop);
         if (!clean) {
             count("undo_void");
             g.setAnvilCapReason("undo_void");

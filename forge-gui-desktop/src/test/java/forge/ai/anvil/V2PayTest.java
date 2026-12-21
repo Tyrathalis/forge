@@ -180,51 +180,48 @@ public class V2PayTest extends V2SeatFixture {
                 + " counters " + n + script.dump(), stands || !blueOffered);
     }
 
-    /** What the two cases above come to when the wrong pick is made: the payment reaches no source inside the
-     *  action, the action is undone whole, its option is closed and the seat is asked again without it
-     *  (case 13). */
+    /** What the case above comes to when the wrong pick is made (Rigo, two Plains and an Island, the payment not
+     *  reading ahead): the engine puts the second Plains' white on {W/U}, the Island cannot pay {G/W}, the payment
+     *  reaches no source inside the action, and the action is undone whole. The refused pick is excluded, the seat
+     *  is asked again with the cast still open, and the cast stands (case 13; interface version 6, point 1). This
+     *  replaces a test that was skipped once its board no longer dead-ended (Neon's review of the build, N25). */
     @Test
-    public void aPaymentThatDeadEndsInsideAnActionIsUndoneAndItsOptionClosed() {
+    public void aPaymentThatDeadEndsInsideAnActionIsUndoneAndRetriedWithoutTheRefusedPick() {
         V2Pay.ahead = false;     // the pick that strands the rest is offered, as before the payment read ahead
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Card birds = ready("Birds of Paradise", p);
+        final List<Card> plains = addCards("Plains", 2, p);
         final Card island = addCard("Island", p);
-        final Card goblin = addCardToZone("Goblin Electromancer", p, ZoneType.Hand);
-        final Script script = new Script().play(goblin).play(goblin);
-        script.on("payManaCost", "source", a -> has(a.opts, e(birds)) ? picks(a, e(birds)) : null);
-        script.on("chooseColor", null, a -> has(a.opts, "\"sy\":\"U\"") ? picks(a, "\"sy\":\"U\"") : null);
-        final V2Controller c = sit(game, p, script);
+        final Card rigo = addCardToZone("Rigo, Streetwise Mentor", p, ZoneType.Hand);
+        final Script script = new Script().play(rigo).play(rigo);
+        final int[] excluded = {0};
+        script.on("payManaCost", "source", a -> {
+            excluded[0] += a.out.size();
+            for (final Card c : plains) {
+                final int at = find(a.opts, e(c));
+                if (at >= 0 && !a.out.contains(List.of(at))) {
+                    return List.of(at);
+                }
+            }
+            final int at = find(a.opts, e(island));
+            return at >= 0 && !a.out.contains(List.of(at)) ? List.of(at) : null;
+        });
+        sit(game, p, script);
         frame(game);
-        final String before = state(game);
-        final String statics = AnvilUndo.staticsText();
         round(game);
-
-        if (zone(game, goblin) == ZoneType.Stack) {
-            throw new org.testng.SkipException("the wrong colour is no longer offered, or the payment recovers");
-        }
-        AssertJUnit.assertEquals(before, state(game));
-        AssertJUnit.assertEquals(statics, AnvilUndo.staticsText());
-        AssertJUnit.assertFalse(birds.isTapped() || island.isTapped());
-        AssertJUnit.assertEquals(0, p.getManaPool().totalMana());
-        AssertJUnit.assertSame(c, p.getController());
-        AssertJUnit.assertEquals("one undo mark" + dumpDecs(), 1, marks("undo").size());
-        AssertJUnit.assertEquals(0, marks("commit").size());
-        // the seat was asked again, and the cast was not among what it was offered: the script's second play of the
-        // same card found no option, and the only priority ask put to it is the first
-        int priority = 0;
-        for (final Seen s : script.seen) {
-            priority += s.priority ? 1 : 0;
-        }
-        AssertJUnit.assertEquals("the second priority ask held the pass alone and was not put" + script.dump(), 1,
-                priority);
-        final List<String> asks = records("dec");
-        final String last = asks.get(asks.size() - 1);
-        AssertJUnit.assertTrue("the ask after the undo is the pass alone: " + new Dec(last).line,
-                last.contains("\"skip\":\"pass_only\"") && !last.contains(e(goblin) + "}"));
         final Map<String, Integer> n = noStock(game);
-        AssertJUnit.assertEquals(n.toString(), Integer.valueOf(1), n.get("pay_dead_end"));
+        AssertJUnit.assertEquals("the first payment dead-ends: " + n + script.dump(), Integer.valueOf(1),
+                n.get("pay_dead_end"));
         AssertJUnit.assertEquals(n.toString(), Integer.valueOf(1), n.get("undo"));
+        AssertJUnit.assertEquals("one undo mark" + dumpDecs(), 1, marks("undo").size());
+        // at the retry the excluded Plains leaves the Island alone: that ask is forced, and the frame holds it
+        boolean out = false;
+        for (final String l : records("dec")) {
+            out |= l.contains("\"cb\":\"payManaCost") && l.contains("\"out\":[");
+        }
+        AssertJUnit.assertTrue("the refused pick is excluded at the retry" + dumpDecs(), out);
+        AssertJUnit.assertTrue(island.isTapped());
+        AssertJUnit.assertEquals("the retried cast stands" + script.dump(), ZoneType.Stack, zone(game, rigo));
         assertCallsConsistent();
     }
 

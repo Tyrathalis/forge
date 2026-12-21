@@ -151,19 +151,56 @@ public final class Census {
     }
 
     private static void loopCheck(Game g, Player p, String method, Object... kv) {
-        if (g == null || g.isGameOver()) {
+        if (g == null || g.isGameOver() || QUIET.get()[0] > 0) {
             return;
         }
         String key = loopKey(p, method, kv);
         LoopState st = loops.computeIfAbsent(g, x -> new LoopState());
-        if (st.skip != null) {
-            boolean again = key.equals(st.skip);
+        // the skip waits for its own key: a callback the heuristic makes inside it is counted and leaves it
+        // (Neon's review of the build, N13)
+        if (key.equals(st.skip)) {
             st.skip = null;
-            if (again) {
-                return;
-            }
+            return;
         }
         count(g, st, method, key);
+    }
+
+    /** Callbacks this thread makes that the stock seat would not: the recorded heuristic seat's listing (Neon's
+     *  review of the build, N12). Counted nowhere. */
+    private static final ThreadLocal<int[]> QUIET = ThreadLocal.withInitial(() -> new int[1]);
+
+    public static void enterQuiet() {
+        QUIET.get()[0]++;
+    }
+
+    public static void exitQuiet() {
+        QUIET.get()[0]--;
+    }
+
+    /** The game's loop state, to be put back where callbacks were made that are undone (a judged play, N15). */
+    static Object saveLoop(Game g) {
+        LoopState st = g == null ? null : loops.get(g);
+        if (st == null) {
+            return null;
+        }
+        LoopState c = new LoopState();
+        c.lastKey = st.lastKey;
+        c.n = st.n;
+        c.tripped = st.tripped;
+        c.allProbe = st.allProbe;
+        c.skip = st.skip;
+        return c;
+    }
+
+    static void restoreLoop(Game g, Object saved) {
+        if (g == null) {
+            return;
+        }
+        if (saved == null) {
+            loops.remove(g);
+        } else {
+            loops.put(g, (LoopState) saved);
+        }
     }
 
     /**
@@ -174,7 +211,8 @@ public final class Census {
      * as the stock seat counts its own probes; the payment judge's plays are not counted, since they are undone.
      */
     public static synchronized void entered(Game g, Player p, String method, Object... kv) {
-        if (g == null || g.isGameOver() || g.isSimulationCopy() && !Obs.isLogging(g) && !SearchDirective.isCopy(g)) {
+        if (g == null || g.isGameOver() || QUIET.get()[0] > 0
+                || g.isSimulationCopy() && !Obs.isLogging(g) && !SearchDirective.isCopy(g)) {
             return;
         }
         String key = loopKey(p, method, kv);

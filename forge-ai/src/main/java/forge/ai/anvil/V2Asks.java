@@ -607,6 +607,12 @@ final class V2Asks {
     }
 
     int number(V2Ask a, IntSupplier stock) {
+        if (a.hi < a.lo) {
+            // the engine asks with no number in range (casualty X with no creature: a maximum of the least int);
+            // no answer is the seat's, nothing is written, and the engine's own answer stands (smoke of 12-20)
+            count("number_empty:" + a.cb);
+            return stock.getAsInt();
+        }
         cut(a);
         // A stock answer outside the range the ask states is not written clamped (version 5, point 12): a
         // recorded seat's ask is then not written, and a fault's row holds no answer. The ask is written once

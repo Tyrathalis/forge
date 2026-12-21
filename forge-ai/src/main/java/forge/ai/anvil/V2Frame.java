@@ -972,10 +972,13 @@ public final class V2Frame {
             return plain;
         }
         V2Know.K kk = know.of(host.getId());
-        if (!host.isFaceDown() && (kk == null || !kk.fd)) {
+        // a nameless face-up copy of a face-down object (Lithoform Engine's) has the hidden card's abilities: its
+        // controller knows them, and the key is held back from the others (Neon's review of the build, N2)
+        final boolean hiddenCopy = V2Know.copyOrClone(host) && host.getName().isEmpty();
+        if (!host.isFaceDown() && !hiddenCopy && (kk == null || !kk.fd)) {
             return plain;
         }
-        int knows = kk == null ? 0 : kk.knows;
+        int knows = hiddenCopy ? controllerBit(host) : kk == null ? 0 : kk.knows;
         if (knows == know.all()) {
             return plain;
         }
@@ -986,6 +989,11 @@ public final class V2Frame {
         sb.append("\"ak\":\"").append(fd).append("\",\"face\":{\"ak\":\"").append(k).append('"');
         V2Know.seatsField(sb, "see", knows);
         return sb.append('}').toString();
+    }
+
+    private static int controllerBit(Card host) {
+        final int seat = know.seatOf(host.getController());
+        return seat < 0 ? 0 : 1 << seat;
     }
 
     static synchronized void noteAbility(Game g, String key, String host, String kind, String canon) {

@@ -1060,7 +1060,13 @@ final class V2Check {
         final boolean convoke = (spell && stage <= CONVOKED && host.hasKeyword(Keyword.CONVOKE))
                 || (stage <= TAPPED_FOR_MANA && sa.hasParam("TapCreaturesForMana"));
         final boolean improvise = spell && stage <= IMPROVISED && host.hasKeyword(Keyword.IMPROVISE);
-        final Integer bend = sa.getMaxWaterbend();
+        Integer bend = sa.getMaxWaterbend();
+        final forge.game.cost.Cost own = sa.getPayCosts();
+        if (own != null && own.getMaxWaterbend() != null && !StringUtils.isNumeric(own.getMaxWaterbend())) {
+            // a waterbend of X before X is announced reads 0: it may tap every artifact and creature (Katara;
+            // Neon's review of the build, N16)
+            bend = Integer.MAX_VALUE;
+        }
         if (!delve && !convoke && !improvise && !(stage <= WATERBENT && bend != null && bend > 0)) {
             return null;
         }
@@ -1121,6 +1127,13 @@ final class V2Check {
         // paid with mana that casts no spell, registry O-182): each such unit, floating or to be made, is taken
         // off every source's cost. That counts it once for each source, which can only leave more open.
         int away = 0;
+        // A source's mana may pay another source's cost (Ashnod's Altar three times into Crystal Quarry's {5}): a
+        // source is counted as often as the option and every other source's cost could use it (Neon's review of
+        // the build, N17)
+        int fed = most;
+        for (Source s : b.sources) {
+            fed = (int) Math.min(4096L, (long) fed + s.costs);
+        }
         for (Mana m : p.getManaPool()) {
             if (m.meetsManaRestrictions(sa) || !believed(m.getManaAbility())) {
                 units.add((m.getColor() & ALL) | (m.isSnow() ? SNOW : 0));
@@ -1132,7 +1145,7 @@ final class V2Check {
         for (Source s : b.sources) {
             for (int k = 0; k < s.parts.size() && away < 4096; k++) {
                 if (!s.parts.get(k).meetsManaRestrictions(sa) && believed(s.parts.get(k))) {
-                    away += s.units.get(k) * Math.max(1, Math.min(s.times, most));
+                    away += s.units.get(k) * Math.max(1, Math.min(s.times, fed));
                 }
             }
         }
@@ -1149,7 +1162,7 @@ final class V2Check {
         for (int i = 0; i < n; i++) {
             final Source s = b.sources.get(i);
             final List<Integer> u = new ArrayList<>();
-            final int times = Math.min(s.times, most);
+            final int times = Math.min(s.times, fed);
             final int snow = s.host.isSnow() ? SNOW : 0;
             int once = 0;
             for (int k = 0; k < s.parts.size(); k++) {

@@ -285,11 +285,22 @@ final class V2Know {
     static String nameOf(Card c) {
         // a copy of a face-down object copies its face-down characteristics and has no name (rule 708.2b; the
         // copy's paper card is the original's, which the copy does not show): interface version 6, point 4
-        if (!c.isFaceDown() && (c.isCopiedSpell() || c.getCopiedPermanent() != null) && c.getName().isEmpty()) {
+        if (copyOrClone(c) && c.getName().isEmpty()) {
             return "";
+        }
+        // a face-up copy or clone is what it copies, or what an effect has since named it (Witness Protection on a
+        // copy of a face-down card): its paper card is the card it was made from, which can be hidden (Neon's
+        // review of the build, N1 and N3)
+        if (copyOrClone(c)) {
+            return ENGINE_ID.matcher(c.getName()).replaceAll("");
         }
         String n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
         return n == null ? null : ENGINE_ID.matcher(n).replaceAll("");
+    }
+
+    /** A face-up copy of a spell or a permanent, or a card that copies another (Clone). */
+    static boolean copyOrClone(Card c) {
+        return !c.isFaceDown() && (c.isCopiedSpell() || c.getCopiedPermanent() != null || c.isCloned());
     }
 
     /** An engine id in a name: a card's in brackets, or the ability's after "Static Effect". */
@@ -475,20 +486,38 @@ final class V2Know {
     }
 
     /** Whether a play effect is resolving (PlayEffect), which turns a face-down exiled card face up for a moment. */
+    /** Whether `sa` or an ability it may go on to, its sub-ability or an additional one (TwoPiles' UnchosenPile),
+     *  plays a card (Neon's review of the build, N5). */
+    private static boolean plays(SpellAbility sa, int depth) {
+        for (; sa != null && depth < 32; sa = sa.getSubAbility(), depth++) {
+            if (sa.getApi() == ApiType.Play) {
+                return true;
+            }
+            for (SpellAbility more : sa.getAdditionalAbilities().values()) {
+                if (plays(more, depth + 1)) {
+                    return true;
+                }
+            }
+            for (java.util.List<? extends SpellAbility> list : sa.getAdditionalAbilityLists().values()) {
+                for (SpellAbility more : list) {
+                    if (plays(more, depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean playResolving() {
         try {
             if (!g.getStack().isResolving()) {
                 return false;
             }
-            for (SpellAbility sa = g.getStack().peekAbility(); sa != null; sa = sa.getSubAbility()) {
-                if (sa.getApi() == ApiType.Play) {
-                    return true;
-                }
-            }
+            return plays(g.getStack().peekAbility(), 0);
         } catch (RuntimeException e) {
             return false;
         }
-        return false;
     }
 
     /** Whether the effect that is resolving shuffles cards face down before they enter (a manifest or a cloak with

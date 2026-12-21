@@ -89,6 +89,17 @@ public class V2Recorder extends CensusPlayerController {
     // ------------------------------------------------------------------
     // priority and the action it opens
 
+    /** The listing the frame writes, which the stock seat does not make: its callbacks feed no loop count (Neon's
+     *  review of the build, N12). */
+    private List<V2Opt.Built> quietListing(forge.game.Game g) {
+        Census.enterQuiet();
+        try {
+            return V2Opt.listingAll(g, getPlayer());
+        } finally {
+            Census.exitQuiet();
+        }
+    }
+
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
         if (!live()) {
@@ -100,7 +111,7 @@ public class V2Recorder extends CensusPlayerController {
             pending = null;
         }
         String obs = obs();
-        List<V2Opt.Built> opts = V2Opt.listingAll(getGame(), getPlayer());
+        List<V2Opt.Built> opts = quietListing(getGame());
         List<SpellAbility> chosen;
         V2Probe.enterAll();     // the heuristic's own deliberation asks nothing, on whichever thread it runs
         try {
@@ -186,7 +197,7 @@ public class V2Recorder extends CensusPlayerController {
         if (sa != pending) {
             // a second play from one answer of the heuristic: the priority ask it stands for
             count("extra_play");
-            priority(obs(), V2Opt.listingAll(g, getPlayer()), sa);
+            priority(obs(), quietListing(g), sa);
         }
         pending = null;
         final String wasShut = pickedShut;
