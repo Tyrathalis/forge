@@ -402,6 +402,32 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         AssertJUnit.assertEquals("the Serpent is cast at X=1" + script.dump(), ZoneType.Stack, zone(game, coil));
     }
 
+    /** N8's board with a filter land among the sources, where what they made depended on the ability picked: the
+     *  failure is not called short, and it stays the last pick's. */
+    @Test
+    public void n8AFilterLandLeavesTheFailureToTheLastPick() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCard("Contamination", p);
+        addCard("Mountain", p);
+        addCard("Forest", p);
+        addCard("Graven Cairns", p);
+        final Card coil = addCardToZone("Stonecoil Serpent", p, ZoneType.Hand);
+        final Script script = new Script().play(coil).play(coil).play(coil);
+        script.on("announceRequirements", null,
+                a -> a.lo <= 50 && a.hi >= 50 && !a.out.contains(List.of(50)) ? List.of(50) : List.of(1));
+        script.on("", null, a -> a.firstOpen());
+        sit(game, p, script);
+        frame(game);
+        for (int i = 0; i < 3 && zone(game, coil) == ZoneType.Hand; i++) {
+            round(game);
+        }
+        final Map<String, Integer> n = counters(game);
+        say("N8 filter: coil in " + zone(game, coil) + "; counters " + n);
+        AssertJUnit.assertTrue("the payment reached a dead end: " + n, count(n, "pay_dead_end") > 0);
+        AssertJUnit.assertEquals("no payment is called short: " + n, 0, count(n, "pay_short"));
+    }
+
     // ------------------------------------------------------------------
     // N11: the stock answer of a faulted priority ask draws from the game's random stream before the mark
 

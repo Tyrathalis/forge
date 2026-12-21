@@ -365,7 +365,10 @@ final class V2Pay {
      * happens at a fault of a step (a step has no stock answer of its own) and in a game that is void.
      */
     /** Whether a payment that reached no source was short whatever the order of its picks: every part left is
-     *  generic, so any mana pays it, and no untapped card of the seat's with a mana ability is left to make more. */
+     *  generic, so any mana pays it; no untapped card of the seat's with a mana ability is left to make more; and
+     *  every mana ability of the seat's cards costs a tap alone, so that what its sources made together did not
+     *  depend on the order or the ability picked (a filter land, an altar, a source paid with another's mana).
+     *  Where that is not known the failure is the last pick's, as before. */
     private static boolean short_(Game g, Player p, ManaCostBeingPaid cost) {
         for (ManaCostShard sh : cost.getUnpaidShards()) {
             if (sh != ManaCostShard.GENERIC && sh != ManaCostShard.X) {
@@ -373,8 +376,17 @@ final class V2Pay {
             }
         }
         for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
-            if (!c.isTapped() && !c.getManaAbilities().isEmpty()) {
+            if (c.getManaAbilities().isEmpty()) {
+                continue;
+            }
+            if (!c.isTapped()) {
                 return false;
+            }
+            for (SpellAbility ma : c.getManaAbilities()) {
+                final forge.game.cost.Cost mc = ma.getPayCosts();
+                if (mc == null || !mc.hasTapCost() || mc.getCostParts().size() != 1) {
+                    return false;
+                }
             }
         }
         return true;
