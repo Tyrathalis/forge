@@ -289,6 +289,14 @@ final class V2Asks {
     /** The attempt of a re-asked invocation was refused whole: its prefix is excluded from the attempts that
      *  follow. True where no answer is left that the engine has not refused, and nothing is asked again. */
     boolean refusedIn(Scope sc, String cb) {
+        // the refused attempt's steps are on every scope outside this one too: they are taken off there, so an
+        // outer exclusion holds the steps that stood and matches the replay that skips the refused attempt
+        final int n = sc.ex.steps();
+        for (V2Excl outer : scopes) {
+            if (outer != sc.ex) {
+                outer.forget(n);
+            }
+        }
         sc.ex.fail();
         if (sc.ex.exhausted) {
             count("exhausted:" + cb);
@@ -305,6 +313,22 @@ final class V2Asks {
         final boolean choice = !a.forced && "model".equals(a.by);
         for (V2Excl ex : scopes) {
             ex.record(a, ans, choice, s);
+        }
+    }
+
+    /** The path's length in each open scope now, for {@link #blameBefore}. */
+    java.util.Map<V2Excl, Integer> stepsNow() {
+        java.util.Map<V2Excl, Integer> at = new java.util.IdentityHashMap<>();
+        for (V2Excl ex : scopes) {
+            at.put(ex, ex.steps());
+        }
+        return at;
+    }
+
+    /** The failure to come lies before the steps taken since `at` ({@link #stepsNow}), in every scope then open. */
+    void blameBefore(java.util.Map<V2Excl, Integer> at) {
+        for (java.util.Map.Entry<V2Excl, Integer> e : at.entrySet()) {
+            e.getKey().blameBefore(e.getValue());
         }
     }
 
@@ -1240,6 +1264,16 @@ final class V2Asks {
      * the stock answer, which reads hidden cards. With no name to give the answer is the empty name, which names
      * nothing, counted.
      */
+    /** A recorded seat's name ask: the heuristic's answer, written where the menu holds it (Neon's review of the
+     *  build, N22). */
+    String cardName(String cb, SpellAbility sa, List<String> names, Supplier<String> stock) {
+        if (names.isEmpty()) {
+            count("name_menu_empty:" + cb);
+            return stock.get();
+        }
+        return symbol(cb, "card", names, sa, stock);
+    }
+
     String cardName(String cb, SpellAbility sa, List<String> names) {
         if (names.isEmpty()) {
             count("name_menu_empty:" + cb);

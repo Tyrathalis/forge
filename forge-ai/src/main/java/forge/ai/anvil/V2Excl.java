@@ -92,6 +92,31 @@ final class V2Excl {
     /** An attempt begins: its path is empty. */
     void begin() {
         path = new ArrayList<>();
+        blame = -1;
+    }
+
+    /** Where the failure the next {@link #fail} records is established: before the step at this place of the path,
+     *  whatever choices follow it; -1 for the last choice. */
+    private int blame = -1;
+
+    /** The failure to come lies before the steps from `at` on: a payment no order of sources could make (N8). */
+    void blameBefore(int at) {
+        if (!inert && at >= 0 && at <= path.size()) {
+            blame = at;
+        }
+    }
+
+    /** The steps of the attempt begun last. */
+    int steps() {
+        return path.size();
+    }
+
+    /** Takes the last `n` steps off the path: an attempt of an invocation inside this scope that was refused and
+     *  asked again, which no replay repeats (Neon's review of the build, N9). */
+    void forget(int n) {
+        if (!inert && n > 0 && path.size() >= n) {
+            path.subList(path.size() - n, path.size()).clear();
+        }
     }
 
     /** The answers excluded at the ask that comes next on the path; null where an excluded prefix that reaches
@@ -148,8 +173,10 @@ final class V2Excl {
         if (inert) {
             return null;
         }
-        int j = lastChoice(path, path.size() - 1);
-        for (int i = j + 1; i < path.size(); i++) {
+        final int end = blame >= 0 ? blame : path.size();
+        blame = -1;
+        int j = lastChoice(path, end - 1);
+        for (int i = j + 1; i < end; i++) {
             if (path.get(i).fault) {
                 // A fault after the last choice establishes nothing: the heuristic's answer, or none, may be what
                 // the engine refused, and an answer the seat could give may stand (O-181; Astra's review of the

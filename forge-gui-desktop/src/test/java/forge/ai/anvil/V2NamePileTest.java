@@ -104,6 +104,24 @@ public class V2NamePileTest extends V2SeatFixture {
                 n.get("name_fallback:chooseCardName(SpellAbility,Predicate,String,String)"));
     }
 
+    /** The recorded heuristic seat writes the name ask too, with the heuristic's name as its answer (Neon's review
+     *  of the build, N22). */
+    @Test
+    public void theRecordedSeatWritesItsNameAsk() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final V2Recorder rec = new V2Recorder(game, p, p.getLobbyPlayer());
+        p.dangerouslySetController(rec);
+        frame(game);
+        final List<ICardFace> faces = List.of(
+                forge.StaticData.instance().getCommonCards().getFaceByName("Island"),
+                forge.StaticData.instance().getCommonCards().getFaceByName("Forest"));
+        final String named = rec.chooseCardName(sa(p), faces, "m");
+        final List<Dec> asked = decs("chooseCardName", null);
+        AssertJUnit.assertEquals(lines.toString(), 1, asked.size());
+        AssertJUnit.assertTrue(asked.get(0).line, asked.get(0).line.contains("\"" + named + "\""));
+    }
+
     @Test
     public void aListTheEffectGivesIsOfferedAsGiven() {
         final Game game = initAndCreateGame();

@@ -103,6 +103,48 @@ public class V2RefusalTest extends V2SeatFixture {
         AssertJUnit.assertEquals(2, a.answers());
     }
 
+    /** Version 5's stream, written out: the n-th draw of a seed. */
+    private static long draw(final long seed, final long n) {
+        long z = seed + n * 0x9E3779B97F4A7C15L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return (z ^ (z >>> 31)) >>> 1;
+    }
+
+    /** With nothing excluded the random seat draws what version 5 drew: one draw a number, one draw a pick and the
+     *  stop, from the same stream, so that games of a seed are version 5's (Astra's review of the build, 7a). */
+    @Test
+    public void withNothingExcludedTheRandomSeatDrawsVersionFivesStream() {
+        for (long seed = 0; seed < 300; seed++) {
+            final V2Ask x = x(7);
+            final V2Answerer.Random r = new V2Answerer.Random(seed);
+            AssertJUnit.assertEquals("number, seed " + seed, l((int) (draw(seed, 1) % 8)), r.answer(null, null, x, -1));
+
+            final V2Ask set = V2Ask.set("getCostDecisionMaker", 1, 2);
+            for (int i = 0; i < 4; i++) {
+                set.opts.add("{\"o\":" + i + "}");
+            }
+            final List<Integer> want = new java.util.ArrayList<>();
+            long n = 1;
+            while (true) {
+                final V2Ask.Open o = set.open(want);
+                if (o.still.isEmpty()) {
+                    break;
+                }
+                final int k = o.still.size() + (o.mayEnd ? 1 : 0);
+                final int pick = (int) (draw(seed + 1, n++) % k);
+                if (pick == o.still.size()) {
+                    break;
+                }
+                want.add(o.still.get(pick));
+            }
+            AssertJUnit.assertEquals("set, seed " + seed, want, new V2Answerer.Random(seed + 1).answer(null, null, set, -1));
+            // an exclusion outside the range changes no draw
+            x.out.add(l(9));
+            AssertJUnit.assertEquals(l((int) (draw(seed, 1) % 8)), new V2Answerer.Random(seed).answer(null, null, x, -1));
+        }
+    }
+
     // ------------------------------------------------------------------
     // the scope: prefixes, propagation, the empty prefix, a replay and a mismatch
 

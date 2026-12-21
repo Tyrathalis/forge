@@ -372,8 +372,35 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         }
     }
 
-    // N8 (an X the board cannot pay, closed whole on tapping orders) waits, routed to O-181; its witness is in
-    // data/runs/neon-2026-12-20-v6-built/V2ReviewCheckCTest.java of the Anvil repository
+    // ------------------------------------------------------------------
+    // N8: Stonecoil Serpent at X=50 under Contamination with three different lands
+
+    /** A payment no order of sources could make is the X's failure: X=50 is excluded at the next ask, and the
+     *  option is not closed on tapping orders. The script answers 50 while it is open, then 1. */
+    @Test
+    public void n8AnUnpayableXIsExcludedBeforeTheOptionClosesWhole() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCard("Contamination", p);
+        addCard("Mountain", p);
+        addCard("Forest", p);
+        addCard("Plains", p);
+        final Card coil = addCardToZone("Stonecoil Serpent", p, ZoneType.Hand);
+        final Script script = new Script().play(coil).play(coil).play(coil).play(coil).play(coil);
+        script.on("announceRequirements", null,
+                a -> a.lo <= 50 && a.hi >= 50 && !a.out.contains(List.of(50)) ? List.of(50) : List.of(1));
+        script.on("", null, a -> a.firstOpen());
+        sit(game, p, script);
+        frame(game);
+        for (int i = 0; i < 6 && zone(game, coil) == ZoneType.Hand; i++) {
+            round(game);
+        }
+        final Map<String, Integer> n = counters(game);
+        say("N8 coil in " + zone(game, coil) + "; counters " + n + "\n asks " + script.dump());
+        AssertJUnit.assertEquals("the short payment is the X's: " + n, 1, count(n, "pay_short"));
+        AssertJUnit.assertEquals("X=50 is excluded, and nothing closes whole: " + n, 0, count(n, "closed_whole"));
+        AssertJUnit.assertEquals("the Serpent is cast at X=1" + script.dump(), ZoneType.Stack, zone(game, coil));
+    }
 
     // ------------------------------------------------------------------
     // N11: the stock answer of a faulted priority ask draws from the game's random stream before the mark

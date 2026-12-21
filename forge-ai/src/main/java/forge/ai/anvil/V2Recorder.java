@@ -550,6 +550,58 @@ public class V2Recorder extends CensusPlayerController {
         return asks.chooseKeywordForPump(options, sa, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
+    // the asks of points 5 and 8, which the recorded seat writes as v2's seat asks them (Neon's review of the
+    // build, N22)
+
+    @Override
+    public String chooseCardName(SpellAbility sa, java.util.function.Predicate<forge.card.ICardFace> cpp, String valid,
+            String message) {
+        if (!live()) {
+            return super.chooseCardName(sa, cpp, valid, message);
+        }
+        return asks.cardName("chooseCardName(SpellAbility,Predicate,String,String)", sa,
+                V2Names.menu(getGame(), cpp), () -> super.chooseCardName(sa, cpp, valid, message));
+    }
+
+    @Override
+    public String chooseCardName(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        if (!live()) {
+            return super.chooseCardName(sa, faces, message);
+        }
+        List<String> names = new java.util.ArrayList<>();
+        for (forge.card.ICardFace f : faces) {
+            if (f != null && !names.contains(f.getName())) {
+                names.add(f.getName());
+            }
+        }
+        return asks.cardName("chooseCardName(SpellAbility,List,String)", sa, names,
+                () -> super.chooseCardName(sa, faces, message));
+    }
+
+    @Override
+    public boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceUp) {
+        if (!live()) {
+            return super.chooseCardsPile(sa, pile1, pile2, faceUp);
+        }
+        return asks.chooseCardsPile(sa, pile1, pile2, faceUp, () -> super.chooseCardsPile(sa, pile1, pile2, faceUp));
+    }
+
+    @Override
+    public List<Card> chooseCardsForSplice(SpellAbility sa, List<Card> cards) {
+        if (!live()) {
+            return super.chooseCardsForSplice(sa, cards);
+        }
+        return asks.chooseCardsForSplice(sa, cards, () -> super.chooseCardsForSplice(sa, cards));
+    }
+
+    @Override
+    public int chooseNumberForCostReduction(final SpellAbility sa, final int min, final int max) {
+        if (!live()) {
+            return super.chooseNumberForCostReduction(sa, min, max);
+        }
+        return asks.chooseNumberForCostReduction(sa, min, max, () -> super.chooseNumberForCostReduction(sa, min, max));
+    }
+
     @Override
     public forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
         if (!live()) {

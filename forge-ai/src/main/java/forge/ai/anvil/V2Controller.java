@@ -546,7 +546,7 @@ public class V2Controller extends V2Base {
         }
         final boolean take = how == Proof.MARK || how == Proof.MARK_UNDO;
         final long t0 = TRACE ? System.nanoTime() : 0;
-        AnvilUndo.Mark mark = take ? AnvilUndo.mark(g) : null;
+        AnvilUndo.Mark mark = take ? AnvilUndo.mark(g, opt.way.base) : null;   // the option's own ability is put back with the game (Astra's and Neon's reviews)
         final long markNs = TRACE ? System.nanoTime() - t0 : 0;
         if (take && mark == null) {
             // no mark, no action: the option is closed and the seat is asked again, as after a refusal, with
@@ -802,7 +802,7 @@ public class V2Controller extends V2Base {
     /** One option played under a mark with the heuristic answering, read, and undone: "stood", or the callback
      *  the refusal followed ("pay", "tgt", "announce", "cost", "none", "other"), or "threw". */
     private String trial(Game g, Player p, V2Opt.Built opt) {
-        AnvilUndo.Mark mark = AnvilUndo.mark(g);
+        AnvilUndo.Mark mark = AnvilUndo.mark(g, opt.way.base);    // as the play and the judge mark it
         if (mark == null) {
             count("audit_mark_failed");
             return "nomark";
@@ -1510,7 +1510,7 @@ public class V2Controller extends V2Base {
      * `from` on did not stand, and is marked `drop` with no invocation that goes on (interface version 6, point
      * 10). Returns `ok`.
      */
-    private boolean dropIfRefused(boolean ok, long from, String why) {
+    boolean dropIfRefused(boolean ok, long from, String why) {
         if (!ok && from >= 0 && V2Frame.lastAsk(getGame()) >= from) {
             V2Frame.drop(getGame(), getPlayer(), -1, from, why);
         }
@@ -1542,7 +1542,9 @@ public class V2Controller extends V2Base {
         for (int i = ordered.size() - 1; i >= 0; i--) {
             final SpellAbility next = ordered.get(i);
             if (next.isTrigger() && !next.isCopied()) {
-                PlaySpellAbility.playSpellAbility(this, p, next);
+                // a trigger whose targets or costs the engine refuses is not put on the stack (point 10)
+                final long before = V2Frame.lastAsk(getGame());
+                dropIfRefused(PlaySpellAbility.playSpellAbility(this, p, next), before + 1, "trigger_refused");
                 continue;
             }
             if (next.isCopied()) {
@@ -1634,11 +1636,14 @@ public class V2Controller extends V2Base {
     private boolean payOrNot(String cb, Cost cost, SpellAbility sa, String prompt,
             java.util.function.BooleanSupplier heuristic) {
         final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(heuristic::getAsBoolean);
+        final long before = V2Frame.lastAsk(getGame());
         final boolean yes = asks.decide(cb, sa, need(cost, sa), payable(cost, sa), stock::get);
         if (stock.taken() || !yes) {
             return yes;
         }
-        return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
+        // a yes whose payment the engine refuses did not stand (point 10; Astra's review of the build, 5b)
+        return dropIfRefused(PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt),
+                before + 1, "pay_refused");
     }
 
     @Override

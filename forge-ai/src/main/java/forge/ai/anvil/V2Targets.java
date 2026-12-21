@@ -70,6 +70,7 @@ final class V2Targets {
             return null;
         }
         final TargetChoices old = sa.getTargets();
+        final long before = V2Frame.lastAsk(seat.getGame());
         try {
             final V2Asks.Call[] made = new V2Asks.Call[1];
             if (optional) {
@@ -89,6 +90,9 @@ final class V2Targets {
                 return sa.getTargets();
             }
             sa.setTargets(old);
+            // the new targets did not stand, and the old ones are kept: the yes and the asks after it are marked
+            // (point 10; Astra's review of the build, 5b)
+            seat.dropIfRefused(false, before + 1, "retarget_refused");
             return null;
         } catch (V2Asks.StepFault e) {
             sa.setTargets(old);

@@ -14,6 +14,7 @@ import forge.card.mana.ManaCostShard;
 import forge.game.Game;
 import forge.game.GameActionUtil;
 import forge.game.card.Card;
+import forge.game.zone.ZoneType;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.mana.Mana;
@@ -363,6 +364,22 @@ final class V2Pay {
      * Pays `cost` for `sa` from the seat's answers. `rest`: the heuristic pays what is left, which is what
      * happens at a fault of a step (a step has no stock answer of its own) and in a game that is void.
      */
+    /** Whether a payment that reached no source was short whatever the order of its picks: every part left is
+     *  generic, so any mana pays it, and no untapped card of the seat's with a mana ability is left to make more. */
+    private static boolean short_(Game g, Player p, ManaCostBeingPaid cost) {
+        for (ManaCostShard sh : cost.getUnpaidShards()) {
+            if (sh != ManaCostShard.GENERIC && sh != ManaCostShard.X) {
+                return false;
+            }
+        }
+        for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
+            if (!c.isTapped() && !c.getManaAbilities().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static boolean pay(V2Controller seat, V2Asks asks, ManaCostBeingPaid cost, SpellAbility sa,
             ManaConversionMatrix matrix, boolean effect, boolean marked, BooleanSupplier rest) {
         final Player p = seat.getPlayer();
@@ -378,6 +395,7 @@ final class V2Pay {
         // a source whose activation the engine refused, or that put nothing toward the cost, is closed for the
         // rest of this payment, as a refused action is closed for the rest of its priority
         final java.util.Set<SpellAbility> shut = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        final java.util.Map<V2Excl, Integer> began = asks.stepsNow();
         try (V2Asks.Call call = asks.call(CB)) {
             while (!cost.isPaid()) {
                 if (matrix != null) {
@@ -390,6 +408,12 @@ final class V2Pay {
                         audit(g, p, cost, sa, effect, opts.isEmpty() ? "dead_end" : "stalled");
                     }
                     if (marked) {
+                        if (opts.isEmpty() && short_(g, p, cost)) {
+                            // no order of sources could have paid: the failure is the cost's, set before the
+                            // payment (an X too large), and not its last pick (Neon's review of the build, N8)
+                            V2Frame.count(g, "pay_short");
+                            asks.blameBefore(began);
+                        }
                         return false;       // the action is undone and its option closed
                     }
                     // no mark stands (a payment at resolution): what was paid stays paid, so the heuristic pays
@@ -633,6 +657,11 @@ final class V2Pay {
                     } catch (V2Asks.StepFault e) {
                         return fault(asks, CONVOKE, e, stock);
                     }
+                    // A set is applied, and its members' colours asked, in the order the set was offered, which is the
+                    // order its exclusion records (Neon's review of the build, N10)
+                    final List<Card> order = offered;
+                    chosen = new ArrayList<>(chosen);
+                    chosen.sort(java.util.Comparator.comparingInt(order::indexOf));
                     // A member that would pay nothing is not tapped, so such a set is not the set applied: it is
                     // refused at the ask as a stranding set is (O-195; Astra's review of the build, 5a).
                     final boolean idle = !everyMemberPays(chosen, 0, new ManaCostBeingPaid(manaCost), artifacts);

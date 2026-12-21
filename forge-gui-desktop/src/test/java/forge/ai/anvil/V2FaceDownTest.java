@@ -24,6 +24,11 @@ public class V2FaceDownTest extends V2SeatFixture {
 
     private static final Pattern AK = Pattern.compile("\"ak\":\"([0-9a-f]{16})\"");
 
+    /** The records a face-down spell's own key is written in as it is cast and resolves: the cast, zone and
+     *  resolve events, the stack's entry, and the payment's ask, whose subject is the spell. */
+    private static final java.util.Set<String> ROADS = new java.util.TreeSet<>(List.of(
+            "SpellAbilityCast", "SpellResolved", "Zone", "stack", "ask:payManaCost"));
+
     /** Casts `name` face down for {3} and lets it resolve; returns the card. */
     private Card castFaceDown(final Game game, final Player p, final String name) {
         addCards("Plains", 3, p);
@@ -59,6 +64,8 @@ public class V2FaceDownTest extends V2SeatFixture {
         final String own = ownKey();
         AssertJUnit.assertNotNull("the spell's own key is in face: " + lines, own);
         int faced = 0;
+        final java.util.Set<String> roads = new java.util.TreeSet<>();
+        final Pattern kind = Pattern.compile("^\\{\"k\":\"ev\".*?\"kind\":\"([A-Za-z]+)\"");
         for (final String l : lines) {
             final Matcher m = AK.matcher(l);
             while (m.find()) {
@@ -69,9 +76,14 @@ public class V2FaceDownTest extends V2SeatFixture {
                 AssertJUnit.assertEquals("the own key stands only in face: " + l, "\"face\":{", before);
                 AssertJUnit.assertTrue(l, l.startsWith("\"see\":[" + seat + "]", m.end() + 1));
                 faced++;
+                final Matcher km = kind.matcher(l);
+                final Matcher cb = Pattern.compile("\"cb\":\"([A-Za-z]+)\\(").matcher(l);
+                roads.add(km.find() ? km.group(1) : l.contains("\"stack\":[") ? "stack"
+                        : cb.find() ? "ask:" + cb.group(1) : l);
             }
         }
-        AssertJUnit.assertTrue("the stack entry and the cast, zone and resolve events: " + faced, faced >= 4);
+        AssertJUnit.assertEquals("each road the own key goes by, each at least once (Astra's review, 7b): " + faced,
+                ROADS, roads);
         final String stack = records("dec").stream().filter(l -> l.contains("\"stack\":[")).findFirst().orElse("");
         AssertJUnit.assertTrue(stack, stack.contains("\"z\":\"stack\",\"c\":" + seat + ",\"fd\":1"));
         AssertJUnit.assertTrue(stack, stack.contains("\"pt\":[2,2],\"ty\":[\"Creature\"]"));
@@ -81,17 +93,18 @@ public class V2FaceDownTest extends V2SeatFixture {
         AssertJUnit.assertTrue(noStock(game).get("face_key") > 0);
     }
 
-    /** What a seat that does not know the face is shown: the frame with every face, name, label and ability text
-     *  taken out, and the asks of the seat that cast it. */
+    /** What a seat that does not know the face is shown: the frame's events with the faces taken out. */
     private List<String> publicPart() {
         final List<String> out = new ArrayList<>();
         for (final String l : lines) {
             if (!l.startsWith("{\"k\":\"ev\"")) {
                 continue;
             }
+            // only the face and the names written for the seats that know them (`see`) are taken out: a name,
+            // label or text of the card left anywhere else differs between the two cards and fails the test
+            // (Astra's review of the build, 7b)
             out.add(l.replaceAll(",\"face\":\\{\"ak\":\"[0-9a-f]+\",\"see\":\\[[0-9,]*\\]\\}", "")
-                    .replaceAll("\"n\":\"[^\"]*\",?", "")
-                    .replaceAll("\"(message|stackDescription)\":\"[^\"]*\"", ""));
+                    .replaceAll("\"n\":\"[^\"]*\",\"see\":\\[[0-9,]*\\],?", ""));
         }
         return out;
     }

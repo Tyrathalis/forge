@@ -71,8 +71,36 @@ public class V2LoopTest extends V2SeatFixture {
         AssertJUnit.assertEquals(why + ": the call the game is capped at", expectedAt, at);
         AssertJUnit.assertTrue(why + ": over", game.isGameOver());
         AssertJUnit.assertEquals(why + ": the reason", reason, game.getAnvilCapReason());
-        AssertJUnit.assertEquals(why + ": a cap is a draw", GameEndReason.Draw, game.getOutcome() == null
-                ? GameEndReason.Draw : game.getOutcome().getWinCondition());
+        AssertJUnit.assertNotNull(why + ": the cap writes an outcome (Astra's review of the build, 7c)",
+                game.getOutcome());
+        AssertJUnit.assertEquals(why + ": a cap is a draw", GameEndReason.Draw, game.getOutcome().getWinCondition());
+    }
+
+    // ------------------------------------------------------------------
+    // the overloads with parameters: the stock seat's AI answers them without a count, and so does every seat
+
+    /** `chooseNumber` and `chooseBinary` with parameters are overridden by the AI and never reach the stock seat's
+     *  count, so no seat caps on them: v2's seat counts as the stock seat counts (Neon's review of version 6 as
+     *  built, section 9, checked here). */
+    @Test
+    public void theOverloadsWithParametersCapNoSeat() {
+        for (final Seat seat : Seat.values()) {
+            for (final boolean framed : new boolean[] {false, true}) {
+                if (seat == Seat.V2 && !framed) {
+                    continue;
+                }
+                final PlayerController c = sit(seat, framed);
+                AssertJUnit.assertEquals(seat + " framed=" + framed + ": numbers with parameters", 0,
+                        run(TRIP + 4, i -> c.chooseNumber(sa, "t", 0, 3, new java.util.HashMap<>())));
+                closeFrame();
+                final PlayerController d = sit(seat, framed);
+                AssertJUnit.assertEquals(seat + " framed=" + framed + ": yes or no with parameters", 0,
+                        run(TRIP + 4, i -> d.chooseBinary(sa, "q",
+                                forge.game.player.PlayerController.BinaryChoiceType.HeadsOrTails,
+                                new java.util.HashMap<>())));
+                closeFrame();
+            }
+        }
     }
 
     // ------------------------------------------------------------------

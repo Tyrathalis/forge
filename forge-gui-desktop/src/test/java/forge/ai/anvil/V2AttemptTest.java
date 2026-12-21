@@ -108,4 +108,30 @@ public class V2AttemptTest extends V2SeatFixture {
         AssertJUnit.assertTrue(drops.get(0), drops.get(0).contains("\"call\":-1,\"from\":" + yes.get(0).s + ","));
         AssertJUnit.assertTrue(drops.get(0), drops.get(0).contains("\"why\":\"cast_refused\""));
     }
+
+    /** New targets the engine refuses after the seat's yes to changing them: the old targets are kept, and the yes
+     *  and the asks after it are marked `drop` (point 10; Astra's review of the build, 5b). */
+    @Test
+    public void refusedNewTargetsAreMarkedDropFromTheYes() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Player o = oppOf(game);
+        final Card bolt = addCardToZone("Lightning Bolt", p, ZoneType.Hand);
+        final forge.game.spellability.SpellAbility sa = bolt.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        sa.getTargets().add(o);
+        final Script script = new Script();
+        script.on("chooseNewTargetsFor", null, a -> a.form.equals("yes_no") ? List.of(1) : a.firstOpen());
+        final V2Controller c = sit(game, p, script);
+        frame(game);
+        AssertJUnit.assertNull("no new target passes the filter" + script.dump(),
+                c.chooseNewTargetsFor(sa, x -> false, true));
+        AssertJUnit.assertTrue("the old target is kept", sa.getTargets().contains(o));
+        final List<Dec> yes = decs("chooseNewTargetsFor", null);
+        AssertJUnit.assertFalse(lines.toString(), yes.isEmpty());
+        final List<String> drops = marks("drop");
+        AssertJUnit.assertEquals(lines.toString(), 1, drops.size());
+        AssertJUnit.assertTrue(drops.get(0), drops.get(0).contains("\"from\":" + yes.get(0).s + ","));
+        AssertJUnit.assertTrue(drops.get(0), drops.get(0).contains("\"why\":\"retarget_refused\""));
+    }
 }
