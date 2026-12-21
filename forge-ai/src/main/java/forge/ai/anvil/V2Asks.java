@@ -1228,6 +1228,71 @@ final class V2Asks {
         return null;
     }
 
+    /**
+     * A card's name (interface version 6, point 8; v2-interface.md, "Card naming"), one of `names` as a symbol in
+     * the space `card`. A fault, a void game and an answer outside the menu take the first name, counted, and never
+     * the stock answer, which reads hidden cards. With no name to give the answer is the empty name, which names
+     * nothing, counted.
+     */
+    String cardName(String cb, SpellAbility sa, List<String> names) {
+        if (names.isEmpty()) {
+            count("name_menu_empty:" + cb);
+            return "";
+        }
+        String r = symbol(cb, "card", names, sa, () -> {
+            count("name_fallback:" + cb);
+            return names.get(0);
+        });
+        return r == null ? names.get(0) : r;
+    }
+
+    /**
+     * Which of two piles the seat takes (interface version 6, point 8), each shown as the effect shows it: a pile
+     * face up by its cards, a pile face down by its count alone (the effect's FaceDown: True for both, One for the
+     * first). The answer is the first pile or the second.
+     */
+    boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceDown,
+            BooleanSupplier stock) {
+        final boolean down1 = "True".equals(faceDown) || "One".equals(faceDown);
+        final boolean down2 = "True".equals(faceDown);
+        List<Card> up = new ArrayList<>();
+        if (!down1) {
+            up.addAll(list(pile1));
+        }
+        if (!down2) {
+            up.addAll(list(pile2));
+        }
+        for (Card c : up) {
+            if (c.getZone() == null) {
+                return unheld("chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)",
+                        first(() -> stock.getAsBoolean()));
+            }
+        }
+        String obs = obs(up, null);
+        V2Ask a = about(new V2Ask("chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)",
+                "one"), sa);
+        a.obs = obs;
+        a.opts.add(pile("pile1", pile1, down1));
+        a.opts.add(pile("pile2", pile2, down2));
+        return put(a, false, first(() -> stock.getAsBoolean()), r -> r == null ? null : List.of(r ? 0 : 1),
+                p -> p.get(0) == 0);
+    }
+
+    private static String pile(String which, CardCollectionView cards, boolean down) {
+        StringBuilder sb = new StringBuilder("{\"id\":{\"lit\":\"").append(which).append("\"},\"f\":{");
+        if (down) {
+            sb.append("\"n\":").append(cards.size());
+        } else {
+            sb.append("\"cards\":[");
+            int i = 0;
+            for (Card c : cards) {
+                sb.append(i++ > 0 ? "," : "").append("{\"e\":").append(c.getId()).append('}');
+            }
+            sb.append(']');
+        }
+        return sb.append("}}").toString();
+    }
+
     /** The keyword an effect gives, of those it offers. */
     String chooseKeywordForPump(List<String> options, SpellAbility sa, Supplier<String> stock) {
         return symbol("chooseKeywordForPump(List,SpellAbility,String,Card)", "keyword", new ArrayList<>(options), sa,

@@ -1984,6 +1984,47 @@ public class V2Controller extends V2Base {
         return asks.chooseKeywordForPump(options, sa, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
+    /** A card's name over the faces of the game's pool that pass the engine's test, in name order (interface
+     *  version 6, point 8). */
+    @Override
+    public String chooseCardName(SpellAbility sa, java.util.function.Predicate<forge.card.ICardFace> cpp, String valid,
+            String message) {
+        Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "valid", valid, "message",
+                message);
+        if (!live()) {
+            return super.chooseCardName(sa, cpp, valid, message);
+        }
+        return asks.cardName("chooseCardName(SpellAbility,Predicate,String,String)", sa, V2Names.menu(getGame(), cpp));
+    }
+
+    /** A card's name of a list the effect gives, offered as given (interface version 6, point 8). */
+    @Override
+    public String chooseCardName(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "faces", Census.sz(faces),
+                "message", message);
+        if (!live()) {
+            return super.chooseCardName(sa, faces, message);
+        }
+        List<String> names = new ArrayList<>();
+        for (forge.card.ICardFace f : faces) {
+            if (f != null && !names.contains(f.getName())) {
+                names.add(f.getName());
+            }
+        }
+        return asks.cardName("chooseCardName(SpellAbility,List,String)", sa, names);
+    }
+
+    /** Which of two piles, each shown as the effect shows it (interface version 6, point 8). */
+    @Override
+    public boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceUp) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsPile", "sa", Census.str(sa), "pile1", Census.sz(pile1),
+                "pile2", Census.sz(pile2), "faceUp", faceUp);
+        if (!live()) {
+            return super.chooseCardsPile(sa, pile1, pile2, faceUp);
+        }
+        return asks.chooseCardsPile(sa, pile1, pile2, faceUp, () -> super.chooseCardsPile(sa, pile1, pile2, faceUp));
+    }
+
     @Override
     public forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
         Census.entered(getGame(), getPlayer(), "chooseSingleCardFace", "sa", Census.str(sa), "faces", Census.sz(faces), "message", message);

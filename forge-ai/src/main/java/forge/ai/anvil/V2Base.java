@@ -538,7 +538,6 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceUp) {
-        Census.entered(getGame(), getPlayer(), "chooseCardsPile", "sa", Census.str(sa), "pile1", Census.sz(pile1), "pile2", Census.sz(pile2), "faceUp", faceUp);
         return stock("chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)", () -> ai().chooseCardsPile(sa, pile1, pile2, faceUp));
     }
 
@@ -646,13 +645,11 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public String chooseCardName(SpellAbility sa, Predicate<ICardFace> cpp, String valid, String message) {
-        Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "valid", valid, "message", message);
         return stock("chooseCardName(SpellAbility,Predicate,String,String)", () -> ai().chooseCardName(sa, cpp, valid, message));
     }
 
     @Override
     public String chooseCardName(SpellAbility sa, List<ICardFace> faces, String message) {
-        Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "faces", Census.sz(faces), "message", message);
         return stock("chooseCardName(SpellAbility,List,String)", () -> ai().chooseCardName(sa, faces, message));
     }
 
