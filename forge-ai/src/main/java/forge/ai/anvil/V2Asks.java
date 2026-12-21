@@ -1279,10 +1279,11 @@ final class V2Asks {
     }
 
     private static String pile(String which, CardCollectionView cards, boolean down) {
-        // the catalogue's row: a symbol in the space `pile`, with the pile's cards or its count beside it
+        // the catalogue's row: a symbol in the space `pile`, with the pile's cards or, face down, its count beside it
+        // (`cnt`; `n` is the count of options alike, which a pile is not)
         StringBuilder sb = new StringBuilder("{\"id\":{\"sy\":\"").append(which).append("\",\"sp\":\"pile\"},\"f\":{");
         if (down) {
-            sb.append("\"n\":").append(cards.size());
+            sb.append("\"cnt\":").append(cards.size());
         } else {
             sb.append("\"cards\":[");
             int i = 0;
