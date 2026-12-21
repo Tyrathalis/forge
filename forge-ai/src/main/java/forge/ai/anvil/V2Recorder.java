@@ -8,7 +8,6 @@ import java.util.Map;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 
 import forge.LobbyPlayer;
-import forge.ai.PlayerControllerAi;
 import forge.card.ColorSet;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
@@ -46,7 +45,8 @@ import forge.util.collect.FCollectionView;
  * anvil/v2/contract/callbacks.yaml). It changes no decision: every method
  * returns what the stock controller it extends returns. The seat the model
  * plays is not this class: it is V2Controller, which stands beside the
- * heuristic and not on top of it.
+ * heuristic and not on top of it. It extends the harness's stock seat, so that
+ * a loop is capped as that seat caps it (interface version 6, point 7).
  *
  * <p>A yes-or-no or a number ask is written before the heuristic answers. Any
  * other ask is written once the heuristic has answered, with the observation
@@ -59,7 +59,7 @@ import forge.util.collect.FCollectionView;
  * <p>Not written: payment (payManaCost and the cost parts) and the heuristic's
  * target choices, which it makes inside its own deliberation.
  */
-public class V2Recorder extends PlayerControllerAi {
+public class V2Recorder extends CensusPlayerController {
     private SpellAbility pending;
     /** Why the listing's tests had closed the heuristic's last pick; null when they had not. */
     private String pickedShut;

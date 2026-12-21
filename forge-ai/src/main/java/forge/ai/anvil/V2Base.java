@@ -92,11 +92,13 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public List<PaperCard> sideboard(final Deck deck, GameType gameType, String message) {
+        Census.entered(getGame(), getPlayer(), "sideboard", "message", message);
         return stock("sideboard(Deck,GameType,String)", () -> ai().sideboard(deck, gameType, message));
     }
 
     @Override
     public List<PaperCard> chooseCardsYouWonToAddToDeck(List<PaperCard> losses) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsYouWonToAddToDeck", "losses", Census.sz(losses));
         return stock("chooseCardsYouWonToAddToDeck(List)", () -> ai().chooseCardsYouWonToAddToDeck(losses));
     }
 
@@ -107,6 +109,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public Map<GameEntity, Integer> divideShield(Card effectSource, Map<GameEntity, Integer> affected, int shieldAmount) {
+        Census.entered(getGame(), getPlayer(), "divideShield", "effectSource", Census.str(effectSource), "affected", Census.sz(affected), "shieldAmount", shieldAmount);
         return stock("divideShield(Card,Map,int)", () -> ai().divideShield(effectSource, affected, shieldAmount));
     }
 
@@ -122,6 +125,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public CardCollectionView choosePermanentsToDestroy(SpellAbility sa, int min, int max, CardCollectionView validTargets, String message) {
+        Census.entered(getGame(), getPlayer(), "choosePermanentsToDestroy", "sa", Census.str(sa), "min", min, "max", max, "validTargets", Census.sz(validTargets), "message", message);
         return stock("choosePermanentsToDestroy(SpellAbility,int,int,CardCollectionView,String)", () -> ai().choosePermanentsToDestroy(sa, min, max, validTargets, message));
     }
 
@@ -147,11 +151,13 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public boolean helpPayForAssistSpell(ManaCostBeingPaid cost, SpellAbility sa, int max, int requested) {
+        Census.entered(getGame(), getPlayer(), "helpPayForAssistSpell", "sa", Census.str(sa), "max", max, "requested", requested);
         return stock("helpPayForAssistSpell(ManaCostBeingPaid,SpellAbility,int,int)", () -> ai().helpPayForAssistSpell(cost, sa, max, requested));
     }
 
     @Override
     public Player choosePlayerToAssistPayment(FCollectionView<Player> optionList, SpellAbility sa, String title, int max) {
+        Census.entered(getGame(), getPlayer(), "choosePlayerToAssistPayment", "optionList", Census.sz(optionList), "sa", Census.str(sa), "title", title, "max", max);
         return stock("choosePlayerToAssistPayment(FCollectionView,SpellAbility,String,int)", () -> ai().choosePlayerToAssistPayment(optionList, sa, title, max));
     }
 
@@ -162,6 +168,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public CardCollection chooseCardsForEffectMultiple(Map<String, CardCollection> validMap, SpellAbility sa, String title, boolean isOptional) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForEffectMultiple", "validMap", Census.sz(validMap), "sa", Census.str(sa), "title", title, "isOptional", isOptional);
         return stock("chooseCardsForEffectMultiple(Map,SpellAbility,String,boolean)", () -> ai().chooseCardsForEffectMultiple(validMap, sa, title, isOptional));
     }
 
@@ -192,6 +199,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public boolean confirmBidAction(SpellAbility sa, PlayerActionConfirmMode bidlife, String string, int bid, Player winner) {
+        Census.entered(getGame(), getPlayer(), "confirmBidAction", "sa", Census.str(sa), "string", string, "bid", bid, "winner", Census.str(winner));
         return stock("confirmBidAction(SpellAbility,PlayerActionConfirmMode,String,int,Player)", () -> ai().confirmBidAction(sa, bidlife, string, bid, winner));
     }
 
@@ -202,6 +210,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public boolean confirmStaticApplication(Card hostCard, PlayerActionConfirmMode mode, String message, String logic) {
+        Census.entered(getGame(), getPlayer(), "confirmStaticApplication", "hostCard", Census.str(hostCard), "message", message, "logic", logic);
         return stock("confirmStaticApplication(Card,PlayerActionConfirmMode,String,String)", () -> ai().confirmStaticApplication(hostCard, mode, message, logic));
     }
 
@@ -212,11 +221,13 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public List<Card> exertAttackers(List<Card> attackers) {
+        Census.entered(getGame(), getPlayer(), "exertAttackers", "attackers", Census.sz(attackers));
         return stock("exertAttackers(List)", () -> ai().exertAttackers(attackers));
     }
 
     @Override
     public List<Card> enlistAttackers(List<Card> attackers) {
+        Census.entered(getGame(), getPlayer(), "enlistAttackers", "attackers", Census.sz(attackers));
         return stock("enlistAttackers(List)", () -> ai().enlistAttackers(attackers));
     }
 
@@ -238,16 +249,19 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public CardCollection orderBlockers(Card attacker, CardCollection blockers) {
+        Census.entered(getGame(), getPlayer(), "orderBlockers", "attacker", Census.str(attacker), "blockers", Census.sz(blockers));
         return stock("orderBlockers(Card,CardCollection)", () -> ai().orderBlockers(attacker, blockers));
     }
 
     @Override
     public CardCollection orderBlocker(final Card attacker, final Card blocker, final CardCollection oldBlockers) {
+        Census.entered(getGame(), getPlayer(), "orderBlocker", "attacker", Census.str(attacker), "blocker", Census.str(blocker), "oldBlockers", Census.sz(oldBlockers));
         return stock("orderBlocker(Card,Card,CardCollection)", () -> ai().orderBlocker(attacker, blocker, oldBlockers));
     }
 
     @Override
     public CardCollection orderAttackers(Card blocker, CardCollection attackers) {
+        Census.entered(getGame(), getPlayer(), "orderAttackers", "blocker", Census.str(blocker), "attackers", Census.sz(attackers));
         return stock("orderAttackers(Card,CardCollection)", () -> ai().orderAttackers(blocker, attackers));
     }
 
@@ -302,6 +316,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public CardCollectionView chooseCardsToDiscardUnlessType(int min, CardCollectionView hand, String[] unlessTypes, SpellAbility sa) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsToDiscardUnlessType", "min", min, "hand", Census.sz(hand), "sa", Census.str(sa));
         return stock("chooseCardsToDiscardUnlessType(int,CardCollectionView,String[],SpellAbility)", () -> ai().chooseCardsToDiscardUnlessType(min, hand, unlessTypes, sa));
     }
 
@@ -322,6 +337,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public List<Card> chooseCardsForSplice(SpellAbility sa, List<Card> cards) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForSplice", "sa", Census.str(sa), "cards", Census.sz(cards));
         return stock("chooseCardsForSplice(SpellAbility,List)", () -> ai().chooseCardsForSplice(sa, cards));
     }
 
@@ -342,6 +358,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public PlayerZone chooseStartingHand(List<PlayerZone> zones) {
+        Census.entered(getGame(), getPlayer(), "chooseStartingHand", "zones", Census.sz(zones));
         return stock("chooseStartingHand(List)", () -> ai().chooseStartingHand(zones));
     }
 
@@ -357,6 +374,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public String chooseSector(Card assignee, String ai, List<String> sectors) {
+        Census.entered(getGame(), getPlayer(), "chooseSector", "assignee", Census.str(assignee), "ai", ai, "sectors", Census.sz(sectors));
         return stock("chooseSector(Card,String,List)", () -> ai().chooseSector(assignee, ai, sectors));
     }
 
@@ -377,46 +395,55 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public List<Card> chooseContraptionsToCrank(List<Card> contraptions) {
+        Census.entered(getGame(), getPlayer(), "chooseContraptionsToCrank", "contraptions", Census.sz(contraptions));
         return stock("chooseContraptionsToCrank(List)", () -> ai().chooseContraptionsToCrank(contraptions));
     }
 
     @Override
     public int chooseSprocket(Card assignee, List<Integer> sprockets) {
+        Census.entered(getGame(), getPlayer(), "chooseSprocket", "assignee", Census.str(assignee), "sprockets", Census.sz(sprockets));
         return stock("chooseSprocket(Card,List)", () -> ai().chooseSprocket(assignee, sprockets));
     }
 
     @Override
     public PlanarDice choosePDRollToIgnore(List<PlanarDice> rolls) {
+        Census.entered(getGame(), getPlayer(), "choosePDRollToIgnore", "rolls", Census.sz(rolls));
         return stock("choosePDRollToIgnore(List)", () -> ai().choosePDRollToIgnore(rolls));
     }
 
     @Override
     public Integer chooseRollToIgnore(List<Integer> rolls) {
+        Census.entered(getGame(), getPlayer(), "chooseRollToIgnore", "rolls", Census.sz(rolls));
         return stock("chooseRollToIgnore(List)", () -> ai().chooseRollToIgnore(rolls));
     }
 
     @Override
     public List<Integer> chooseDiceToReroll(List<Integer> rolls) {
+        Census.entered(getGame(), getPlayer(), "chooseDiceToReroll", "rolls", Census.sz(rolls));
         return stock("chooseDiceToReroll(List)", () -> ai().chooseDiceToReroll(rolls));
     }
 
     @Override
     public Integer chooseRollToModify(List<Integer> rolls) {
+        Census.entered(getGame(), getPlayer(), "chooseRollToModify", "rolls", Census.sz(rolls));
         return stock("chooseRollToModify(List)", () -> ai().chooseRollToModify(rolls));
     }
 
     @Override
     public RollDiceEffect.DieRollResult chooseRollToSwap(List<RollDiceEffect.DieRollResult> rolls) {
+        Census.entered(getGame(), getPlayer(), "chooseRollToSwap", "rolls", Census.sz(rolls));
         return stock("chooseRollToSwap(List)", () -> ai().chooseRollToSwap(rolls));
     }
 
     @Override
     public String chooseRollSwapValue(List<String> swapChoices, Integer currentResult, int power, int toughness) {
+        Census.entered(getGame(), getPlayer(), "chooseRollSwapValue", "swapChoices", Census.sz(swapChoices), "currentResult", currentResult, "power", power, "toughness", toughness);
         return stock("chooseRollSwapValue(List,Integer,int,int)", () -> ai().chooseRollSwapValue(swapChoices, currentResult, power, toughness));
     }
 
     @Override
     public Object vote(SpellAbility sa, String prompt, List<Object> options, ListMultimap<Object, Player> votes, Player forPlayer, boolean optional) {
+        Census.entered(getGame(), getPlayer(), "vote", "sa", Census.str(sa), "prompt", prompt, "options", Census.sz(options), "votes", Census.sz(votes), "forPlayer", Census.str(forPlayer), "optional", optional);
         return stock("vote(SpellAbility,String,List,ListMultimap,Player,boolean)", () -> ai().vote(sa, prompt, options, votes, forPlayer, optional));
     }
 
@@ -447,6 +474,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public int chooseNumberForCostReduction(final SpellAbility sa, final int min, final int max) {
+        Census.entered(getGame(), getPlayer(), "chooseNumberForCostReduction", "sa", Census.str(sa), "min", min, "max", max);
         return stock("chooseNumberForCostReduction(SpellAbility,int,int)", () -> ai().chooseNumberForCostReduction(sa, min, max));
     }
 
@@ -472,6 +500,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public boolean chooseFlipResult(SpellAbility sa, Player flipper, boolean call) {
+        Census.entered(getGame(), getPlayer(), "chooseFlipResult", "sa", Census.str(sa), "flipper", Census.str(flipper), "call", call);
         return stock("chooseFlipResult(SpellAbility,Player,boolean)", () -> ai().chooseFlipResult(sa, flipper, call));
     }
 
@@ -492,6 +521,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public ICardFace chooseSingleCardFace(SpellAbility sa, String message, Predicate<ICardFace> cpp, String name) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleCardFace", "sa", Census.str(sa), "message", message, "name", name);
         return stock("chooseSingleCardFace(SpellAbility,String,Predicate,String)", () -> ai().chooseSingleCardFace(sa, message, cpp, name));
     }
 
@@ -502,11 +532,13 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public CardState chooseSingleCardState(SpellAbility sa, List<CardState> states, String message, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleCardState", "sa", Census.str(sa), "states", Census.sz(states), "message", message, "params", Census.sz(params));
         return stock("chooseSingleCardState(SpellAbility,List,String,Map)", () -> ai().chooseSingleCardState(sa, states, message, params));
     }
 
     @Override
     public boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceUp) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsPile", "sa", Census.str(sa), "pile1", Census.sz(pile1), "pile2", Census.sz(pile2), "faceUp", faceUp);
         return stock("chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)", () -> ai().chooseCardsPile(sa, pile1, pile2, faceUp));
     }
 
@@ -542,6 +574,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public void revealAnte(String message, Multimap<Player, PaperCard> removedAnteCards) {
+        Census.entered(getGame(), getPlayer(), "revealAnte", "message", message, "removedAnteCards", Census.sz(removedAnteCards));
         stock("revealAnte(String,Multimap)", () -> {
             ai().revealAnte(message, removedAnteCards);
             return null;
@@ -550,6 +583,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public void revealAISkipCards(String message, Map<Player, Map<DeckSection, List<? extends PaperCard>>> deckCards) {
+        Census.entered(getGame(), getPlayer(), "revealAISkipCards", "message", message, "deckCards", Census.sz(deckCards));
         stock("revealAISkipCards(String,Map)", () -> {
             ai().revealAISkipCards(message, deckCards);
             return null;
@@ -558,6 +592,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public void revealUnsupported(Map<Player, List<PaperCard>> unsupported) {
+        Census.entered(getGame(), getPlayer(), "revealUnsupported", "unsupported", Census.sz(unsupported));
         stock("revealUnsupported(Map)", () -> {
             ai().revealUnsupported(unsupported);
             return null;
@@ -611,11 +646,13 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public String chooseCardName(SpellAbility sa, Predicate<ICardFace> cpp, String valid, String message) {
+        Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "valid", valid, "message", message);
         return stock("chooseCardName(SpellAbility,Predicate,String,String)", () -> ai().chooseCardName(sa, cpp, valid, message));
     }
 
     @Override
     public String chooseCardName(SpellAbility sa, List<ICardFace> faces, String message) {
+        Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "faces", Census.sz(faces), "message", message);
         return stock("chooseCardName(SpellAbility,List,String)", () -> ai().chooseCardName(sa, faces, message));
     }
 
@@ -631,6 +668,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public void autoPassCancel() {
+        Census.entered(getGame(), getPlayer(), "autoPassCancel");
         stock("autoPassCancel()", () -> {
             ai().autoPassCancel();
             return null;
@@ -639,6 +677,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public void awaitNextInput() {
+        Census.entered(getGame(), getPlayer(), "awaitNextInput");
         stock("awaitNextInput()", () -> {
             ai().awaitNextInput();
             return null;
@@ -647,6 +686,7 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public void cancelAwaitNextInput() {
+        Census.entered(getGame(), getPlayer(), "cancelAwaitNextInput");
         stock("cancelAwaitNextInput()", () -> {
             ai().cancelAwaitNextInput();
             return null;

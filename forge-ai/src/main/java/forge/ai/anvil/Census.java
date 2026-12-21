@@ -118,6 +118,11 @@ public final class Census {
         String lastKey;
         int n;
         boolean tripped;
+        /** Whether every callback of the streak was a probe (interface version 6, point 7). */
+        boolean allProbe;
+        /** The key a v2 seat counted at its entry, which the heuristic's controller it calls with the same
+         *  callback would count a second time; null when none waits. */
+        String skip;
     }
 
     private static final Map<Game, LoopState> loops = Collections.synchronizedMap(new WeakHashMap<>());
@@ -129,10 +134,7 @@ public final class Census {
         return st != null && st.tripped;
     }
 
-    private static void loopCheck(Game g, Player p, String method, Object... kv) {
-        if (g == null || g.isGameOver()) {
-            return;
-        }
+    private static String loopKey(Player p, String method, Object... kv) {
         StringBuilder k = new StringBuilder(96).append(method).append('|').append(p == null ? "" : p.getName());
         for (int i = 0; i + 1 < kv.length; i += 2) {
             Object v = kv[i + 1];
@@ -140,17 +142,64 @@ public final class Census {
                 k.append('|').append(v);
             }
         }
-        String key = k.toString();
+        return k.toString();
+    }
+
+    private static void loopCheck(Game g, Player p, String method, Object... kv) {
+        if (g == null || g.isGameOver()) {
+            return;
+        }
+        String key = loopKey(p, method, kv);
         LoopState st = loops.computeIfAbsent(g, x -> new LoopState());
+        if (st.skip != null) {
+            boolean again = key.equals(st.skip);
+            st.skip = null;
+            if (again) {
+                return;
+            }
+        }
+        count(g, st, method, key);
+    }
+
+    /**
+     * A callback of a v2 seat, at its entry (interface version 6, point 7): counted as the stock seat counts it,
+     * with CensusPlayerController's own key. The seat's heuristic is a CensusPlayerController, so a stock answer of
+     * the same callback reaches loopCheck with the same key at once; that second count is skipped, and the stream
+     * of keys is the stock seat's. A probe (the listing's tests, the heuristic's test of a payment, the payment
+     * judge's plays) is counted as the stock seat counts its own probes.
+     */
+    public static synchronized void entered(Game g, Player p, String method, Object... kv) {
+        if (g == null || g.isGameOver() || g.isSimulationCopy() && !Obs.isLogging(g) && !SearchDirective.isCopy(g)) {
+            return;
+        }
+        String key = loopKey(p, method, kv);
+        LoopState st = loops.computeIfAbsent(g, x -> new LoopState());
+        st.skip = null;
+        count(g, st, method, key);
+        st.skip = key;
+    }
+
+    private static void count(Game g, LoopState st, String method, String key) {
+        boolean probe = V2Probe.probing() || V2Judge.on();
         if (key.equals(st.lastKey)) {
             st.n++;
+            st.allProbe &= probe;
         } else {
             st.lastKey = key;
             st.n = 1;
+            st.allProbe = probe;
         }
         if (st.n >= LOOP_TRIP && !st.tripped) {
             st.tripped = true;
-            g.setAnvilCapReason("loop:" + method);
+            // In a game whose frame is written, a streak made only of probes is named apart: it is a property of
+            // the controller and not of the game, and gives no outcome (ADR-0147). Outside a frame the reason is
+            // the stock seat's as it was.
+            boolean framed = V2Frame.on(g);
+            g.setAnvilCapReason("loop:" + (framed && st.allProbe ? "probe:" : "") + method);
+            if (framed) {
+                V2Frame.loop(g, method, st.n);
+                V2Frame.shut(g);
+            }
             g.setGameOver(forge.game.GameEndReason.Draw);
             if (loopClassesPrinted.add(method)) {
                 System.err.println("[anvil] LOOP TRIP after " + st.n + " identical " + method + " callbacks: " + key);

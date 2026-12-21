@@ -185,7 +185,7 @@ public class V2Controller extends V2Base {
     public V2Controller(Game game, Player p, LobbyPlayer lp, V2Answerer answerer, long seed) {
         super(game, p, lp);
         this.share = new V2Stops.Share(seed);
-        this.ai = new PlayerControllerAi(game, p, lp);
+        this.ai = new CensusPlayerController(game, p, lp);
         this.answerer = answerer;
         this.asks = new V2Asks(this, answerer);
         this.asks.before = this::injectAtAsk;
@@ -351,6 +351,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
+        Census.entered(getGame(), getPlayer(), "chooseSpellAbilityToPlay");
         Game g = getGame();
         Player p = getPlayer();
         if (g.isGameOver()) {
@@ -501,6 +502,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean playChosenSpellAbility(SpellAbility sa) {
+        Census.entered(getGame(), getPlayer(), "playChosenSpellAbility", "sa", Census.str(sa));
         Game g = getGame();
         Player p = getPlayer();
         V2Opt.Built opt = pending;
@@ -982,6 +984,7 @@ public class V2Controller extends V2Base {
     @Override
     public SpellAbility getAbilityToPlay(Card hostCard, List<SpellAbility> abilities,
             forge.util.ITriggerEvent triggerEvent) {
+        Census.entered(getGame(), getPlayer(), "getAbilityToPlay", "hostCard", Census.str(hostCard), "abilities", Census.sz(abilities));
         V2Opt.Built o = open;
         if (o != null && opening == 0 && stockDepth == 0) {
             opening = 1;
@@ -1003,6 +1006,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public List<OptionalCostValue> chooseOptionalCosts(SpellAbility choosen, List<OptionalCostValue> optionalCostValues) {
+        Census.entered(getGame(), getPlayer(), "chooseOptionalCosts", "choosen", Census.str(choosen), "optionalCostValues", Census.sz(optionalCostValues));
         V2Opt.Built o = open;
         if (o != null && opening == 1 && stockDepth == 0) {
             opening = 2;
@@ -1023,6 +1027,7 @@ public class V2Controller extends V2Base {
     @Override
     public forge.game.cost.CostDecisionMakerBase getCostDecisionMaker(Player player, SpellAbility ability,
             boolean effect, String orString) {
+        Census.entered(getGame(), getPlayer(), "getCostDecisionMaker", "player", Census.str(player), "ability", Census.str(ability), "effect", effect, "orString", orString);
         // the heuristic's maker decides later, when the engine pays each part: each decision takes the road
         // Making the heuristic's maker decides nothing: where the parts are the seat's own it is made off the
         // road, and each part it does decide (a fault, a probe) is counted under the part's name.
@@ -1074,6 +1079,7 @@ public class V2Controller extends V2Base {
      *  the seat (the game record's asks.cost_order). */
     @Override
     public List<forge.game.cost.CostPart> orderCosts(List<forge.game.cost.CostPart> costs) {
+        Census.entered(getGame(), getPlayer(), "orderCosts", "costs", Census.sz(costs));
         if (STOCK_COSTS || !live()) {
             return super.orderCosts(costs);
         }
@@ -1083,6 +1089,7 @@ public class V2Controller extends V2Base {
     /** The seat chose to pay before any part is decided: a part's own confirmation repeats that choice. */
     @Override
     public boolean confirmPayment(forge.game.cost.CostPart costPart, String string, SpellAbility sa) {
+        Census.entered(getGame(), getPlayer(), "confirmPayment", "string", string, "sa", Census.str(sa));
         if (STOCK_COSTS || !live()) {
             return super.confirmPayment(costPart, string, sa);
         }
@@ -1144,6 +1151,7 @@ public class V2Controller extends V2Base {
     @Override
     public boolean applyManaToCost(forge.game.mana.ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
             forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        Census.entered(getGame(), getPlayer(), "applyManaToCost", "ability", Census.str(ability), "prompt", prompt, "effect", effect);
         if (STOCK_PAY || !live()) {
             return super.applyManaToCost(toPay, ability, prompt, matrix, effect);
         }
@@ -1176,6 +1184,7 @@ public class V2Controller extends V2Base {
      */
     @Override
     public Integer announceRequirements(SpellAbility ability, int min, int max0, String announce) {
+        Census.entered(getGame(), getPlayer(), "announceRequirements", "ability", Census.str(ability), "min", min, "max0", max0, "announce", announce);
         if (STOCK_COSTS || !live()) {
             return super.announceRequirements(ability, min, max0, announce);
         }
@@ -1301,6 +1310,7 @@ public class V2Controller extends V2Base {
     public List<Card> chooseCardsForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
             CardCollection fetchList, int min, int max, DelayedReveal delayedReveal, String selectPrompt,
             Player decider) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForZoneChange", "origin", Census.sz(origin), "sa", Census.str(sa), "fetchList", Census.sz(fetchList), "min", min, "max", max, "selectPrompt", selectPrompt, "decider", Census.str(decider));
         if (!live()) {
             return super.chooseCardsForZoneChange(destination, origin, sa, fetchList, min, max, delayedReveal,
                     selectPrompt, decider);
@@ -1319,6 +1329,7 @@ public class V2Controller extends V2Base {
     @Override
     public CardCollectionView chooseCardsForCost(CardCollectionView optionList, SpellAbility sa,
             forge.game.cost.CostPartWithList cpl, int amount, boolean isOptional, String prompt) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForCost", "optionList", Census.sz(optionList), "sa", Census.str(sa), "amount", amount, "isOptional", isOptional, "prompt", prompt);
         if (STOCK_COSTS || !live()) {
             return super.chooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt);
         }
@@ -1340,6 +1351,7 @@ public class V2Controller extends V2Base {
     @Override
     public Map<Byte, Integer> specifyManaCombo(SpellAbility sa, ColorSet colorSet, int manaAmount,
             boolean different) {
+        Census.entered(getGame(), getPlayer(), "specifyManaCombo", "sa", Census.str(sa), "manaAmount", manaAmount, "different", different);
         if (STOCK_PAY || !live()) {
             return super.specifyManaCombo(sa, colorSet, manaAmount, different);
         }
@@ -1382,6 +1394,7 @@ public class V2Controller extends V2Base {
      *  (PlayerControllerHuman.chooseManaFromPool). The seat's choice is the colour, in the payment's ask. */
     @Override
     public forge.game.mana.Mana chooseManaFromPool(List<forge.game.mana.Mana> manaChoices) {
+        Census.entered(getGame(), getPlayer(), "chooseManaFromPool", "manaChoices", Census.sz(manaChoices));
         if (STOCK_PAY || !live()) {
             return super.chooseManaFromPool(manaChoices);
         }
@@ -1393,6 +1406,7 @@ public class V2Controller extends V2Base {
     public Map<Card, forge.card.mana.ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa,
             forge.card.mana.ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures,
             Integer maxReduction) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForConvokeOrImprovise", "sa", Census.str(sa), "untappedCards", Census.sz(untappedCards), "artifacts", artifacts, "creatures", creatures, "maxReduction", maxReduction);
         if (STOCK_PAY || !live()) {
             return super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
                     maxReduction);
@@ -1404,6 +1418,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public CardCollectionView chooseCardsToDelve(int genericAmount, forge.game.card.CardCollection grave) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsToDelve", "genericAmount", genericAmount, "grave", Census.sz(grave));
         if (STOCK_PAY || !live()) {
             return super.chooseCardsToDelve(genericAmount, grave);
         }
@@ -1425,6 +1440,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public void playSpellAbilityNoStack(SpellAbility effectSA, boolean mayChoseNewTargets) {
+        Census.entered(getGame(), getPlayer(), "playSpellAbilityNoStack", "effectSA", Census.str(effectSA), "mayChoseNewTargets", mayChoseNewTargets);
         if (STOCK_PLAYS || !live()) {
             super.playSpellAbilityNoStack(effectSA, mayChoseNewTargets);
             return;
@@ -1434,6 +1450,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean playTrigger(Card host, WrappedAbility wrapperAbility, boolean isMandatory) {
+        Census.entered(getGame(), getPlayer(), "playTrigger", "host", Census.str(host), "wrapperAbility", Census.str(wrapperAbility), "isMandatory", isMandatory);
         if (STOCK_PLAYS || !live()) {
             return super.playTrigger(host, wrapperAbility, isMandatory);
         }
@@ -1444,6 +1461,7 @@ public class V2Controller extends V2Base {
      *  which asks the seat its targets and costs. Two-player: nothing is played by a teammate. */
     @Override
     public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        Census.entered(getGame(), getPlayer(), "orderAndPlaySimultaneousSa", "activePlayerSAs", Census.sz(activePlayerSAs));
         if (STOCK_PLAYS || !live()) {
             super.orderAndPlaySimultaneousSa(activePlayerSAs);
             return;
@@ -1477,6 +1495,7 @@ public class V2Controller extends V2Base {
      *  before is not asked twice. */
     @Override
     public boolean playSaFromPlayEffect(SpellAbility tgtSA) {
+        Census.entered(getGame(), getPlayer(), "playSaFromPlayEffect", "tgtSA", Census.str(tgtSA));
         if (STOCK_PLAYS || !live()) {
             return super.playSaFromPlayEffect(tgtSA);
         }
@@ -1554,6 +1573,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
+        Census.entered(getGame(), getPlayer(), "payCombatCost", "card", Census.str(card), "sa", Census.str(sa), "prompt", prompt);
         if (STOCK_PLAYS || !live()) {
             return super.payCombatCost(card, cost, sa, prompt);
         }
@@ -1566,6 +1586,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean payCostDuringRoll(Cost cost, SpellAbility sa) {
+        Census.entered(getGame(), getPlayer(), "payCostDuringRoll", "sa", Census.str(sa));
         if (STOCK_PLAYS || !live()) {
             return super.payCostDuringRoll(cost, sa);
         }
@@ -1576,6 +1597,7 @@ public class V2Controller extends V2Base {
     @Override
     public Map<Card, Integer> assignCombatDamage(Card attacker, CardCollectionView blockers,
             CardCollectionView remaining, int damageDealt, GameEntity defender, boolean overrideOrder) {
+        Census.entered(getGame(), getPlayer(), "assignCombatDamage", "attacker", Census.str(attacker), "blockers", Census.sz(blockers), "remaining", Census.sz(remaining), "damageDealt", damageDealt, "defender", Census.str(defender), "overrideOrder", overrideOrder);
         if (STOCK_DAMAGE || !live()) {
             return super.assignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
         }
@@ -1585,6 +1607,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean chooseTargetsFor(SpellAbility currentAbility) {
+        Census.entered(getGame(), getPlayer(), "chooseTargetsFor", "currentAbility", Census.str(currentAbility));
         if (STOCK_TARGETS || !live()) {
             return super.chooseTargetsFor(currentAbility);
         }
@@ -1597,6 +1620,7 @@ public class V2Controller extends V2Base {
     @Override
     public forge.game.spellability.TargetChoices chooseNewTargetsFor(SpellAbility ability,
             java.util.function.Predicate<GameObject> filter, boolean optional) {
+        Census.entered(getGame(), getPlayer(), "chooseNewTargetsFor", "ability", Census.str(ability), "optional", optional);
         if (STOCK_TARGETS || !live()) {
             return super.chooseNewTargetsFor(ability, filter, optional);
         }
@@ -1609,6 +1633,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+        Census.entered(getGame(), getPlayer(), "mulliganKeepHand", "firstPlayer", Census.str(firstPlayer), "cardsToReturn", cardsToReturn);
         if (!live()) {
             return super.mulliganKeepHand(firstPlayer, cardsToReturn);
         }
@@ -1618,6 +1643,7 @@ public class V2Controller extends V2Base {
     @Override
     public boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, String message, List<String> options,
             Card cardToShow, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "confirmAction", "sa", Census.str(sa), "message", message, "options", Census.sz(options), "cardToShow", Census.str(cardToShow), "params", Census.sz(params));
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
@@ -1629,6 +1655,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean confirmTrigger(WrappedAbility wrapper) {
+        Census.entered(getGame(), getPlayer(), "confirmTrigger", "wrapper", Census.str(wrapper));
         if (!live()) {
             return super.confirmTrigger(wrapper);
         }
@@ -1645,6 +1672,7 @@ public class V2Controller extends V2Base {
     @Override
     public boolean confirmReplacementEffect(ReplacementEffect replacementEffect, SpellAbility effectSA,
             GameEntity affected, String question) {
+        Census.entered(getGame(), getPlayer(), "confirmReplacementEffect", "effectSA", Census.str(effectSA), "affected", Census.str(affected), "question", question);
         if (!live()) {
             return super.confirmReplacementEffect(replacementEffect, effectSA, affected, question);
         }
@@ -1654,6 +1682,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean chooseBinary(SpellAbility sa, String question, BinaryChoiceType kindOfChoice, Boolean defaultVal) {
+        Census.entered(getGame(), getPlayer(), "chooseBinary", "sa", Census.str(sa), "question", question, "defaultVal", defaultVal);
         if (!live()) {
             return super.chooseBinary(sa, question, kindOfChoice, defaultVal);
         }
@@ -1670,6 +1699,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean willPutCardOnTop(Card c) {
+        Census.entered(getGame(), getPlayer(), "willPutCardOnTop", "c", Census.str(c));
         if (!live()) {
             return super.willPutCardOnTop(c);
         }
@@ -1678,6 +1708,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public int chooseNumber(SpellAbility sa, String title, int min, int max) {
+        Census.entered(getGame(), getPlayer(), "chooseNumber", "sa", Census.str(sa), "title", title, "min", min, "max", max);
         if (!live()) {
             return super.chooseNumber(sa, title, min, max);
         }
@@ -1694,6 +1725,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public int chooseNumber(SpellAbility sa, String title, List<Integer> options, Player relatedPlayer) {
+        Census.entered(getGame(), getPlayer(), "chooseNumber", "sa", Census.str(sa), "title", title, "options", Census.sz(options), "relatedPlayer", Census.str(relatedPlayer));
         if (!live()) {
             return super.chooseNumber(sa, title, options, relatedPlayer);
         }
@@ -1702,6 +1734,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public int chooseNumberForKeywordCost(SpellAbility sa, Cost cost, KeywordInterface keyword, String prompt, int max) {
+        Census.entered(getGame(), getPlayer(), "chooseNumberForKeywordCost", "sa", Census.str(sa), "prompt", prompt, "max", max);
         if (!live()) {
             return super.chooseNumberForKeywordCost(sa, cost, keyword, prompt, max);
         }
@@ -1711,6 +1744,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public Player chooseStartingPlayer(boolean isFirstGame) {
+        Census.entered(getGame(), getPlayer(), "chooseStartingPlayer", "isFirstGame", isFirstGame);
         if (!live()) {
             return super.chooseStartingPlayer(isFirstGame);
         }
@@ -1720,6 +1754,7 @@ public class V2Controller extends V2Base {
     @Override
     public <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> optionList, DelayedReveal delayedReveal,
             SpellAbility sa, String title, boolean isOptional, Player targetedPlayer, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleEntityForEffect", "optionList", Census.sz(optionList), "sa", Census.str(sa), "title", title, "isOptional", isOptional, "targetedPlayer", Census.str(targetedPlayer), "params", Census.sz(params));
         if (!live()) {
             return super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
         }
@@ -1731,6 +1766,7 @@ public class V2Controller extends V2Base {
     @Override
     public Card chooseSingleCardForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
             CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt, boolean isOptional, Player decider) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleCardForZoneChange", "origin", Census.sz(origin), "sa", Census.str(sa), "fetchList", Census.sz(fetchList), "selectPrompt", selectPrompt, "isOptional", isOptional, "decider", Census.str(decider));
         if (!live()) {
             return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                     isOptional, decider);
@@ -1743,6 +1779,7 @@ public class V2Controller extends V2Base {
     @Override
     public SpellAbility chooseSingleSpellForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
             Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleSpellForEffect", "spells", Census.sz(spells), "sa", Census.str(sa), "title", title, "params", Census.sz(params));
         if (!live()) {
             return super.chooseSingleSpellForEffect(spells, sa, title, params);
         }
@@ -1751,6 +1788,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public ReplacementEffect chooseSingleReplacementEffect(List<ReplacementEffect> possibleReplacers) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleReplacementEffect", "possibleReplacers", Census.sz(possibleReplacers));
         if (!live()) {
             return super.chooseSingleReplacementEffect(possibleReplacers);
         }
@@ -1760,6 +1798,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public StaticAbility chooseSingleStaticAbility(List<StaticAbility> possibleStatics) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleStaticAbility", "possibleStatics", Census.sz(possibleStatics));
         if (!live()) {
             return super.chooseSingleStaticAbility(possibleStatics);
         }
@@ -1768,6 +1807,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public byte chooseColor(String message, SpellAbility sa, ColorSet colors) {
+        Census.entered(getGame(), getPlayer(), "chooseColor", "message", message, "sa", Census.str(sa));
         if (!live()) {
             return super.chooseColor(message, sa, colors);
         }
@@ -1776,6 +1816,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public byte chooseColorAllowColorless(String message, Card card, ColorSet colors) {
+        Census.entered(getGame(), getPlayer(), "chooseColorAllowColorless", "message", message, "card", Census.str(card));
         if (!live()) {
             return super.chooseColorAllowColorless(message, card, colors);
         }
@@ -1784,6 +1825,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public ColorSet chooseColors(String message, SpellAbility sa, int min, int max, ColorSet options) {
+        Census.entered(getGame(), getPlayer(), "chooseColors", "message", message, "sa", Census.str(sa), "min", min, "max", max);
         if (!live()) {
             return super.chooseColors(message, sa, min, max, options);
         }
@@ -1792,6 +1834,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public CounterType chooseCounterType(List<CounterType> options, SpellAbility sa, String prompt, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseCounterType", "options", Census.sz(options), "sa", Census.str(sa), "prompt", prompt, "params", Census.sz(params));
         if (!live()) {
             return super.chooseCounterType(options, sa, prompt, params);
         }
@@ -1800,6 +1843,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public String chooseProtectionType(SpellAbility sa, List<String> choices) {
+        Census.entered(getGame(), getPlayer(), "chooseProtectionType", "sa", Census.str(sa), "choices", Census.sz(choices));
         if (!live()) {
             return super.chooseProtectionType(sa, choices);
         }
@@ -1808,6 +1852,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public String chooseSomeType(String kindOfType, SpellAbility sa, Collection<String> validTypes, boolean isOptional) {
+        Census.entered(getGame(), getPlayer(), "chooseSomeType", "kindOfType", kindOfType, "sa", Census.str(sa), "validTypes", Census.sz(validTypes), "isOptional", isOptional);
         if (!live()) {
             return super.chooseSomeType(kindOfType, sa, validTypes, isOptional);
         }
@@ -1816,6 +1861,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public CardCollectionView tuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn) {
+        Census.entered(getGame(), getPlayer(), "tuckCardsViaMulligan", "hand", Census.sz(hand), "cardsToReturn", cardsToReturn);
         if (!live()) {
             return super.tuckCardsViaMulligan(hand, cardsToReturn);
         }
@@ -1825,6 +1871,7 @@ public class V2Controller extends V2Base {
     @Override
     public <T extends GameEntity> List<T> chooseEntitiesForEffect(FCollectionView<T> optionList, int min, int max,
             DelayedReveal delayedReveal, SpellAbility sa, String title, Player targetedPlayer, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseEntitiesForEffect", "optionList", Census.sz(optionList), "min", min, "max", max, "sa", Census.str(sa), "title", title, "targetedPlayer", Census.str(targetedPlayer), "params", Census.sz(params));
         if (!live()) {
             return super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
         }
@@ -1835,6 +1882,7 @@ public class V2Controller extends V2Base {
     @Override
     public CardCollectionView chooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, String title, int min,
             int max, boolean isOptional, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForEffect", "sourceList", Census.sz(sourceList), "sa", Census.str(sa), "title", title, "min", min, "max", max, "isOptional", isOptional, "params", Census.sz(params));
         if (!live()) {
             return super.chooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params);
         }
@@ -1845,6 +1893,10 @@ public class V2Controller extends V2Base {
     @Override
     public CardCollectionView chooseCardsToDiscardFrom(Player p, SpellAbility sa, CardCollection validCards, int min,
             int max, DelayedReveal delayedReveal) {
+        // the stock seat counts this callback with the cards the effect reveals to it (CensusPlayerController)
+        Census.entered(getGame(), getPlayer(), "chooseCardsToDiscardFrom", "playerDiscard", Census.str(p), "sa",
+                Census.str(sa), "validCards", Census.sz(validCards), "min", min, "max", max, "revealed",
+                delayedReveal == null ? 0 : delayedReveal.getCards().size());
         if (!live()) {
             return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
         }
@@ -1854,6 +1906,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public CardCollectionView chooseCardsToDiscardToMaximumHandSize(int numDiscard) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsToDiscardToMaximumHandSize", "numDiscard", numDiscard);
         if (!live()) {
             return super.chooseCardsToDiscardToMaximumHandSize(numDiscard);
         }
@@ -1864,6 +1917,7 @@ public class V2Controller extends V2Base {
     @Override
     public CardCollectionView choosePermanentsToSacrifice(SpellAbility sa, int min, int max, CardCollectionView validTargets,
             String message) {
+        Census.entered(getGame(), getPlayer(), "choosePermanentsToSacrifice", "sa", Census.str(sa), "min", min, "max", max, "validTargets", Census.sz(validTargets), "message", message);
         if (!live()) {
             return super.choosePermanentsToSacrifice(sa, min, max, validTargets, message);
         }
@@ -1873,6 +1927,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public CardCollectionView chooseCardsToRevealFromHand(int min, int max, CardCollectionView valid) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsToRevealFromHand", "min", min, "max", max, "valid", Census.sz(valid));
         if (!live()) {
             return super.chooseCardsToRevealFromHand(min, max, valid);
         }
@@ -1882,6 +1937,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public List<SpellAbility> chooseSaToActivateFromOpeningHand(List<SpellAbility> usableFromOpeningHand) {
+        Census.entered(getGame(), getPlayer(), "chooseSaToActivateFromOpeningHand", "usableFromOpeningHand", Census.sz(usableFromOpeningHand));
         if (!live()) {
             return super.chooseSaToActivateFromOpeningHand(usableFromOpeningHand);
         }
@@ -1893,6 +1949,7 @@ public class V2Controller extends V2Base {
     public org.apache.commons.lang3.tuple.Pair<forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>
             chooseTarget(SpellAbility sa, List<org.apache.commons.lang3.tuple.Pair<
                     forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>> allTargets) {
+        Census.entered(getGame(), getPlayer(), "chooseTarget", "sa", Census.str(sa), "allTargets", Census.sz(allTargets));
         if (!live()) {
             return super.chooseTarget(sa, allTargets);
         }
@@ -1901,6 +1958,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public String chooseKeywordForPump(List<String> options, SpellAbility sa, String prompt, Card tgtCard) {
+        Census.entered(getGame(), getPlayer(), "chooseKeywordForPump", "options", Census.sz(options), "sa", Census.str(sa), "prompt", prompt, "tgtCard", Census.str(tgtCard));
         if (!live()) {
             return super.chooseKeywordForPump(options, sa, prompt, tgtCard);
         }
@@ -1909,6 +1967,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        Census.entered(getGame(), getPlayer(), "chooseSingleCardFace", "sa", Census.str(sa), "faces", Census.sz(faces), "message", message);
         if (!live()) {
             return super.chooseSingleCardFace(sa, faces, message);
         }
@@ -1918,6 +1977,7 @@ public class V2Controller extends V2Base {
     @Override
     public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
             int num, Map<String, Object> params) {
+        Census.entered(getGame(), getPlayer(), "chooseSpellAbilitiesForEffect", "spells", Census.sz(spells), "sa", Census.str(sa), "title", title, "num", num, "params", Census.sz(params));
         if (!live()) {
             return super.chooseSpellAbilitiesForEffect(spells, sa, title, num, params);
         }
@@ -1928,6 +1988,7 @@ public class V2Controller extends V2Base {
     @Override
     public List<AbilitySub> chooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num,
             boolean allowRepeat) {
+        Census.entered(getGame(), getPlayer(), "chooseModeForAbility", "sa", Census.str(sa), "possible", Census.sz(possible), "min", min, "num", num, "allowRepeat", allowRepeat);
         if (!live()) {
             return super.chooseModeForAbility(sa, possible, min, num, allowRepeat);
         }
@@ -1937,6 +1998,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        Census.entered(getGame(), getPlayer(), "orderSimultaneousSa", "activePlayerSAs", Census.sz(activePlayerSAs));
         if (!live()) {
             return super.orderSimultaneousSa(activePlayerSAs);
         }
@@ -1945,6 +2007,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public CardCollectionView orderMoveToZoneList(CardCollectionView cards, ZoneType destinationZone, SpellAbility source) {
+        Census.entered(getGame(), getPlayer(), "orderMoveToZoneList", "cards", Census.sz(cards), "source", Census.str(source));
         if (!live()) {
             return super.orderMoveToZoneList(cards, destinationZone, source);
         }
@@ -1953,6 +2016,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN) {
+        Census.entered(getGame(), getPlayer(), "arrangeForScry", "topN", Census.sz(topN));
         if (!live()) {
             return super.arrangeForScry(topN);
         }
@@ -1961,6 +2025,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(CardCollection topN) {
+        Census.entered(getGame(), getPlayer(), "arrangeForSurveil", "topN", Census.sz(topN));
         if (!live()) {
             return super.arrangeForSurveil(topN);
         }
@@ -1969,6 +2034,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public void declareAttackers(Player attacker, Combat combat) {
+        Census.entered(getGame(), getPlayer(), "declareAttackers", "attacker", Census.str(attacker));
         if (!live()) {
             super.declareAttackers(attacker, combat);
             return;
@@ -1978,6 +2044,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public void declareBlockers(Player defender, Combat combat) {
+        Census.entered(getGame(), getPlayer(), "declareBlockers", "defender", Census.str(defender));
         if (!live()) {
             super.declareBlockers(defender, combat);
             return;
@@ -1990,6 +2057,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public void reveal(CardCollectionView cards, ZoneType zone, Player owner, String messagePrefix, boolean addSuffix) {
+        Census.entered(getGame(), getPlayer(), "reveal", "cards", Census.sz(cards), "owner", Census.str(owner), "messagePrefix", messagePrefix, "addSuffix", addSuffix);
         if (V2Frame.on(getGame())) {
             asks.shown(V2Asks.<Card>list(cards), zone, asks.seat(owner), "reveal");
         }
@@ -1999,6 +2067,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public void reveal(List<CardView> cards, ZoneType zone, PlayerView owner, String messagePrefix, boolean addSuffix) {
+        Census.entered(getGame(), getPlayer(), "reveal", "cards", Census.sz(cards), "messagePrefix", messagePrefix, "addSuffix", addSuffix);
         if (V2Frame.on(getGame())) {
             List<Card> found = new ArrayList<>();
             for (CardView cv : cards) {
@@ -2021,6 +2090,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public void notifyOfValue(SpellAbility saSource, GameObject realtedTarget, String value) {
+        Census.entered(getGame(), getPlayer(), "notifyOfValue", "saSource", Census.str(saSource), "value", value);
         if (V2Frame.on(getGame())) {
             Card host = saSource == null ? null : saSource.getHostCard();
             V2Frame.value(getGame(), asks.seat(getPlayer()), host == null ? -1 : host.getId(), value);

@@ -21,6 +21,12 @@ public final class V2Probe {
         DEPTH.get()[0]--;
     }
 
+    /** A probe of a cost or of the listing on this thread (the heuristic's payability test among them), and not a
+     *  stock seat's deliberation as a whole: the probes the loop tripwire names apart (Census, point 7). */
+    public static boolean probing() {
+        return DEPTH.get()[0] > 0;
+    }
+
     public static boolean on() {
         return DEPTH.get()[0] > 0 || DELIBERATING.get() > 0;
     }

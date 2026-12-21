@@ -121,6 +121,19 @@ final class V2Asks {
             }
             return decode.apply(n == 1 ? V2Answerer.only(a) : judge.pick(a));
         }
+        if (Census.loopTripped(g()) && !stockAnswers()) {
+            // The game is capped for a loop (interface version 6, point 7). What the engine still asks of the seat
+            // on its way out is given the least answer, as the stock seat's tripped hooks give the first option,
+            // so that a loop which re-asks on an empty answer ends; it is written nowhere and asks no answerer.
+            count("after_cap:" + a.cb);
+            if (!a.form.equals("number") && a.opts.isEmpty()) {
+                a.form = "set";
+                a.min = 0;
+                a.max = 0;
+            }
+            List<Integer> least = a.firstOpen();
+            return least == null ? stock.get() : decode.apply(least);
+        }
         if (stockAnswers()) {
             if (faulting != null) {
                 a.by = "fault";
