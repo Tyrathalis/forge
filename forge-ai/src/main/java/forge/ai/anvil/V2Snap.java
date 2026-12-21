@@ -298,6 +298,8 @@ final class V2Snap {
         }
         if (fdPublic) {
             faceDown(sb, c);
+        } else if (!fd && !hidden && changed(c)) {
+            faceDown(sb, c);                // a face-up card an effect changed (version 6, point 4, O-196)
         }
         if (!hidden) {
             counters(sb, c.getCounters());
@@ -347,8 +349,48 @@ final class V2Snap {
      * face-down Yedora that is a Forest is a Forest; a disguised card has ward. Written in sorted order.
      */
     private static void faceDown(StringBuilder sb, Card c) {
+        List<String> ty = types(c.getType());
+        list(sb, "ty", ty);
+        List<String> col = colours(c.getColor());
+        if (!col.isEmpty()) {
+            list(sb, "col", col);
+        }
+        List<String> kw = keywords(c.getKeywords());
+        if (!kw.isEmpty()) {
+            list(sb, "kw", kw);
+        }
+    }
+
+    /**
+     * Whether an effect makes a face-up card's types, colours or keywords differ from its printed card's (interface
+     * version 6, point 4; O-196): an animated land, flying from an aura, a colour an effect sets. The printed card is
+     * the card's current state before any change, which is what its name's row of the card table holds. Where it
+     * differs, the card is written with `ty`, `col` and `kw` as a face-down card is, and a reader takes them over the
+     * row.
+     */
+    static boolean changed(Card c) {
+        forge.game.card.CardState st = c.getCurrentState();
+        if (!types(c.getType()).equals(types(c.getOriginalType()))) {
+            return true;
+        }
+        if (c.getColor().getColor() != st.getColor().getColor()) {
+            return true;
+        }
+        List<forge.game.keyword.KeywordInterface> printed = new ArrayList<>(st.getIntrinsicKeywords());
+        if (st.getStateName() == forge.card.CardStateName.Original) {
+            for (forge.card.CardStateName half : new forge.card.CardStateName[] {
+                    forge.card.CardStateName.LeftSplit, forge.card.CardStateName.RightSplit}) {
+                if (c.hasState(half)) {
+                    printed.addAll(c.getState(half).getIntrinsicKeywords());
+                }
+            }
+        }
+        return !keywords(c.getKeywords()).equals(keywords(printed));
+    }
+
+    /** A type line as sorted words; every creature type is the one word AllCreatureTypes. */
+    private static List<String> types(forge.card.CardTypeView t) {
         List<String> ty = new ArrayList<>();
-        forge.card.CardTypeView t = c.getType();
         for (Object o : t.getSupertypes()) {
             ty.add(String.valueOf(o));
         }
@@ -358,28 +400,32 @@ final class V2Snap {
         for (String s : t.getSubtypes()) {
             ty.add(s);
         }
+        if (t.hasAllCreatureTypes()) {
+            ty.add("AllCreatureTypes");
+        }
         java.util.Collections.sort(ty);
-        list(sb, "ty", ty);
+        return ty;
+    }
+
+    private static List<String> colours(forge.card.ColorSet cs) {
         List<String> col = new ArrayList<>();
-        forge.card.ColorSet cs = c.getColor();
         for (byte b : forge.card.MagicColor.WUBRG) {
             if (cs.hasAnyColor(b)) {
                 col.add(forge.card.MagicColor.toShortString(b));
             }
         }
-        if (!col.isEmpty()) {
-            list(sb, "col", col);
-        }
+        return col;
+    }
+
+    private static List<String> keywords(Iterable<forge.game.keyword.KeywordInterface> kis) {
         List<String> kw = new ArrayList<>();
-        for (forge.game.keyword.KeywordInterface ki : c.getKeywords()) {
+        for (forge.game.keyword.KeywordInterface ki : kis) {
             if (ki.getOriginal() != null) {
                 kw.add(V2Know.ENGINE_ID.matcher(ki.getOriginal()).replaceAll(""));
             }
         }
-        if (!kw.isEmpty()) {
-            java.util.Collections.sort(kw);
-            list(sb, "kw", kw);
-        }
+        java.util.Collections.sort(kw);
+        return kw;
     }
 
     private static void list(StringBuilder sb, String key, List<String> xs) {
