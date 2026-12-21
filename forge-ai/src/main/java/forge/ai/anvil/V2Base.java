@@ -210,7 +210,6 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public boolean confirmStaticApplication(Card hostCard, PlayerActionConfirmMode mode, String message, String logic) {
-        Census.entered(getGame(), getPlayer(), "confirmStaticApplication", "hostCard", Census.str(hostCard), "message", message, "logic", logic);
         return stock("confirmStaticApplication(Card,PlayerActionConfirmMode,String,String)", () -> ai().confirmStaticApplication(hostCard, mode, message, logic));
     }
 
@@ -337,7 +336,6 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public List<Card> chooseCardsForSplice(SpellAbility sa, List<Card> cards) {
-        Census.entered(getGame(), getPlayer(), "chooseCardsForSplice", "sa", Census.str(sa), "cards", Census.sz(cards));
         return stock("chooseCardsForSplice(SpellAbility,List)", () -> ai().chooseCardsForSplice(sa, cards));
     }
 
@@ -474,7 +472,6 @@ abstract class V2Base extends PlayerController {
 
     @Override
     public int chooseNumberForCostReduction(final SpellAbility sa, final int min, final int max) {
-        Census.entered(getGame(), getPlayer(), "chooseNumberForCostReduction", "sa", Census.str(sa), "min", min, "max", max);
         return stock("chooseNumberForCostReduction(SpellAbility,int,int)", () -> ai().chooseNumberForCostReduction(sa, min, max));
     }
 

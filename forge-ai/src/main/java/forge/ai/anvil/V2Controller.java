@@ -1021,7 +1021,42 @@ public class V2Controller extends V2Base {
             }
             return out;
         }
-        return super.chooseOptionalCosts(choosen, optionalCostValues);
+        if (!live()) {
+            return super.chooseOptionalCosts(choosen, optionalCostValues);
+        }
+        // a cast outside priority (an effect's): the seat's ask, as the listing asks it (interface version 6, point 5)
+        return asks.chooseOptionalCosts(choosen, optionalCostValues, v -> payable(v.getPayCosts(), v),
+                () -> super.chooseOptionalCosts(choosen, optionalCostValues));
+    }
+
+    @Override
+    public List<Card> chooseCardsForSplice(SpellAbility sa, List<Card> cards) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsForSplice", "sa", Census.str(sa), "cards", Census.sz(cards));
+        if (!live()) {
+            return super.chooseCardsForSplice(sa, cards);
+        }
+        return asks.chooseCardsForSplice(sa, cards, () -> super.chooseCardsForSplice(sa, cards));
+    }
+
+    @Override
+    public int chooseNumberForCostReduction(final SpellAbility sa, final int min, final int max) {
+        Census.entered(getGame(), getPlayer(), "chooseNumberForCostReduction", "sa", Census.str(sa), "min", min, "max",
+                max);
+        if (!live()) {
+            return super.chooseNumberForCostReduction(sa, min, max);
+        }
+        return asks.chooseNumberForCostReduction(sa, min, max, () -> super.chooseNumberForCostReduction(sa, min, max));
+    }
+
+    @Override
+    public boolean confirmStaticApplication(Card hostCard, PlayerActionConfirmMode mode, String message, String logic) {
+        Census.entered(getGame(), getPlayer(), "confirmStaticApplication", "hostCard", Census.str(hostCard), "message",
+                message, "logic", logic);
+        if (!live()) {
+            return super.confirmStaticApplication(hostCard, mode, message, logic);
+        }
+        return asks.confirmStaticApplication(hostCard,
+                () -> super.confirmStaticApplication(hostCard, mode, message, logic));
     }
 
     @Override

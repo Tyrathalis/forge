@@ -1279,7 +1279,8 @@ final class V2Asks {
     }
 
     private static String pile(String which, CardCollectionView cards, boolean down) {
-        StringBuilder sb = new StringBuilder("{\"id\":{\"lit\":\"").append(which).append("\"},\"f\":{");
+        // the catalogue's row: a symbol in the space `pile`, with the pile's cards or its count beside it
+        StringBuilder sb = new StringBuilder("{\"id\":{\"sy\":\"").append(which).append("\",\"sp\":\"pile\"},\"f\":{");
         if (down) {
             sb.append("\"n\":").append(cards.size());
         } else {
@@ -1291,6 +1292,86 @@ final class V2Asks {
             sb.append(']');
         }
         return sb.append("}}").toString();
+    }
+
+    /**
+     * The optional costs of a cast outside priority (an effect's cast: cascade, discover, a play effect; interface
+     * version 6, point 5), asked as the listing asks them at priority: one option for each combination, the cast
+     * with none of them among them, each written as the listing writes the way it plays, its optional costs named
+     * in `occ`. A combination the payment cannot cover is not offered, counted; the cast with none always is. A
+     * cast with more than four optional costs is offered with none and with all of them, and the ask carries
+     * `trunc` (O-168).
+     */
+    List<forge.game.spellability.OptionalCostValue> chooseOptionalCosts(SpellAbility chosen,
+            List<forge.game.spellability.OptionalCostValue> costs, java.util.function.Predicate<SpellAbility> payable,
+            Supplier<List<forge.game.spellability.OptionalCostValue>> stock) {
+        String cb = "chooseOptionalCosts(SpellAbility,List)";
+        String obs = obs();
+        V2Ask a = about(new V2Ask(cb, "one"), chosen);
+        a.obs = obs;
+        final int n = costs.size();
+        final boolean cut = n > V2Opt.MAX_OPTIONAL;
+        final List<Integer> masks = new ArrayList<>();
+        for (int mask = 0; mask < (1 << n); mask = cut && mask == 0 ? (1 << n) - 1 : mask + 1) {
+            List<forge.game.spellability.OptionalCostValue> pick = optionalPick(costs, mask);
+            SpellAbility v = forge.game.GameActionUtil.addOptionalCosts(chosen, pick);
+            v.setActivatingPlayer(me());
+            if (mask != 0 && !payable.test(v)) {
+                count("optional_cost_closed");
+                continue;
+            }
+            masks.add(mask);
+            a.opts.add(V2Opt.build(g(), me(), v, false).json());
+        }
+        if (cut) {
+            a.trunc = "optional_costs";
+            count("optional_costs_capped");
+        }
+        return put(a, false, first(stock), r -> {
+            if (r == null) {
+                return null;
+            }
+            int mask = 0;
+            for (forge.game.spellability.OptionalCostValue v : r) {
+                int at = costs.indexOf(v);
+                if (at < 0) {
+                    return null;
+                }
+                mask |= 1 << at;
+            }
+            int at = masks.indexOf(mask);
+            return at < 0 ? null : List.of(at);
+        }, p -> optionalPick(costs, masks.get(p.get(0))));
+    }
+
+    private static List<forge.game.spellability.OptionalCostValue> optionalPick(
+            List<forge.game.spellability.OptionalCostValue> costs, int mask) {
+        List<forge.game.spellability.OptionalCostValue> out = new ArrayList<>();
+        for (int i = 0; i < costs.size(); i++) {
+            if ((mask & (1 << i)) != 0) {
+                out.add(costs.get(i));
+            }
+        }
+        return out;
+    }
+
+    /** The cards of the seat's hand it splices onto a spell (interface version 6, point 5). */
+    List<Card> chooseCardsForSplice(SpellAbility sa, List<Card> cards, Supplier<List<Card>> stock) {
+        return cards("chooseCardsForSplice(SpellAbility,List)", obs(cards, null), new ArrayList<>(cards), 0,
+                cards.size(), sa, stock, ArrayList::new);
+    }
+
+    /** How much of a reduction that may be taken in part is taken (interface version 6, point 5). */
+    int chooseNumberForCostReduction(SpellAbility sa, int min, int max, IntSupplier stock) {
+        return number(about(V2Ask.number("chooseNumberForCostReduction(SpellAbility,int,int)", min, max), sa), stock);
+    }
+
+    /** Whether an optional static applies: an optional mana conversion (North Star), an optional count, an
+     *  alternative assignment of combat damage (interface version 6, point 5). */
+    boolean confirmStaticApplication(Card hostCard, BooleanSupplier stock) {
+        V2Ask a = V2Ask.yesNo("confirmStaticApplication(Card,PlayerActionConfirmMode,String,String)");
+        a.host = hostCard;
+        return yesNo(a, stock);
     }
 
     /** The keyword an effect gives, of those it offers. */

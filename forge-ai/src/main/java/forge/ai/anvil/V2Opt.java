@@ -32,7 +32,7 @@ import forge.game.zone.ZoneType;
 final class V2Opt {
     private static final Pattern ENGINE_ID = Pattern.compile("\\s*\\(\\d+\\)|(?<=Static Effect) #\\d+");
     private static final Pattern REF = Pattern.compile("^\\{\"e\":(-?\\d+)(.*)\\}$");
-    private static final int MAX_OPTIONAL = 4;
+    static final int MAX_OPTIONAL = 4;
 
     private V2Opt() {
     }

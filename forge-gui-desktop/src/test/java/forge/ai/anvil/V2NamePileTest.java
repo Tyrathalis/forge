@@ -136,21 +136,21 @@ public class V2NamePileTest extends V2SeatFixture {
 
         AssertJUnit.assertFalse("the second pile", c.chooseCardsPile(sa, one, two, "False"));
         List<String> opts = script.of("chooseCardsPile", null).get(0).opts;
-        AssertJUnit.assertEquals("{\"id\":{\"lit\":\"pile1\"},\"f\":{\"cards\":[{\"e\":" + a1.getId() + "},{\"e\":"
+        AssertJUnit.assertEquals("{\"id\":{\"sy\":\"pile1\",\"sp\":\"pile\"},\"f\":{\"cards\":[{\"e\":" + a1.getId() + "},{\"e\":"
                 + a2.getId() + "}]}}", opts.get(0));
-        AssertJUnit.assertEquals("{\"id\":{\"lit\":\"pile2\"},\"f\":{\"cards\":[{\"e\":" + b1.getId() + "}]}}",
+        AssertJUnit.assertEquals("{\"id\":{\"sy\":\"pile2\",\"sp\":\"pile\"},\"f\":{\"cards\":[{\"e\":" + b1.getId() + "}]}}",
                 opts.get(1));
 
         c.chooseCardsPile(sa, one, two, "True");
         opts = script.of("chooseCardsPile", null).get(1).opts;
-        AssertJUnit.assertEquals("face down: the count alone", List.of("{\"id\":{\"lit\":\"pile1\"},\"f\":{\"n\":2}}",
-                "{\"id\":{\"lit\":\"pile2\"},\"f\":{\"n\":1}}"), opts);
+        AssertJUnit.assertEquals("face down: the count alone", List.of("{\"id\":{\"sy\":\"pile1\",\"sp\":\"pile\"},\"f\":{\"n\":2}}",
+                "{\"id\":{\"sy\":\"pile2\",\"sp\":\"pile\"},\"f\":{\"n\":1}}"), opts);
 
         c.chooseCardsPile(sa, one, two, "One");
         opts = script.of("chooseCardsPile", null).get(2).opts;
         AssertJUnit.assertEquals("the first pile face down, the second face up",
-                List.of("{\"id\":{\"lit\":\"pile1\"},\"f\":{\"n\":2}}",
-                        "{\"id\":{\"lit\":\"pile2\"},\"f\":{\"cards\":[{\"e\":" + b1.getId() + "}]}}"), opts);
+                List.of("{\"id\":{\"sy\":\"pile1\",\"sp\":\"pile\"},\"f\":{\"n\":2}}",
+                        "{\"id\":{\"sy\":\"pile2\",\"sp\":\"pile\"},\"f\":{\"cards\":[{\"e\":" + b1.getId() + "}]}}"), opts);
         AssertJUnit.assertEquals(3, decs("chooseCardsPile", null).size());
     }
 }
