@@ -257,7 +257,7 @@ final class V2Bus {
             SpellAbilityView sv = (SpellAbilityView) v;
             SpellAbility sa = find(sv);
             String k = sa == null ? null : V2Opt.key(g, sa);
-            String more = k == null ? null : ",\"ak\":\"" + k + "\"";
+            String more = k == null ? null : "," + V2Frame.akField(g, V2Opt.hostOf(sa), k);
             if (sv.getHostCard() != null) {
                 f.add(new Object[] {sv.getHostCard().getId(), more});
             } else {

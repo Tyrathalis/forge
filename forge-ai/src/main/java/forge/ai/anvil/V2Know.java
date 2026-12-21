@@ -81,6 +81,7 @@ final class V2Know {
         boolean fromFd;
         int outClass, inClass;      // TOP / BOTTOM / MIDDLE for a library end
         boolean random;             // the effect puts its cards in a random order
+        boolean mixed;              // the effect shuffled its cards face down before they entered (mixing())
         int arranger = -1;          // the seat that chose the place, if one did
         // cards of one library that changed places among themselves
         List<K> window;
@@ -108,7 +109,7 @@ final class V2Know {
     private boolean deckRead;
     private int arranger = -1;
     /** Counted for the end record. */
-    int lostShuffle, lostHand, lostLibrary, lostArranged, limbo, moves;
+    int lostShuffle, lostHand, lostLibrary, lostArranged, lostMixed, limbo, moves;
 
     V2Know(Game g) {
         this.g = g;
@@ -282,6 +283,11 @@ final class V2Know {
      *  ability that made it ("Static Effect #5548", GameAction), which counts every ability the process has made
      *  and so differs between two launches of one game; no name written holds either. */
     static String nameOf(Card c) {
+        // a copy of a face-down object copies its face-down characteristics and has no name (rule 708.2b; the
+        // copy's paper card is the original's, which the copy does not show): interface version 6, point 4
+        if (!c.isFaceDown() && (c.isCopiedSpell() || c.getCopiedPermanent() != null) && c.getName().isEmpty()) {
+            return "";
+        }
         String n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
         return n == null ? null : ENGINE_ID.matcher(n).replaceAll("");
     }
@@ -333,6 +339,7 @@ final class V2Know {
             }
         }
         boolean random = randomOrder();
+        mixedNow = mixing();
         List<Item> found = new ArrayList<>();
         for (K k : cards.values()) {
             Object[] loc = now.get(k.id);
@@ -398,12 +405,18 @@ final class V2Know {
                 k.index = -1;
                 k.card = null;
             } else {
+                boolean wasFd = k.fd && k.zone == ZoneType.Exile;
                 k.zone = (ZoneType) loc[0];
                 k.zowner = (Integer) loc[1];
                 k.index = (Integer) loc[2];
                 k.card = (Card) loc[3];
                 k.seen = true;
-                k.fd = k.card.isFaceDown();
+                // a play effect turns a face-down exiled card face up while its controller decides, and down again
+                // if it is not played (PlayEffect): the moment discloses it to no seat (interface version 6, point 4)
+                k.fd = k.card.isFaceDown() || wasFd && k.zone == ZoneType.Exile && playResolving();
+                if (k.fd && !k.card.isFaceDown()) {
+                    V2Frame.count(g, "fd_play_window");
+                }
                 k.ctrl = seatOf(k.card.getController());
                 if (k.owner < 0) {
                     k.owner = seatOf(k.card.getOwner());
@@ -417,6 +430,7 @@ final class V2Know {
 
     private Item move(K k, ZoneType to, int toOwner, List<List<Integer>> libs, boolean random) {
         Item it = new Item();
+        it.mixed = mixedNow;
         it.k = k;
         it.fromZone = k.zone;
         it.fromOwner = k.zowner;
@@ -458,6 +472,44 @@ final class V2Know {
             bottom = !o.contains(list.get(j));
         }
         return bottom ? BOTTOM : MIDDLE;
+    }
+
+    /** Whether a play effect is resolving (PlayEffect), which turns a face-down exiled card face up for a moment. */
+    private boolean playResolving() {
+        try {
+            if (!g.getStack().isResolving()) {
+                return false;
+            }
+            for (SpellAbility sa = g.getStack().peekAbility(); sa != null; sa = sa.getSubAbility()) {
+                if (sa.getApi() == ApiType.Play) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+        return false;
+    }
+
+    /** Whether the effect that is resolving shuffles cards face down before they enter (a manifest or a cloak with
+     *  Shuffle: Ghastly Conscription, Jeskai Infiltrator), so that no seat can tell which card went where. */
+    private boolean mixedNow;
+
+    private boolean mixing() {
+        try {
+            if (!g.getStack().isResolving()) {
+                return false;
+            }
+            for (SpellAbility sa = g.getStack().peekAbility(); sa != null; sa = sa.getSubAbility()) {
+                if (sa.hasParam("Shuffle") && (sa.getApi() == ApiType.Manifest || sa.getApi() == ApiType.Cloak
+                        || sa.getApi() == ApiType.ManifestDread)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+        return false;
     }
 
     /** Whether the effect that is resolving puts cards down in an order no seat chose. */
@@ -669,7 +721,11 @@ final class V2Know {
             if (b == null) {
                 lose(k, s);
             } else if (pub(b)) {
-                boolean link = t && (pub(a) || face);
+                // cards shuffled face down before they enter keep no link to what they were (point 4)
+                boolean link = t && (pub(a) || face) && !(it.mixed && fdThere);
+                if (it.mixed && fdThere && t) {
+                    lostMixed++;
+                }
                 if (t && !link) {
                     lose(k, s);
                 }
@@ -939,6 +995,7 @@ final class V2Know {
         out.put("know_lost_hand", lostHand);
         out.put("know_lost_library", lostLibrary);
         out.put("know_lost_arranged", lostArranged);
+        out.put("know_lost_mixed", lostMixed);
         out.put("know_limbo", limbo);
         return out;
     }

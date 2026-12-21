@@ -456,7 +456,7 @@ public final class V2Frame {
             sb.append(",\"host\":").append(a.host.getId());
         }
         if (a.ak != null) {
-            sb.append(",\"ak\":\"").append(a.ak).append('"');
+            sb.append(',').append(akField(game, a.host, a.ak));
         }
         if (a.subj != null) {
             sb.append(",\"subj\":").append(a.subj);
@@ -954,6 +954,38 @@ public final class V2Frame {
 
     // ------------------------------------------------------------------
     // the ability side table
+
+    /** The text of the face-down key (interface version 6, point 4): one key for every ability of a face-down card
+     *  that some seat does not know. */
+    static final String FACE_DOWN_CANON = "H:\nFaceDown";
+
+    /**
+     * An ability's key as a frame field, {@code "ak":"…"} (interface version 6, point 4). Where the ability's card is
+     * face down and some seat does not know it, every seat is given the face-down key, and the ability's own key is
+     * in {@code face} with the seats that know the card: {@code "ak":"<face-down>","face":{"ak":"…","see":[…]}}. The
+     * object is public and its face is not, so the reference stays and only the key is held back.
+     */
+    static synchronized String akField(Game g, Card host, String k) {
+        final String plain = "\"ak\":\"" + k + "\"";
+        if (k == null || host == null || know == null || !on(g)) {
+            return plain;
+        }
+        V2Know.K kk = know.of(host.getId());
+        if (!host.isFaceDown() && (kk == null || !kk.fd)) {
+            return plain;
+        }
+        int knows = kk == null ? 0 : kk.knows;
+        if (knows == know.all()) {
+            return plain;
+        }
+        String fd = AbilityKey.key(FACE_DOWN_CANON);
+        noteAbility(g, fd, "?", "face_down", FACE_DOWN_CANON);
+        counts.merge("face_key", 1, Integer::sum);
+        StringBuilder sb = new StringBuilder(80);
+        sb.append("\"ak\":\"").append(fd).append("\",\"face\":{\"ak\":\"").append(k).append('"');
+        V2Know.seatsField(sb, "see", knows);
+        return sb.append('}').toString();
+    }
 
     static synchronized void noteAbility(Game g, String key, String host, String kind, String canon) {
         if (on(g) && key != null && abilSeen.add(key)) {

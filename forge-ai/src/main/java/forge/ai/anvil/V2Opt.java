@@ -88,6 +88,12 @@ final class V2Opt {
         }
     }
 
+    /** The card of an ability, through its wrapper; null where it has none. */
+    static Card hostOf(SpellAbility sa) {
+        SpellAbility u = sa == null ? null : unwrap(sa);
+        return u == null ? null : u.getHostCard();
+    }
+
     static String traitKey(Game g, CardTraitBase t, String tag) {
         try {
             Card host = t.getHostCard();
@@ -107,7 +113,7 @@ final class V2Opt {
         String k = traitKey(g, t, tag);
         Card host = t.getHostCard();
         StringBuilder sb = new StringBuilder(96);
-        sb.append("{\"id\":{\"ak\":\"").append(k == null ? "0000000000000000" : k).append('"');
+        sb.append("{\"id\":{").append(V2Frame.akField(g, host, k == null ? "0000000000000000" : k));
         if (host != null) {
             sb.append(",\"e\":").append(host.getId());
         }
@@ -183,7 +189,7 @@ final class V2Opt {
         b.sa = sa0;
         String k = key(g, sa);
         Card host = sa.getHostCard();
-        b.id = "{\"ak\":\"" + (k == null ? "0000000000000000" : k) + "\""
+        b.id = "{" + V2Frame.akField(g, host, k == null ? "0000000000000000" : k)
                 + (host != null && V2Frame.pointable(g, p, host.getId()) ? ",\"e\":" + host.getId() : "") + "}";
         StringBuilder occ = new StringBuilder();
         try {
@@ -298,7 +304,7 @@ final class V2Opt {
             if (k == null) {
                 return;
             }
-            sb.append("{\"ak\":\"").append(k).append('"');
+            sb.append('{').append(V2Frame.akField(g, hostOf(sa), k));
             if (unwrap(sa).getHostCard() != null) {
                 sb.append(",\"e\":").append(unwrap(sa).getHostCard().getId());
             }

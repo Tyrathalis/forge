@@ -173,7 +173,7 @@ final class V2Snap {
                         .append(",\"lbl\":").append(Obs.q(V2Opt.trunc(String.valueOf(sa == null ? si : sa))));
                 String k = sa == null ? null : V2Opt.key(g, sa);
                 if (k != null) {
-                    sb.append(",\"ak\":\"").append(k).append('"');
+                    sb.append(',').append(V2Frame.akField(g, V2Opt.hostOf(sa), k));
                 }
                 if (si.getTargetChoices() != null && !si.getTargetChoices().isEmpty()) {
                     sb.append(",\"tgt\":[");
@@ -281,7 +281,8 @@ final class V2Snap {
         if (z == ZoneType.Battlefield && c.isSick()) {
             sb.append(",\"sick\":1");
         }
-        boolean fd = c.isFaceDown() && !hidden;
+        // face down as the tracker holds it: a card a play effect turns face up for a moment stays face down
+        boolean fd = (c.isFaceDown() || k != null && k.fd) && !hidden;
         if (fd) {
             sb.append(",\"fd\":1");
         }
@@ -291,8 +292,12 @@ final class V2Snap {
         if (c.getDamage() > 0) {
             sb.append(",\"dmg\":").append(c.getDamage());
         }
-        if (z == ZoneType.Battlefield && c.isCreature()) {
+        boolean fdPublic = fd && c.isFaceDown() && (z == ZoneType.Battlefield || z == ZoneType.Stack);
+        if (z == ZoneType.Battlefield && c.isCreature() || fdPublic && c.isCreature()) {
             sb.append(",\"pt\":[").append(c.getNetPower()).append(',').append(c.getNetToughness()).append(']');
+        }
+        if (fdPublic) {
+            faceDown(sb, c);
         }
         if (!hidden) {
             counters(sb, c.getCounters());
@@ -334,6 +339,55 @@ final class V2Snap {
             know.sg(sb, k);
         }
         sb.append('}');
+    }
+
+    /**
+     * The public characteristics of a face-down permanent or spell (interface version 6, point 4; rule 708.2): its
+     * types, colours and keywords as the face-down rule and later effects give them, every seat's to see. A
+     * face-down Yedora that is a Forest is a Forest; a disguised card has ward. Written in sorted order.
+     */
+    private static void faceDown(StringBuilder sb, Card c) {
+        List<String> ty = new ArrayList<>();
+        forge.card.CardTypeView t = c.getType();
+        for (Object o : t.getSupertypes()) {
+            ty.add(String.valueOf(o));
+        }
+        for (Object o : t.getCoreTypes()) {
+            ty.add(String.valueOf(o));
+        }
+        for (String s : t.getSubtypes()) {
+            ty.add(s);
+        }
+        java.util.Collections.sort(ty);
+        list(sb, "ty", ty);
+        List<String> col = new ArrayList<>();
+        forge.card.ColorSet cs = c.getColor();
+        for (byte b : forge.card.MagicColor.WUBRG) {
+            if (cs.hasAnyColor(b)) {
+                col.add(forge.card.MagicColor.toShortString(b));
+            }
+        }
+        if (!col.isEmpty()) {
+            list(sb, "col", col);
+        }
+        List<String> kw = new ArrayList<>();
+        for (forge.game.keyword.KeywordInterface ki : c.getKeywords()) {
+            if (ki.getOriginal() != null) {
+                kw.add(V2Know.ENGINE_ID.matcher(ki.getOriginal()).replaceAll(""));
+            }
+        }
+        if (!kw.isEmpty()) {
+            java.util.Collections.sort(kw);
+            list(sb, "kw", kw);
+        }
+    }
+
+    private static void list(StringBuilder sb, String key, List<String> xs) {
+        sb.append(",\"").append(key).append("\":[");
+        for (int i = 0; i < xs.size(); i++) {
+            sb.append(i > 0 ? "," : "").append(Obs.q(xs.get(i)));
+        }
+        sb.append(']');
     }
 
     /** What was chosen for a card, read from the view (the table's public
