@@ -325,6 +325,11 @@ public final class V2Frame {
         }
     }
 
+    /** Whether the game's frame is shut, its void already counted. An undo does not open it again. */
+    static synchronized boolean isShut(Game g) {
+        return on(g) && shut;
+    }
+
     /** A seat's controller capped the game for a runaway loop: the callback it looped in and how long. */
     static synchronized void loop(Game g, String cb, int streak) {
         if (on(g)) {

@@ -1186,6 +1186,9 @@ final class ForkUndoMeasure {
         int planK;
         int planMode;
         String planAt;
+        /** Where the planned throw landed when it waited for an answer (interface version 6, point 13): the
+         *  callback of the ask whose answer it followed, or the step's end. */
+        String landedAt;
         int ends;
         /** The callbacks the open action has gone through, for the table of what an injection at the end undid. */
         final java.util.Set<String> through = new java.util.TreeSet<>();
@@ -1331,6 +1334,7 @@ final class ForkUndoMeasure {
             planMode = bisecting ? END : NONE;
             bisecting = false;
             planAt = null;
+            landedAt = null;
             through.clear();
             if (V2_PROOF.equals("inject") && marked % V2_EVERY == 0) {
                 // a throw and a cancel in turn, at a depth that walks
@@ -1397,6 +1401,11 @@ final class ForkUndoMeasure {
         }
 
         @Override
+        public void landed(final Game g, final String callback, final String answered) {
+            landedAt = answered == null ? "the step's end" : answered;
+        }
+
+        @Override
         public boolean stood(final Game g, final Player p) {
             if (planMode != END) {
                 if (planAt == null) {
@@ -1433,6 +1442,10 @@ final class ForkUndoMeasure {
                 V2P_WHY.merge(injected ? "injected" : String.valueOf(why), 1, Integer::sum);
                 if (injected && planAt != null && planMode != END) {
                     V2P_AT.merge(planAt.replaceAll("depth \\d+ ", ""), 1, Integer::sum);
+                    if (landedAt != null) {
+                        // the throw followed the seat's answer: the report counts these after the ask (point 13)
+                        V2P_AT.merge("after " + landedAt, 1, Integer::sum);
+                    }
                     V2P_AT.merge("depth " + planAt.replaceAll(".*depth (\\d+) .*", "$1"), 1, Integer::sum);
                 }
             }

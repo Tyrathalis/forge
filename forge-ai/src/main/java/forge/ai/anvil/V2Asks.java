@@ -188,6 +188,9 @@ final class V2Asks {
         }
         answer(s, a, picks);
         walked(a, picks, s);
+        if (after != null) {
+            after.accept(a.cb, n > 1);
+        }
         return decode.apply(picks);
     }
 
@@ -361,7 +364,9 @@ final class V2Asks {
 
     void endVoid() {
         Game g = g();
-        if (!"wire_void".equals(g.getAnvilCapReason())) {
+        // Counted once a game (interface version 6, point 13): an undo of the action the loss fell in puts the
+        // cap reason back, and the next ask voids the game again, but the frame stays shut across the undo.
+        if (!"wire_void".equals(g.getAnvilCapReason()) && !V2Frame.isShut(g)) {
             // by the kind of loss alone: what follows the first colon is the transport's own words
             String how = String.valueOf(who.lost());
             count("wire_void:" + (how.indexOf(':') < 0 ? how : how.substring(0, how.indexOf(':'))));
@@ -566,8 +571,11 @@ final class V2Asks {
     V2Judge.Pick judge;
 
     /** What the model's seat runs before each of its asks is put, with whether the ask is a choice (it has more
-     *  than one answer): the proof's injections (O-167), and the name a refusal is counted under. */
+     *  than one answer): the name a refusal is counted under. */
     java.util.function.BiConsumer<String, Boolean> before;
+    /** What the model's seat runs once an ask of its own is written and answered, with whether it was a choice:
+     *  the undo point's proof injects there (interface version 6, point 13). */
+    java.util.function.BiConsumer<String, Boolean> after;
     /** The asks of the model's seat so far, forced ones among them. */
     int puts;
 
