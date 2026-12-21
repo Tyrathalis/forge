@@ -26,7 +26,7 @@ final class V2Judge {
      * A deliberately unsound bound, for showing the audit's power (registry O-201): null in every game that is not
      * such a show. {@code -Danvil.v2.plant=<name>} sets it at launch and a fork test sets it for its own board.
      * "source": a mana source that costs more than its tap is never offered, and one that costs its tap alone
-     * always is. "colour": a source read ahead may make
+     * always is. "early": such a source is not offered while nothing is paid. "colour": a source read ahead may make
      * one colour alone. "x": an X's top is one below what the bound read. "set": a convoke, improvise or waterbend
      * set may hold one card fewer. "delve": a delve may take one card fewer. "kw": a keyword cost's count is one
      * below what the bound read. "count": the listing closes an option whose mana its sources just cover.
@@ -182,6 +182,39 @@ final class V2Judge {
     static final int NUMBERS = 13;
 
     /**
+     * The values of a number ask a judge tries: the least {@link #NUMBERS} of its range, and where the ask carries
+     * the top a bound read ({@code boundHi}), that top and the value one past it, which is where a bound that is
+     * wrong is wrong (a count above twelve was never answered before; the review of 12-21, registry O-201).
+     */
+    static List<Integer> numbers(V2Ask a) {
+        final List<Integer> out = new ArrayList<>();
+        for (long v = a.lo; v <= a.hi && out.size() < NUMBERS; v++) {
+            out.add((int) v);
+        }
+        for (long v = a.boundHi; a.boundHi >= 0 && v <= (long) a.boundHi + 1; v++) {
+            if (v >= a.lo && v <= a.hi && !out.contains((int) v)) {
+                out.add((int) v);
+            }
+        }
+        return out;
+    }
+
+    /** Whether {@link #answers} gives every legal answer of the ask, or cuts them at one of its caps. */
+    static boolean whole(V2Ask a) {
+        final int n = a.opts.size();
+        if (a.form.equals("number")) {
+            return (long) a.hi - a.lo + 1 <= numbers(a).size();
+        }
+        if (a.form.equals("one") || a.form.equals("yes_no")) {
+            return true;
+        }
+        if (a.form.equals("order")) {
+            return n <= 6;
+        }
+        return !a.rep && n <= 12;       // 2^12 subsets at most
+    }
+
+    /**
      * A random answer of each ask, drawn from its own stream (never the game's). The stream is a
      * {@link java.util.SplittableRandom}, which mixes its seed: {@code java.util.Random} only XORs it, so that the
      * first draws of consecutive seeds shared their high bits and every one of them took the first answer of a
@@ -191,7 +224,8 @@ final class V2Judge {
         final java.util.SplittableRandom r = new java.util.SplittableRandom(seed);
         return a -> {
             if (a.form.equals("number")) {
-                return List.of(a.lo + r.nextInt((int) Math.min(NUMBERS, (long) a.hi - a.lo + 1)));
+                final List<Integer> values = numbers(a);
+                return List.of(values.get(r.nextInt(values.size())));
             }
             final int n = a.opts.size();
             if (a.form.equals("one") || a.form.equals("yes_no")) {
@@ -229,9 +263,12 @@ final class V2Judge {
     static final class Walk implements Pick {
         private final List<int[]> at = new ArrayList<>();
         private int depth;
+        /** An ask of the walk had more answers than the walk takes: the walk, finished, is not the whole tree. */
+        boolean capped;
 
         @Override
         public List<Integer> pick(V2Ask a) {
+            capped |= !whole(a);
             final List<List<Integer>> all = answers(a);
             if (depth == at.size()) {
                 at.add(new int[] {0, all.size()});
@@ -264,8 +301,8 @@ final class V2Judge {
         final List<List<Integer>> out = new ArrayList<>();
         final int n = a.opts.size();
         if (a.form.equals("number")) {
-            for (long v = a.lo; v <= a.hi && out.size() < NUMBERS; v++) {
-                out.add(List.of((int) v));
+            for (int v : numbers(a)) {
+                out.add(List.of(v));
             }
             return out;
         }

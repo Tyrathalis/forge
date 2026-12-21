@@ -347,6 +347,12 @@ final class V2Pay {
                     // offered, and one that costs its tap alone always is
                     ok = !(o.ma.getPayCosts() != null && o.ma.getPayCosts().getCostParts().size() > 1);
                 }
+                if (V2Judge.plant("early") && sa.getPayingMana().isEmpty() && o.ma.getPayCosts() != null
+                        && o.ma.getPayCosts().getCostParts().size() > 1) {
+                    // planted (the breaker review of 12-21): a source that costs more than its tap is not offered
+                    // while nothing has been paid, a cut that is wrong only as a first pick
+                    ok = false;
+                }
                 if (V2Judge.plant("colour") && Integer.bitCount(o.viable & 0xff) > 1) {
                     o.viable = (byte) Integer.lowestOneBit(o.viable & 0xff);     // planted: one colour alone
                 }

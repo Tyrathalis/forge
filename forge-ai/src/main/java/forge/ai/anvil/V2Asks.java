@@ -1091,8 +1091,12 @@ final class V2Asks {
             count("number_bound");
             max = most;
         }
-        final int n = number(about(V2Ask.number(
-                "chooseNumberForKeywordCost(SpellAbility,Cost,KeywordInterface,String,int)", 0, max), sa), stock);
+        final V2Ask ask = about(V2Ask.number(
+                "chooseNumberForKeywordCost(SpellAbility,Cost,KeywordInterface,String,int)", 0, max), sa);
+        if (V2Judge.collecting()) {
+            ask.boundHi = read;         // the judge answers the bound's top and one past it
+        }
+        final int n = number(ask, stock);
         if (read >= 0 && n > read) {
             V2Judge.cut("keyword_count:" + n + " above " + read);
         }

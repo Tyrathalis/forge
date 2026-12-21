@@ -925,19 +925,22 @@ public class V2Controller extends V2Base {
 
     /**
      * Judges an option by the seat's own payment (interface version 6, point 14; registry O-187, O-197, O-201).
-     * The option is played in up to three passes: with an X answered one past the top its bound read (`above`),
+     * The option is played in up to three passes: with its X answered one past the top its bound read (`above`),
      * plainly, and wide (the seat's own narrowings of what may pay left off). A pass walks every answer of every
-     * ask in turn where that takes at most {@link #JUDGE_WALK} plays, and otherwise adds {@link #JUDGE_SEEDS}
-     * plays under seeds of this option's own.
+     * ask in turn where that takes at most {@link #JUDGE_WALK} plays. Where it takes more, the walk's plays share
+     * their first answers and are one corner of the tree, so the pass is played again under as many seeds of this
+     * option's own, and {@link #JUDGE_SEEDS} more.
      *
      * "stood" where a play stood; "x_above" where one stood on the X past the top; and with `cuts`, where each play
      * reads the bounds of its asks without applying them, "cut:<what>" where a play stood with a cut answer standing
-     * in it. Each of the three shows a closure or a bound unsound, the first for an option the listing closed. A
-     * play that stands with no cut answer is no verdict on an open option.
+     * in it, and "cut:wide_only" where a wide play stood and no plain play did, the plain pass walked whole: the
+     * seat's own payment cannot pay what the engine lets it pay, by something a narrowing took (the mana of a
+     * source it does not offer, or what tapping or sacrificing for that source turns on). Each shows a closure or
+     * a bound unsound, the first for an option the listing closed. A play that stands with no cut answer is no
+     * verdict on an open option.
      */
     private String judgeAll(V2Opt.Built opt, boolean above, boolean cuts) {
         final long salt = 0x5eedL + (++judgedOptions) * 0x9E3779B97F4A7C15L;
-        final String[] out = {"refused"};
         final Map<String, Integer> tried = new java.util.TreeMap<>();
         final List<boolean[]> passes = new ArrayList<>();       // {the X past its top, wide}
         if (above) {
@@ -949,30 +952,54 @@ public class V2Controller extends V2Base {
         }
         int plays = 0;
         boolean whole = true;
+        boolean plainWhole = false;
+        boolean plainStood = false;
+        boolean wideStood = false;
+        String other = "refused";       // how a play ended that neither stood nor was refused
         String verdict = null;
         passes:
         for (int at = 0; at < passes.size(); at++) {
             final boolean[] pass = passes.get(at);
             final V2Judge.Walk walk = new V2Judge.Walk();
             boolean more = true;
+            boolean stood = false;
             for (int n = 0; more && n < JUDGE_WALK; n++) {
+                final String[] out = {"refused"};
                 verdict = judgedPlay(opt, walk, pass[0], cuts, pass[1], out, tried);
                 plays++;
+                stood |= out[0].equals("stood");
+                other = out[0].equals("stood") || out[0].equals("refused") ? other : out[0];
                 if (verdict != null) {
                     break passes;
                 }
                 more = walk.next();
             }
-            if (more) {
-                whole = false;
-                for (int k = 0; k < JUDGE_SEEDS; k++) {
-                    final V2Judge.Pick seeded = V2Judge.seeded(salt + at * 0xBF58476D1CE4E5B9L + k * 0x94D049BB133111EBL);
-                    verdict = judgedPlay(opt, seeded, pass[0], cuts, pass[1], out, tried);
-                    plays++;
-                    if (verdict != null) {
-                        break passes;
-                    }
+            final boolean passWhole = !more && !walk.capped;
+            for (int k = 0; more && k < JUDGE_WALK + JUDGE_SEEDS; k++) {
+                final String[] out = {"refused"};
+                verdict = judgedPlay(opt, V2Judge.seeded(salt + at * 0xBF58476D1CE4E5B9L + k * 0x94D049BB133111EBL),
+                        pass[0], cuts, pass[1], out, tried);
+                plays++;
+                if (verdict != null) {
+                    whole = false;
+                    break passes;
                 }
+                stood |= out[0].equals("stood");
+                other = out[0].equals("stood") || out[0].equals("refused") ? other : out[0];
+            }
+            whole &= passWhole;
+            if (pass[1]) {
+                wideStood = stood;
+            } else {
+                plainStood |= stood;
+                plainWhole = pass[0] ? plainWhole : passWhole;
+            }
+        }
+        if (verdict == null && cuts && wideStood && !plainStood) {
+            if (plainWhole) {
+                verdict = "cut:wide_only";
+            } else {
+                count("judge_wide_only_sampled");       // not shown: the plain pass was not the whole tree
             }
         }
         if (!"void".equals(verdict)) {
@@ -986,19 +1013,25 @@ public class V2Controller extends V2Base {
                 }
             }
         }
-        return verdict != null ? verdict : out[0];
+        return verdict != null ? verdict : plainStood || wideStood ? "stood" : other;
     }
 
     /** One play of {@link #judgeAll}: the verdict it settles, or null where the next play is to be made. */
     private String judgedPlay(V2Opt.Built opt, V2Judge.Pick base, boolean above, boolean cuts, boolean wide,
             String[] out, Map<String, Integer> tried) {
         final boolean[] took = {false};         // a value above the bound was answered (O-187)
+        final boolean[] asked = {false};
         final V2Judge.Pick pick = !above ? base : new V2Judge.Pick() {
             @Override
             public List<Integer> pick(V2Ask a) {
-                if (a.form.equals("number") && "X".equals(a.q) && a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
-                    took[0] = true;
-                    return List.of(a.boundHi + 1);
+                // the option's own X is the first X the play asks. A later one is a source's (Wizard's Rockets
+                // paid for inside the payment), whose refusal the play can stand past, so it is left to the walk
+                if (a.form.equals("number") && "X".equals(a.q) && !asked[0]) {
+                    asked[0] = true;
+                    if (a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
+                        took[0] = true;
+                        return List.of(a.boundHi + 1);
+                    }
                 }
                 return base.pick(a);
             }
