@@ -1125,9 +1125,12 @@ final class ForkUndoMeasure {
     private static final String V2_PROOF = System.getProperty("anvil.v2.proof", "");
     private static final int V2_EVERY = Integer.getInteger("anvil.v2.proof.every", 3);
     private static final int V2_DEPTH = Integer.getInteger("anvil.v2.proof.depth", 12);
-    /** The callbacks a planned throw or cancel lands at, whatever its depth: the first of them the action reaches,
+    /** The callbacks a throw or a cancel is planned at, whatever its depth: the first of them the action reaches,
      *  with a cancel where the plan is one and the callback reads one, and a throw otherwise. Empty: by depth.
-     *  It aims the proof at the asks a random seat seldom reaches inside an action (a cost part's). */
+     *  It aims the proof at the asks a random seat seldom reaches inside an action (a cost part's). The
+     *  controller gives the proof a step of the seat's own by the name the step's asks are filed under
+     *  (a cost part is `getCostDecisionMaker`), at the step's opening, where a cancel is read; where the refusal
+     *  then lands is the controller's to say ({@code landed}; interface version 6, point 13). */
     private static final java.util.Set<String> V2_AT = new java.util.HashSet<>(java.util.Arrays.asList(
             System.getProperty("anvil.v2.proof.at", "").split(",")));
     static {
@@ -1186,8 +1189,14 @@ final class ForkUndoMeasure {
         int planK;
         int planMode;
         String planAt;
-        /** Where the planned throw landed when it waited for an answer (interface version 6, point 13): the
-         *  callback of the ask whose answer it followed, or the step's end. */
+        /** What the planned injection was when it was given: THROW or CANCEL. A cancel planned for a callback that
+         *  reads none is a throw. */
+        int planDid;
+        /** Where the planned refusal landed (interface version 6, point 13): whether the controller said so, the
+         *  callback of the ask whose answer it followed (null: the step put no ask), and the callback it landed
+         *  at, the step's end or the action's end. */
+        boolean landed;
+        String landedAfter;
         String landedAt;
         int ends;
         /** The callbacks the open action has gone through, for the table of what an injection at the end undid. */
@@ -1334,6 +1343,9 @@ final class ForkUndoMeasure {
             planMode = bisecting ? END : NONE;
             bisecting = false;
             planAt = null;
+            planDid = NONE;
+            landed = false;
+            landedAfter = null;
             landedAt = null;
             through.clear();
             if (V2_PROOF.equals("inject") && marked % V2_EVERY == 0) {
@@ -1391,18 +1403,23 @@ final class ForkUndoMeasure {
                 }
                 final int mode = planMode == CANCEL && cancellable ? CANCEL : THROW;
                 planAt = (mode == THROW ? "throw " : "cancel ") + "depth " + ordinal + " " + callback;
+                planDid = mode;
                 return mode;
             }
             if (planMode == NONE || planMode == END || ordinal < planK || (planMode == CANCEL && !cancellable)) {
                 return NONE;
             }
             planAt = (planMode == THROW ? "throw " : "cancel ") + "depth " + ordinal + " " + callback;
+            planDid = planMode;
             return planMode;
         }
 
         @Override
-        public void landed(final Game g, final String callback, final String answered) {
-            landedAt = answered == null ? "the step's end" : answered;
+        public void landed(final Game g, final int mode, final String callback, final String answered,
+                final String at) {
+            landed = true;
+            landedAfter = answered;
+            landedAt = at;
         }
 
         @Override
@@ -1442,9 +1459,9 @@ final class ForkUndoMeasure {
                 V2P_WHY.merge(injected ? "injected" : String.valueOf(why), 1, Integer::sum);
                 if (injected && planAt != null && planMode != END) {
                     V2P_AT.merge(planAt.replaceAll("depth \\d+ ", ""), 1, Integer::sum);
-                    if (landedAt != null) {
-                        // the throw followed the seat's answer: the report counts these after the ask (point 13)
-                        V2P_AT.merge("after " + landedAt, 1, Integer::sum);
+                    for (final String key : forge.ai.anvil.V2Controller.Proof.landing(planDid, planAt.replaceAll("^\\w+ depth \\d+ ", ""), landed,
+                            landedAfter, landedAt)) {
+                        V2P_AT.merge(key, 1, Integer::sum);
                     }
                     V2P_AT.merge("depth " + planAt.replaceAll(".*depth (\\d+) .*", "$1"), 1, Integer::sum);
                 }
@@ -1452,8 +1469,8 @@ final class ForkUndoMeasure {
             if (injected) {
                 if (planMode == END) {
                     ends++;
-                } else if (planMode == THROW) {
-                    throwsIn++;
+                } else if (planDid == THROW) {
+                    throwsIn++;         // by what was injected: a cancel planned where none is read is a throw
                 } else {
                     cancels++;
                 }
