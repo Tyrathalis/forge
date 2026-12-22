@@ -1130,7 +1130,8 @@ final class ForkUndoMeasure {
      *  It aims the proof at the asks a random seat seldom reaches inside an action (a cost part's). The
      *  controller gives the proof a step of the seat's own by the name the step's asks are filed under
      *  (a cost part is `getCostDecisionMaker`), at the step's opening, where a cancel is read; where the refusal
-     *  then lands is the controller's to say ({@code landed}; interface version 6, point 13). */
+     *  then lands is the controller's to say ({@code landed}; interface version 6, point 13). An aimed plan is
+     *  not spent on a step that puts no ask. */
     private static final java.util.Set<String> V2_AT = new java.util.HashSet<>(java.util.Arrays.asList(
             System.getProperty("anvil.v2.proof.at", "").split(",")));
     static {
@@ -1404,7 +1405,9 @@ final class ForkUndoMeasure {
                 final int mode = planMode == CANCEL && cancellable ? CANCEL : THROW;
                 planAt = (mode == THROW ? "throw " : "cancel ") + "depth " + ordinal + " " + callback;
                 planDid = mode;
-                return mode;
+                // an aimed plan is for a step that asks: one that puts no ask is passed over and the plan is
+                // given again at the next callback of the name (most cost parts are a tap, which asks nothing)
+                return mode | ASKED;
             }
             if (planMode == NONE || planMode == END || ordinal < planK || (planMode == CANCEL && !cancellable)) {
                 return NONE;

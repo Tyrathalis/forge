@@ -64,13 +64,17 @@ public class V2AimedRefusalTest extends AITest {
 
     /** The proof as the driver aims it (ForkUndoMeasure, -Danvil.v2.proof.at): the first callback of the open action
      *  whose name is the aimed one takes the plan, a cancel where the plan is one and the callback reads one, and a
-     *  throw otherwise. */
+     *  throw otherwise, and the plan is for a step that puts an ask (ASKED). With `anyStep` the plan is spent on the
+     *  step whatever it asks, as a plan by depth is. */
     private final class Aimed implements V2Controller.Proof {
         final String name;
         final int plan;
         final Runnable atLanding;
+        boolean anyStep;
         final List<String> injects = new ArrayList<>();
+        /** The plans spent, when `anyStep`; and every plan given for a step that asks, spent or passed over. */
         final List<String> planned = new ArrayList<>();
+        final List<String> given = new ArrayList<>();
         final List<String> landed = new ArrayList<>();
         final List<String> undone = new ArrayList<>();
         /** The frame's lines when the refusal landed. */
@@ -100,12 +104,16 @@ public class V2AimedRefusalTest extends AITest {
             final int paren = callback.indexOf('(');
             final String n = paren < 0 ? callback : callback.substring(0, paren);
             injects.add(n + " cancellable=" + cancellable);
-            if (!planned.isEmpty() || !n.equals(name)) {
+            if (!planned.isEmpty() || !landed.isEmpty() || !n.equals(name)) {
                 return NONE;
             }
             final int mode = plan == CANCEL && cancellable ? CANCEL : THROW;
-            planned.add((mode == CANCEL ? "cancel " : "throw ") + callback);
-            return mode;
+            if (anyStep) {
+                planned.add((mode == CANCEL ? "cancel " : "throw ") + callback);
+                return mode;
+            }
+            given.add((mode == CANCEL ? "cancel " : "throw ") + callback);
+            return mode | ASKED;
         }
 
         @Override
@@ -275,7 +283,7 @@ public class V2AimedRefusalTest extends AITest {
         final Aimed proof = seer(V2Controller.Proof.THROW, left);
         AssertJUnit.assertEquals("the proof's name meets the part's opening, where a cancel can be read: "
                 + proof.injects, "getCostDecisionMaker cancellable=true", proof.injects.get(0));
-        AssertJUnit.assertEquals(proof.planned.toString(), List.of("throw " + V2CostAsks.CB), proof.planned);
+        AssertJUnit.assertEquals(proof.given.toString(), List.of("throw " + V2CostAsks.CB), proof.given);
         AssertJUnit.assertEquals(proof.landed.toString(), List.of("throw " + V2CostAsks.CB + " | " + V2CostAsks.CB
                 + " | cost:CostPartMana()"), proof.landed);
         AssertJUnit.assertEquals("the sacrifice was paid when the throw landed", 1, left[0]);
@@ -292,7 +300,7 @@ public class V2AimedRefusalTest extends AITest {
     public void aCancelAimedAtACostPartLandsAfterItsAskIsAnswered() throws java.io.IOException {
         final int[] left = {-1};
         final Aimed proof = seer(V2Controller.Proof.CANCEL, left);
-        AssertJUnit.assertEquals(proof.planned.toString(), List.of("cancel " + V2CostAsks.CB), proof.planned);
+        AssertJUnit.assertEquals(proof.given.toString(), List.of("cancel " + V2CostAsks.CB), proof.given);
         AssertJUnit.assertEquals(proof.landed.toString(), List.of("cancel " + V2CostAsks.CB + " | " + V2CostAsks.CB
                 + " | the step's end"), proof.landed);
         AssertJUnit.assertEquals("a declined part is not paid", 2, left[0]);
@@ -309,7 +317,7 @@ public class V2AimedRefusalTest extends AITest {
     public void aCancelAimedAtAPaymentLandsAfterItsSourcesAreAsked() throws java.io.IOException {
         final int[] tappedThen = {-1};
         final Aimed proof = bears(V2Controller.Proof.CANCEL, tappedThen);
-        AssertJUnit.assertEquals(proof.planned.toString(), List.of("cancel " + V2Pay.CB), proof.planned);
+        AssertJUnit.assertEquals(proof.given.toString(), List.of("cancel " + V2Pay.CB), proof.given);
         AssertJUnit.assertEquals(proof.landed.toString(), List.of("cancel " + V2Pay.CB + " | " + V2Pay.CB
                 + " | the step's end"), proof.landed);
         final int ask = answeredAsk("payManaCost", proof.linesAtLanding);
@@ -326,7 +334,7 @@ public class V2AimedRefusalTest extends AITest {
     public void aThrowAimedAtAPaymentLandsOnceTheChosenSourceIsTapped() throws java.io.IOException {
         final int[] tappedThen = {-1};
         final Aimed proof = bears(V2Controller.Proof.THROW, tappedThen);
-        AssertJUnit.assertEquals(proof.planned.toString(), List.of("throw " + V2Pay.CB), proof.planned);
+        AssertJUnit.assertEquals(proof.given.toString(), List.of("throw " + V2Pay.CB), proof.given);
         AssertJUnit.assertEquals(proof.landed.toString(), List.of("throw " + V2Pay.CB + " | " + V2Pay.CB + " | "
                 + V2Pay.CB), proof.landed);
         AssertJUnit.assertEquals("the first source was tapped when the throw landed", 1, tappedThen[0]);
@@ -376,6 +384,7 @@ public class V2AimedRefusalTest extends AITest {
         addCard("Sakura-Tribe Elder", p);
         final V2Controller c = seat(game, p);
         final Aimed proof = new Aimed("getCostDecisionMaker", V2Controller.Proof.THROW, () -> { });
+        proof.anyStep = true;
         V2Controller.proof = proof;
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertEquals(1, chosen.size());
@@ -386,6 +395,39 @@ public class V2AimedRefusalTest extends AITest {
                 proof.landed);
         AssertJUnit.assertEquals("no ask of the cost part is in the frame: " + lines, -1,
                 answeredAsk("getCostDecisionMaker", lines.size()));
+    }
+
+    /** An aimed plan is for a step that puts an ask, and is not spent on one that puts none. In a smoke of 24 games
+     *  every one of 249 plans aimed at a cost part went to a part that asked nothing, a tap or a sacrifice of the
+     *  card itself, and none followed an answer (12-21). Sakura-Tribe Elder's own sacrifice is passed over, the
+     *  activation stands, and the proof is asked again at the callbacks that follow. */
+    @Test
+    public void anAimedPlanIsNotSpentOnAStepThatPutsNoAsk() throws java.io.IOException {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCard("Sakura-Tribe Elder", p);
+        final V2Controller c = seat(game, p);
+        for (final int plan : new int[] {V2Controller.Proof.THROW, V2Controller.Proof.CANCEL}) {
+            final Aimed proof = new Aimed("getCostDecisionMaker", plan, () -> { });
+            V2Controller.proof = proof;
+            final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+            AssertJUnit.assertEquals(1, chosen.size());
+            final String option = String.valueOf(chosen.get(0));
+            if (plan == V2Controller.Proof.CANCEL) {
+                AssertJUnit.assertTrue("the plan was given at the part's opening: " + proof.given
+                        + " for " + option, c.playChosenSpellAbility(chosen.get(0)));
+                AssertJUnit.assertEquals("the Elder is sacrificed: the activation stood", 0, creatures(p));
+            } else {
+                // the throw is tried first, on the same board, with the proof refusing the action at its end so
+                // that the board is there again for the cancel
+                AssertJUnit.assertTrue(c.playChosenSpellAbility(chosen.get(0)));
+                AssertJUnit.assertEquals(0, creatures(p));
+                addCard("Sakura-Tribe Elder", p);
+            }
+            AssertJUnit.assertFalse("a plan was given: " + proof.injects, proof.given.isEmpty());
+            AssertJUnit.assertEquals("and nothing landed", List.of(), proof.landed);
+            AssertJUnit.assertEquals("and nothing was undone", List.of(), proof.undone);
+        }
     }
 
     /** The proof's record says where each refusal landed, in the keys scripts/b1_ctl_proof_report.py counts: a

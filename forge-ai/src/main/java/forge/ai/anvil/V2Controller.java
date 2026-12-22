@@ -96,6 +96,12 @@ public class V2Controller extends V2Base {
         /** The mark is taken. */
         void marked(Game g);
 
+        /** With THROW or CANCEL at the opening of a step of the seat's own: only where the step puts an ask. A step
+         *  that puts none is passed over, the plan is not spent, and the proof is asked again at the callbacks that
+         *  follow. An arm aimed at a kind of ask plans so, since most steps of a kind ask nothing (a cost part that
+         *  is a tap). */
+        int ASKED = 4;
+
         /** A callback inside the open action, numbered from 1: what to inject there. */
         int inject(Game g, int ordinal, String callback, boolean cancellable);
 
@@ -257,7 +263,7 @@ public class V2Controller extends V2Base {
             }
             return;
         }
-        if (choice && !injected && pr.inject(getGame(), ++calls, callback, false) == Proof.THROW) {
+        if (choice && !injected && (pr.inject(getGame(), ++calls, callback, false) & ~Proof.ASKED) == Proof.THROW) {
             injected = true;
             armed = callback;
             armedMode = Proof.THROW;
@@ -279,6 +285,8 @@ public class V2Controller extends V2Base {
     private int armedMode;
     /** The step it was planned at the opening of, by its depth; 0 where it was planned at an ask. */
     private int armedStep;
+    /** Whether it was planned for a step that puts an ask alone (Proof.ASKED). */
+    private boolean armedIfAsked;
     /** The callback of the first ask the seat answered since it was planned; null while there is none. */
     private String answered;
     /** The depth of the step that answer was taken in, while that step is open; 0 once it has ended, and where
@@ -333,7 +341,8 @@ public class V2Controller extends V2Base {
      * meets the step's opening, where a cancel can be planned as well as a throw. A cancel is `cancel` given in
      * place of the step's result at the step's end, so the step's asks are written and answered before it. A throw
      * waits for the step's first answered ask and lands once that answer is applied ({@link #landWaiting}); where
-     * the step puts no ask it lands at the step's end. `name` is what a refusal of the step is counted after, and
+     * the step puts no ask it lands at the step's end, or is passed over where the proof planned it for a step that
+     * asks (Proof.ASKED). `name` is what a refusal of the step is counted after, and
      * `applies` says whether the step applies each answer before its next ask.
      */
     private <T> T step(String name, String callback, T cancel, boolean applies, Supplier<T> body) {
@@ -347,12 +356,14 @@ public class V2Controller extends V2Base {
         }
         final int mine = ++steps;
         if (!injected) {
-            int mode = pr.inject(getGame(), ++calls, callback, true);
+            final int planned = pr.inject(getGame(), ++calls, callback, true);
+            final int mode = planned & ~Proof.ASKED;
             if (mode == Proof.THROW || mode == Proof.CANCEL) {
                 injected = true;
                 armed = callback;
                 armedMode = mode;
                 armedStep = mine;
+                armedIfAsked = (planned & Proof.ASKED) != 0;
                 answered = null;
             }
         }
@@ -369,6 +380,12 @@ public class V2Controller extends V2Base {
             }
         }
         if (armed == null || armedStep != mine || open == null) {
+            return result;
+        }
+        if (answered == null && armedIfAsked) {
+            // planned for a step that asks, and this one asked nothing: the plan goes on to the next callback
+            armed = null;
+            injected = false;
             return result;
         }
         if (armedMode == Proof.CANCEL) {
@@ -421,7 +438,7 @@ public class V2Controller extends V2Base {
             if (pr != null && open != null && !injected) {
                 String name = callback.substring(0, callback.indexOf('('));
                 boolean can = CANCEL.containsKey(name) || name.startsWith("cost:");   // no decision: a cancel
-                int mode = pr.inject(g, ++calls, callback, can);
+                int mode = pr.inject(g, ++calls, callback, can) & ~Proof.ASKED;
                 if (mode == Proof.THROW) {
                     injected = true;
                     throw new Refused("injected throw at " + callback);
