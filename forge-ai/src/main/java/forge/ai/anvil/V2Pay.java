@@ -819,6 +819,14 @@ final class V2Pay {
         if (V2Judge.plant("set") && read != null && !read.none() && read.hi > read.lo) {
             read.hi--;          // a planted unsound bound: one card fewer
         }
+        if (V2Judge.plant("member") && read != null && read.members.size() > 1) {
+            read.members.remove(0);     // planted: a card some completion holds is not offered
+        }
+        if (V2Judge.plant("none") && read != null) {
+            read.members.clear();       // planted: no set leaves the cost payable
+            read.lo = Integer.MAX_VALUE;
+            read.hi = -1;
+        }
         final Sets sets = V2Judge.free() ? null : read;     // the audit of the cuts reads it and does not apply it
         List<Card> offered = can;
         int lo = 0;
@@ -1097,6 +1105,9 @@ final class V2Pay {
      *  point 1 will exclude it. False where the bound does not read the board. */
     static boolean strands(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> set,
             boolean artifacts, int stage) {
+        if (V2Judge.plant("strands") && !set.isEmpty()) {
+            return true;        // planted: every set that taps a card is read as stranding the cost
+        }
         final Boolean s = V2Opt.quiet(g, "set_strands", () -> {
             final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
             if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {

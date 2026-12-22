@@ -29,7 +29,10 @@ final class V2Judge {
      * always is. "early": such a source is not offered while nothing is paid. "colour": a source read ahead may make
      * one colour alone. "x": an X's top is one below what the bound read. "set": a convoke, improvise or waterbend
      * set may hold one card fewer. "delve": a delve may take one card fewer. "kw": a keyword cost's count is one
-     * below what the bound read. "count": the listing closes an option whose mana its sources just cover.
+     * below what the bound read. "count": the listing closes an option whose mana its sources just cover. "member":
+     * a card some completion holds is left out of a convoke, improvise or waterbend set. "none": such a set is read
+     * as leaving no completion. "strands": every such set that taps a card is read as stranding the cost.
+     * "exhaust": the first refusal of an option closes it as exhausted.
      */
     static String PLANT = System.getProperty("anvil.v2.plant");
 

@@ -849,7 +849,8 @@ public class V2Controller extends V2Base {
                 : why.startsWith("threw:") ? "threw" : why.startsWith("injected") ? "injected" : "other"));
         // the failed prefix: the answers up to the last the seat chose (interface version 6, point 1)
         V2Excl.Step at = ex.fail();
-        V2Frame.closeRefused(g, why, at == null ? -1 : at.s, refused(opt, ex));
+        final String shut = refused(opt, ex);
+        V2Frame.closeRefused(g, why, at == null ? -1 : at.s, shut);
         if (pr != null) {
             pr.undone(g, p, opt.sameAs(), why, injected, clean);
             pr.refusal(opt.sameAs(), ex.last);
@@ -860,6 +861,12 @@ public class V2Controller extends V2Base {
             g.setAnvilCapReason("undo_void");
             g.setGameOver(GameEndReason.Draw);
             return false;
+        }
+        if (shut != null && pr == null && CLOSURES) {
+            auditClosure(g, opt, shut);
+            if (g.isGameOver()) {
+                return false;
+            }
         }
         again = true;
         return false;
@@ -874,7 +881,7 @@ public class V2Controller extends V2Base {
      *  (sound: `exhausted`) or at its third refused prefix (a truncation: `whole`), and stays open otherwise
      *  (null). */
     private String refused(V2Opt.Built opt, V2Excl ex) {
-        if (ex.exhausted) {
+        if (ex.exhausted || V2Judge.plant("exhaust")) {
             closed.add(opt.sameAs());
             count("closed_exhausted");
             return "exhausted";
@@ -1008,6 +1015,33 @@ public class V2Controller extends V2Base {
         }
     }
 
+    /**
+     * Judges an option its refusals just closed, with the game back at the mark. `exhausted` says that no
+     * continuation is left, so a judged play that stands shows it unsound. `whole` is a truncation at the third
+     * refused prefix and claims nothing, so what stands there is counted and is no fault. An exclusion that leaves
+     * the option open (a payment called short) is not judged.
+     */
+    private void auditClosure(Game g, V2Opt.Built opt, String shut) {
+        if (V2Judge.PLANT != null) {
+            count("planted:" + V2Judge.PLANT);
+        }
+        final long options = judgedOptions;
+        final String judged = judgeAll(opt, false);
+        judgedOptions = options;        // the seeds of the listing's audit are what they are without this
+        if (g.isGameOver()) {
+            return;
+        }
+        count("judge:closed_" + shut + ">" + judged);
+        if (shut.equals("exhausted") && judged.equals("stood")) {
+            count("judge_unsound");
+            if (unsoundPrinted++ < 60) {
+                System.err.println("[v2-check] JUDGE_UNSOUND stood closed_exhausted | " + opt.way.base.getHostCard()
+                        + " | " + V2Opt.trunc(String.valueOf(opt.sa)).replace('\n', ' ') + " | turn "
+                        + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
+            }
+        }
+    }
+
     /** One option played under a mark with the heuristic answering, read, and undone: "stood", or the callback
      *  the refusal followed ("pay", "tgt", "announce", "cost", "none", "other"), or "threw". */
     private String trial(Game g, Player p, V2Opt.Built opt) {
@@ -1073,6 +1107,9 @@ public class V2Controller extends V2Base {
     /** The audit of the cuts inside an action (O-197): each open option is judged as well, the bounds of its asks
      *  read and not applied. On wherever the audit is; -Danvil.v2.check.audit.cuts=0 turns it off. */
     private static final boolean CUTS = Integer.getInteger("anvil.v2.check.audit.cuts", 1) > 0;
+    /** Whether a closure made after a refusal is judged (registry O-201): on wherever the audit is. A fork test sets
+     *  it for its own board. */
+    static boolean CLOSURES = AUDIT > 0 && CUTS;
     /** The options this seat has judged, which each option's seeds are mixed with. */
     private long judgedOptions;
 

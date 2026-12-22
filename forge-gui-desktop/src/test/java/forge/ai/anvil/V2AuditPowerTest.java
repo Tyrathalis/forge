@@ -35,6 +35,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     @AfterMethod
     public void unplant() {
         V2Judge.PLANT = null;
+        V2Controller.CLOSURES = false;
     }
 
     private static void settle(final Game game) {
@@ -200,6 +201,168 @@ public class V2AuditPowerTest extends V2SeatFixture {
         final Map<String, Integer> n = audit(game, p, stoke, null);
         caught("the planted set bound", n, "judge:open>cut:set_size");
         AssertJUnit.assertTrue("the set cut is counted: " + n, at(n, "cut_tried:set_size") > 0);
+    }
+
+    /** Reverse Engineer ({3}{U}{U}, improvise) with an Island, a Sky Diamond and three Ornithopters: the Diamond's mana
+     *  is the second {U}, so no completion taps it for improvise, and the three Ornithopters are the set. */
+    private Card reverse(final Game game, final Player p) {
+        addCard("Island", p);
+        addCard("Sky Diamond", p).setTapped(false);
+        for (int i = 0; i < 3; i++) {
+            ready("Ornithopter", p);
+        }
+        for (int i = 0; i < 4; i++) {
+            addCardToZone("Island", p, ZoneType.Library);
+        }
+        final Card re = addCardToZone("Reverse Engineer", p, ZoneType.Hand);
+        settle(game);
+        return re;
+    }
+
+    @Test
+    public void theRealMemberBoundPassesWhereAMemberIsCut() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Map<String, Integer> n = audit(game, p, reverse(game, p), null);
+        passed("Reverse Engineer", n);
+        AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:open>stood") > 0);
+        AssertJUnit.assertTrue("a set with the Diamond was tried: " + n, at(n, "cut_tried:set_member") > 0);
+    }
+
+    @Test
+    public void aPlantedMemberCutIsCaught() {
+        V2Judge.PLANT = "member";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        caught("the planted member cut", audit(game, p, reverse(game, p), null), "judge:open>cut:set_member");
+    }
+
+    /** Whir of Invention ({X}{U}{U}{U}, improvise) with three Islands and an Ornithopter: X=1 is paid, and past it
+     *  no set leaves the cost payable. */
+    @Test
+    public void theRealNoneBoundPassesPastTheTopOfAnX() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Island", 3, p);
+        ready("Ornithopter", p);
+        addCardToZone("Ornithopter", p, ZoneType.Library);
+        final Card whir = addCardToZone("Whir of Invention", p, ZoneType.Hand);
+        settle(game);
+        final Map<String, Integer> n = audit(game, p, whir, null);
+        passed("Whir of Invention", n);
+        AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:x>stood") > 0);
+        AssertJUnit.assertTrue("a set was answered where none completes: " + n, at(n, "cut_tried:set_none") > 0);
+    }
+
+    @Test
+    public void aPlantedNoneIsCaught() {
+        V2Judge.PLANT = "none";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        caught("the planted none", audit(game, p, reverse(game, p), null), "judge:open>cut:set_none");
+    }
+
+    /** Reverse Engineer with three Sky Diamonds and three Ornithopters: a set of three with fewer than two
+     *  Ornithopters strands the {U}{U}, though each of its cards is held by some completion. */
+    @Test
+    public void theRealStrandingTestPasses() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Map<String, Integer> n = audit(game, p, diamonds(game, p), null);
+        passed("Reverse Engineer with three Diamonds", n);
+        AssertJUnit.assertTrue("a stranding set was tried: " + n, at(n, "cut_tried:set_strands") > 0);
+    }
+
+    private Card diamonds(final Game game, final Player p) {
+        for (int i = 0; i < 3; i++) {
+            addCard("Sky Diamond", p).setTapped(false);
+            ready("Ornithopter", p);
+        }
+        for (int i = 0; i < 4; i++) {
+            addCardToZone("Island", p, ZoneType.Library);
+        }
+        final Card re = addCardToZone("Reverse Engineer", p, ZoneType.Hand);
+        settle(game);
+        return re;
+    }
+
+    @Test
+    public void aPlantedStrandingTestIsCaught() {
+        V2Judge.PLANT = "strands";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        caught("the planted stranding test", audit(game, p, reverse(game, p), null), "judge:open>cut:set_strands");
+    }
+
+    // ------------------------------------------------------------------
+    // closures made after a refusal
+
+    /** Mind Stone on a Wastes under Forsaken Monument and the opponent's Urborg: the {C} pays it and the {B} does
+     *  not, and the seat picks the {B} first (the board of V2RefusalBoardsTest). */
+    private Map<String, Integer> monument() {
+        V2Controller.CLOSURES = true;
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCard("Urborg, Tomb of Yawgmoth", oppOf(game));
+        addCard("Forsaken Monument", p);
+        ready("Wastes", p);
+        final Card stone = addCardToZone("Mind Stone", p, ZoneType.Hand);
+        settle(game);
+        final Script script = new Script().play(stone).play(stone);
+        script.on("payManaCost", "source", a -> {
+            for (int i = 0; i < a.opts.size(); i++) {
+                if (a.opts.get(i).contains("Add {B}") && !a.out.contains(List.of(i))) {
+                    return List.of(i);
+                }
+            }
+            return a.firstOpen();
+        });
+        sit(game, p, script);
+        frame(game);
+        round(game);
+        final Map<String, Integer> n = counters(game);
+        say("Mind Stone in " + game.getZoneOf(game.findById(stone.getId())) + "; " + n);
+        return n;
+    }
+
+    /** A closure called exhausted at the first refusal, where another pick pays, is caught. */
+    @Test
+    public void aPlantedExhaustedClosureIsCaught() {
+        V2Judge.PLANT = "exhaust";
+        final Map<String, Integer> n = monument();
+        caught("the planted closure after a refusal", n, "judge:closed_exhausted>stood");
+    }
+
+    /** The same refusal closes nothing without the plant. */
+    @Test
+    public void theRefusalOfOnePickClosesNothing() {
+        final Map<String, Integer> n = monument();
+        AssertJUnit.assertTrue("a pick was refused: " + n, at(n, "undo") > 0);
+        AssertJUnit.assertEquals("nothing is judged closed: " + n, 0, at(n, "judge:closed"));
+        passed("Mind Stone", n);
+    }
+
+    /** Hill Giant ({3}{R}) with two Mountains, left open by the listing for the test: its one play is refused, the
+     *  option closes as exhausted, and no judged play stands. */
+    @Test
+    public void aSoundExhaustedClosureIsJudgedAndPasses() {
+        V2Controller.CLOSURES = true;
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCards("Mountain", 2, p);
+        final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
+        sit(game, p, new Script().play(giant));
+        frame(game);
+        V2Frame.SKIP.add("pay");
+        try {
+            round(game);
+        } finally {
+            V2Frame.SKIP.remove("pay");
+        }
+        final Map<String, Integer> n = counters(game);
+        say("Hill Giant: " + n);
+        AssertJUnit.assertTrue("the closure is judged: " + n, at(n, "judge:closed_exhausted>refused") > 0);
+        passed("Hill Giant", n);
     }
 
     /** A delve may take one card fewer: Treasure Cruise ({7}{U}) with three Islands and seven cards in the
