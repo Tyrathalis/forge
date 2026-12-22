@@ -21,8 +21,8 @@ import forge.game.zone.ZoneType;
  * action's end; a cancel is the step's own result, given at the step's end. The proof aims at a cost part by the
  * name its asks are filed under, and is told where each refusal landed.
  *
- * Each board is the one the reviews of 12-21 reproduced the defect on (Neon's checker B, N12): Viscera Seer's
- * sacrifice with a creature to choose, and Grizzly Bears cast from two lands that are not alike.
+ * The boards are the ones a review's checker reproduced the defects on: Viscera Seer's sacrifice with a creature
+ * to choose, and Grizzly Bears cast from two lands that are not alike.
  */
 public class V2AimedRefusalTest extends AITest {
 
@@ -403,10 +403,9 @@ public class V2AimedRefusalTest extends AITest {
                 answeredAsk("getCostDecisionMaker", lines.size()));
     }
 
-    /** An aimed plan is for a step that puts an ask, and is not spent on one that puts none. In a smoke of 24 games
-     *  every one of 249 plans aimed at a cost part went to a part that asked nothing, a tap or a sacrifice of the
-     *  card itself, and none followed an answer (12-21). Sakura-Tribe Elder's own sacrifice is passed over, the
-     *  activation stands, and the proof is asked again at the callbacks that follow. */
+    /** An aimed plan is for a step that puts an ask, and is not spent on one that puts none: most cost parts ask
+     *  nothing, a tap or a sacrifice of the card itself, and a plan spent there follows no answer. Sakura-Tribe
+     *  Elder's own sacrifice is passed over, the activation stands, and the proof is told and asked again. */
     @Test
     public void anAimedPlanIsNotSpentOnAStepThatPutsNoAsk() throws java.io.IOException {
         final Game game = initAndCreateGame();
