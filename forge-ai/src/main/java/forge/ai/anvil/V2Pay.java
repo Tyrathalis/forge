@@ -869,7 +869,13 @@ final class V2Pay {
                     chosen.sort(java.util.Comparator.comparingInt(order::indexOf));
                     // A member that would pay nothing is not tapped, so such a set is not the set applied: it is
                     // refused at the ask as a stranding set is (O-195; Astra's review of the build, 5a).
-                    final boolean idle = !everyMemberPays(chosen, 0, new ManaCostBeingPaid(manaCost), artifacts);
+                    // The order it is applied in is the offer's where every card pays in that order and the rest can
+                    // be paid, else one in which they do (O-201: {R/G}{G}{G/W} by two Bears and then a Goblin).
+                    final List<Card> applied = applied(seat, g, p, sa, manaCost, chosen, artifacts, stage);
+                    final boolean idle = applied == null || V2Judge.plant("idle") && chosen.size() > 1;
+                    if (!idle) {
+                        chosen = applied;
+                    }
                     if (!idle && (sets == null || sets.none()
                             || !strands(seat, g, p, sa, manaCost, chosen, artifacts, stage))) {
                         if (collect && read != null && !idle) {
@@ -930,26 +936,125 @@ final class V2Pay {
         return out;
     }
 
-    /** Whether the members of `set` from `from` on can each pay a part of `left`, in the set's order and as the
-     *  engine applies a convoke or an improvise: a card of one colour pays that colour or a generic part, and a card
-     *  of several pays one of the colours still unpaid. */
+    /** The colours a card tapped for convoke or improvise may pay as, by what is left of the cost: a card of one
+     *  colour pays that colour or a generic part, a card of several is asked which of those still unpaid, or none
+     *  (a generic part), and where none or one of its colours is left it is not asked. */
+    private static List<Byte> colours(Card c, ManaCostBeingPaid left, boolean artifacts) {
+        final List<Byte> colours = new ArrayList<>();
+        if (artifacts) {
+            colours.add(ManaCostShard.COLORLESS.getColorMask());
+        } else {
+            ColorSet colors = c.getColor();
+            if (colors.isMulticolor()) {
+                colors = ColorSet.fromMask(colors.getColor() & left.getUnpaidColors());
+            }
+            if (colors.isMulticolor()) {
+                for (final byte one : MagicColor.WUBRG) {
+                    if (colors.hasAnyColor(one)) {
+                        colours.add(one);
+                    }
+                }
+                colours.add((byte) 0);
+            } else {
+                colours.add(colors.getColor());
+            }
+        }
+        return colours;
+    }
+
+    /** Whether the members of `set` from `from` on can each pay a part of `left`, applied in the set's order as the
+     *  engine applies a convoke or an improvise. */
     static boolean everyMemberPays(List<Card> set, int from, ManaCostBeingPaid left, boolean artifacts) {
         if (from >= set.size()) {
             return true;
         }
-        final Card c = set.get(from);
-        final ColorSet colors = artifacts ? null : c.getColor();
-        if (artifacts || !colors.isMulticolor()) {
-            final byte color = artifacts ? ManaCostShard.COLORLESS.getColorMask() : colors.getColor();
+        for (final byte one : colours(set.get(from), left, artifacts)) {
             final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
-            return after.payManaViaConvoke(color) != null && everyMemberPays(set, from + 1, after, false);
-        }
-        for (MagicColor.Color col : ColorSet.fromMask(colors.getColor() & left.getUnpaidColors())) {
-            final byte one = col.getColorMask();
-            final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
-            if (after.payManaViaConvoke(one) != null && everyMemberPays(set, from + 1, after, false)) {
+            if (after.payManaViaConvoke(one) != null && everyMemberPays(set, from + 1, after, artifacts)) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /** Whether the order a set's cards are applied in can change what they pay. The engine gives a card the first of
+     *  the parts it can pay, so with two different hybrids ({R/G} and {G/W}) a card may take the one another needs,
+     *  and a part of two generic or one colour is left half paid by a card of another colour. A card of several
+     *  colours is asked for those unpaid at its turn. With none of these the same parts are left whatever the
+     *  order. */
+    static boolean orderMatters(List<Card> set, ManaCostBeingPaid cost) {
+        if (set.size() < 2) {
+            return false;
+        }
+        for (Card c : set) {
+            if (c.getColor().isMulticolor()) {
+                return true;
+            }
+        }
+        int hybrids = 0;
+        for (ManaCostShard s : cost.getDistinctShards()) {
+            if (s.isOr2Generic()) {
+                return true;
+            }
+            hybrids += Integer.bitCount(s.getColorMask() & 0xff) > 1 ? 1 : 0;
+        }
+        return hybrids > 1;
+    }
+
+    /**
+     * An order of `set` in which each card pays a part of `cost` and what is left passes `rest`, or null where there
+     * is none: the set's own order where that one does, else the first the search meets (the breaker's hybrid board
+     * of 12-22, registry O-201). A person who taps the cards one by one chooses the order as well.
+     */
+    static List<Card> payingOrder(List<Card> set, ManaCostBeingPaid cost, boolean artifacts,
+            java.util.function.Predicate<ManaCostBeingPaid> rest) {
+        return payingOrder(set, cost, artifacts, rest, !artifacts && orderMatters(set, cost));
+    }
+
+    /** The search itself; `any`: whether another order than the set's own is tried. */
+    static List<Card> payingOrder(List<Card> set, ManaCostBeingPaid cost, boolean artifacts,
+            java.util.function.Predicate<ManaCostBeingPaid> rest, boolean any) {
+        final List<Card> out = new ArrayList<>();
+        return order(new ArrayList<>(set), cost, artifacts, rest, any, out, new java.util.HashSet<>()) ? out : null;
+    }
+
+    private static boolean order(List<Card> to, ManaCostBeingPaid left, boolean artifacts,
+            java.util.function.Predicate<ManaCostBeingPaid> rest, boolean any, List<Card> out,
+            java.util.Set<String> dead) {
+        if (to.isEmpty()) {
+            return rest == null || rest.test(left);
+        }
+        // what follows depends on the colours still to come and on the cost left, so a state that failed fails again
+        final StringBuilder state = new StringBuilder();
+        if (any) {
+            final int[] many = new int[64];
+            for (Card c : to) {
+                many[c.getColor().getColor() & 63]++;
+            }
+            state.append(java.util.Arrays.toString(many)).append(left.toString(false, null));
+            if (dead.contains(state.toString())) {
+                return false;
+            }
+        }
+        final java.util.Set<Byte> seen = new java.util.HashSet<>();
+        for (int i = 0; i < (any ? to.size() : 1); i++) {
+            final Card c = to.get(i);
+            if (any && !seen.add(c.getColor().getColor())) {
+                continue;       // a card of the same colours was tried in this place
+            }
+            to.remove(i);
+            out.add(c);
+            for (final byte one : colours(c, left, artifacts)) {
+                final ManaCostBeingPaid next = new ManaCostBeingPaid(left);
+                if (next.payManaViaConvoke(one) != null && order(to, next, artifacts, rest, any, out, dead)) {
+                    return true;
+                }
+            }
+            out.remove(out.size() - 1);
+            to.add(i, c);
+        }
+        if (any) {
+            dead.add(state.toString());
         }
         return false;
     }
@@ -1026,7 +1131,7 @@ final class V2Pay {
             for (int i = 0; i < kinds.size(); i++) {
                 set.addAll(kinds.get(i).subList(0, n[i]));
             }
-            if (completes(b, sa, cost, set, artifacts, later, true)) {
+            if (completing(b, sa, cost, set, artifacts, later) != null) {
                 out.lo = Math.min(out.lo, total);
                 out.hi = Math.max(out.hi, total);
                 for (int i = 0; i < kinds.size(); i++) {
@@ -1045,52 +1150,57 @@ final class V2Pay {
         return true;
     }
 
+    /** An order of `set` in which each of its cards pays a part and the bound reads the rest as payable, or null: a
+     *  card that pays nothing is not tapped, so the bounds of the ask count only sets whose every card pays. */
+    private static List<Card> completing(V2Check.Board b, SpellAbility sa, ManaCost cost, List<Card> set,
+            boolean artifacts, V2Check.Keys later) {
+        final java.util.Set<Card> gone = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        gone.addAll(set);
+        return payingOrder(set, new ManaCostBeingPaid(cost), artifacts,
+                left -> V2Check.rest(b, sa, left.getUnpaidShards(), null, false, later, gone));
+    }
+
+    /** The order a set answered is applied in: one that leaves the rest payable where the bound reads the board and
+     *  there is one, else one in which every card pays, else null. */
+    private static List<Card> applied(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost,
+            List<Card> set, boolean artifacts, int stage) {
+        if (!artifacts && orderMatters(set, new ManaCostBeingPaid(cost))) {
+            final List<Card> best = V2Opt.quiet(g, "set_order", () -> {
+                final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+                final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
+                return completing(b, sa, cost, set, artifacts,
+                        V2Check.keys(b, sa, sa.getHostCard(), tapsHost, stage + 1));
+            });
+            if (best != null) {
+                return best;
+            }
+        }
+        return payingOrder(set, new ManaCostBeingPaid(cost), artifacts, null);
+    }
+
     /** Whether some completion of a payment holds `set`, tapped in its order: the colours the seat may still
-     *  choose for a card of several are each tried, and the rest is read by the bound. `every`: each card of the
-     *  set pays a part. A card that pays nothing is not tapped, so a set with one is the same play as the set
-     *  without it: the bounds of the ask count only sets whose every card pays, and a set answered is refused only
-     *  where no completion holds it either way. */
+     *  choose for a card of several are each tried, and the rest is read by the bound. A card that pays nothing is
+     *  not tapped, and a set answered is refused only where no completion holds it with such a card or without. */
     private static boolean completes(V2Check.Board b, SpellAbility sa, ManaCost cost, List<Card> set,
-            boolean artifacts, V2Check.Keys later, boolean every) {
+            boolean artifacts, V2Check.Keys later) {
         return completes(b, sa, new ManaCostBeingPaid(cost), set, 0, artifacts, later,
-                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()), every);
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
     }
 
     private static boolean completes(V2Check.Board b, SpellAbility sa, ManaCostBeingPaid left, List<Card> set, int at,
-            boolean artifacts, V2Check.Keys later, java.util.Set<Card> gone, boolean every) {
+            boolean artifacts, V2Check.Keys later, java.util.Set<Card> gone) {
         if (at == set.size()) {
             return V2Check.rest(b, sa, left.getUnpaidShards(), null, false, later, gone);
         }
         final Card c = set.get(at);
-        final List<Byte> colours = new ArrayList<>();
-        if (artifacts) {
-            colours.add(ManaCostShard.COLORLESS.getColorMask());
-        } else {
-            ColorSet colors = c.getColor();
-            if (colors.isMulticolor()) {
-                colors = ColorSet.fromMask(colors.getColor() & left.getUnpaidColors());
-            }
-            if (colors.isMulticolor()) {
-                for (final byte one : MagicColor.WUBRG) {
-                    if (colors.hasAnyColor(one)) {
-                        colours.add(one);
-                    }
-                }
-                colours.add((byte) 0);
-            } else {
-                colours.add(colors.getColor());
-            }
-        }
+        final List<Byte> colours = colours(c, left, artifacts);
         for (final byte colour : colours) {
             final ManaCostBeingPaid next = new ManaCostBeingPaid(left);
             final boolean paid = next.payManaViaConvoke(colour) != null;
-            if (!paid && every) {
-                continue;
-            }
             if (paid) {
                 gone.add(c);
             }
-            final boolean ok = completes(b, sa, next, set, at + 1, artifacts, later, gone, every);
+            final boolean ok = completes(b, sa, next, set, at + 1, artifacts, later, gone);
             if (paid) {
                 gone.remove(c);
             }
@@ -1115,7 +1225,7 @@ final class V2Pay {
             }
             final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
             final V2Check.Keys later = V2Check.keys(b, sa, sa.getHostCard(), tapsHost, stage + 1);
-            return !completes(b, sa, cost, set, artifacts, later, false);
+            return !completes(b, sa, cost, set, artifacts, later) && completing(b, sa, cost, set, artifacts, later) == null;
         });
         return s != null && s;
     }

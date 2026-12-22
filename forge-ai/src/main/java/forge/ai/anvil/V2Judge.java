@@ -32,7 +32,7 @@ final class V2Judge {
      * below what the bound read. "count": the listing closes an option whose mana its sources just cover. "member":
      * a card some completion holds is left out of a convoke, improvise or waterbend set. "none": such a set is read
      * as leaving no completion. "strands": every such set that taps a card is read as stranding the cost.
-     * "exhaust": the first refusal of an option closes it as exhausted, and every fifth action that stood is called
+     * "idle": a set of two cards or more is called one that holds a card that pays nothing. "exhaust": the first refusal of an option closes it as exhausted, and every fifth action that stood is called
      * refused: few of a game's own refusals are of an option the seat could pay.
      */
     static String PLANT = System.getProperty("anvil.v2.plant");

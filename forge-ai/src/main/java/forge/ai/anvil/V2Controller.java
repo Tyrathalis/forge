@@ -965,6 +965,17 @@ public class V2Controller extends V2Base {
                 }
                 count("judge:" + (o.shut == null ? hasX ? "x" : "open" : o.shut) + ">"
                         + (judged.startsWith("cut:") ? "cut:" + judged.substring(4).split("[:=]")[0] : judged));
+                if (o.shut == null && outcome.equals("stood") && judged.equals("refused")) {
+                    // the heuristic made the play and no play of the seat's own does, its bounds off: something the
+                    // judge shares with the seat loses it, or the heuristic pays in a way the seat has no answer for
+                    // (sampled: or the plays it takes were not among the sample)
+                    count(judgedWhole ? "judge_blind" : "judge_blind_sampled");
+                    if (judgedWhole && unsoundPrinted++ < 60) {
+                        System.err.println("[v2-check] JUDGE_BLIND " + o.way.base.getHostCard() + " | "
+                                + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | turn "
+                                + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
+                    }
+                }
                 if (o.shut != null ? judged.equals("stood") : judged.equals("x_above") || judged.startsWith("cut:")) {
                     count("judge_unsound");
                     if (unsoundPrinted++ < 60) {
@@ -1116,6 +1127,8 @@ public class V2Controller extends V2Base {
     static boolean CLOSURES = AUDIT > 0 && CUTS;
     /** The actions that stood under the plant "exhaust", of which every fifth is called refused. */
     private int plantedStood;
+    /** Whether the last option judged was walked whole. */
+    private boolean judgedWhole;
     /** The options this seat has judged, which each option's seeds are mixed with. */
     private long judgedOptions;
 
@@ -1239,6 +1252,10 @@ public class V2Controller extends V2Base {
                 count("judge_plays");
             }
             count(whole ? "judge_walked" : "judge_sampled");
+            if (!whole && verdict == null && !plainStood && !wideStood) {
+                count("judge_no_verdict");      // no play stood and the tree was not walked whole: nothing is shown
+            }
+            judgedWhole = whole;
             for (Map.Entry<String, Integer> e : tried.entrySet()) {
                 for (int i = 0; i < e.getValue(); i++) {
                     count("cut_tried:" + e.getKey());

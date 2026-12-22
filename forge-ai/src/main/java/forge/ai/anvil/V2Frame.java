@@ -26,7 +26,7 @@ import forge.game.player.RegisteredPlayer;
 import forge.item.PaperCard;
 
 /**
- * The frame writer of the v2 interface, at interface version 5 (Anvil's
+ * The frame writer of the v2 interface, at interface version 6 (Anvil's
  * docs/design/v2-interface.md and anvil/v2/contract/store.schema.json). It
  * writes what those files describe: the asks of a seat the model plays
  * (V2Controller) and of a seat the stock heuristic plays (V2Recorder), the

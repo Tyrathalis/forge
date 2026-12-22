@@ -69,10 +69,10 @@ import forge.game.zone.ZoneType;
  * something on it can change what mana is made or how it may be spent (a replacement of produced mana, a
  * trigger that adds mana in a way not read here, a conversion of colours, a keyword that pays mana with life, a
  * mana ability whose cost, effect or amount is not read here). An option holds one when its own cost is not
- * read here: convoke, delve, improvise, assist, offering, emerge, waterbend, a face-down cast, a cost that
- * depends on a target or on a number its payer chooses, a part that is not mana and whose amount the cast sets,
- * and a reduction counted from the game where the option pays with more than mana and a tap. Every reason is
- * counted, which sizes what an exact search would add (2.4.4).
+ * read here: assist, offering, emerge, a face-down cast, a cost that depends on a target or on a number its
+ * payer chooses, a part that is not mana and whose amount the cast sets, and a reduction counted from the game
+ * where the option pays with more than mana and a tap. Every reason is counted, which sizes what an exact search
+ * would add (2.4.4).
  *
  * <b>A spell is read before it moves, and the engine reads it on the stack.</b> Its card is given the zone it is
  * cast from and the ability that casts it for the length of the read, which is what a reduction for spells cast
@@ -102,8 +102,8 @@ import forge.game.zone.ZoneType;
  * costs that the listing does not build. A reduction that may not take the cost below a floor (MinMana) is the
  * one kind whose result is known to turn on the order, and it is unread.
  * <p>
- * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses now is
- * no source. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
+ * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses by its own
+ * condition is no source, and the option is open where another source or the option's own cost could meet it. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
  * counters) is read now, and only on a board where no source's cost or effect, and no cost of the option,
  * could raise it.
  *
@@ -279,10 +279,19 @@ final class V2Check {
                 wild(b, "lifeformana");     // a part of a cost can be paid with life (the payers read it, not the engine)
             }
         }
+        boolean paysLife = false;
+        boolean gainsLife = false;
         for (Card c : cards) {
             for (SpellAbility ma : abilities(c, p, b)) {
                 try {
                     ma.setActivatingPlayer(p);
+                    paysLife |= ma.getPayCosts() != null && ma.getPayCosts().hasSpecificCostType(CostPayLife.class);
+                    gainsLife |= gainsLife(ma);
+                    if (ma.getPayCosts() != null && ma.getPayCosts().hasSpecificCostType(CostUntap.class)) {
+                        // its card may be tapped by the payment itself, for a keyword or another cost, and then be
+                        // untapped for this mana (Pili-Pala under improvise; the breaker of 12-22, O-201)
+                        wild(b, "source:untap");
+                    }
                     if (!ma.canPlay()) {
                         b.dormant |= dormant(ma);
                         continue;
@@ -312,6 +321,11 @@ final class V2Check {
             // a source's cost or effect may meet the condition of a mana ability that is refused now, inside one
             // payment (Phyrexian Tower's sacrifice of an Elf beside Lys Alana Dignitary; checker A's A2, 12-21)
             wild(b, "source:dormant");
+        }
+        if (paysLife && gainsLife) {
+            // a source that costs life is bounded, or refused, by the life held now, and another raises it inside the
+            // payment (Pristine Talisman beside Myr Convert at 1 life; the breaker of 12-22, O-201)
+            wild(b, "life:gained");
         }
         if ((b.computed && moves) || (b.power && shifts)) {
             wild(b, "amount:moved");        // one source's cost or effect can raise what another is computed from
@@ -359,6 +373,16 @@ final class V2Check {
             }
         }
         return out;
+    }
+
+    /** Whether a mana ability gains life as it makes its mana. */
+    private static boolean gainsLife(SpellAbility ma) {
+        for (SpellAbility node = ma; node != null; node = node.getSubAbility()) {
+            if (node.getApi() == ApiType.GainLife) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether a mana ability the play test refuses carries a condition of its own that a payment could meet: 0

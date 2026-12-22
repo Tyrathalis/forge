@@ -534,6 +534,45 @@ public class V2AuditPowerTest extends V2SeatFixture {
         passed("Insidious Fungus", audit(game, p, fungus, null));
     }
 
+    /** A bound the judge shares with the seat loses the play for both: the heuristic's own play shows it. */
+    @Test
+    public void aBoundTheJudgeSharesIsShownByTheHeuristicsPlay() {
+        for (final String plant : new String[] {null, "idle"}) {
+            V2Judge.PLANT = plant;
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            addCards("Mountain", 2, p);
+            ready("Raging Goblin", p);
+            ready("Raging Goblin", p);
+            addCard("Grizzly Bears", oppOf(game));
+            final Card stoke = addCardToZone("Stoke the Flames", p, ZoneType.Hand);
+            settle(game);
+            final Map<String, Integer> n = audit(game, p, stoke, null);
+            AssertJUnit.assertEquals("planted " + plant + ": " + n, plant == null ? 0 : 1, at(n, "judge_blind"));
+            closeFrame();
+        }
+    }
+
+    /** Organic Extinction by ten artifacts, one set of which pays: the judge's plays are a sample that misses it, and
+     *  the audit says that it has no verdict. */
+    @Test
+    public void aSampleInWhichNothingStandsIsNoVerdict() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        for (int i = 0; i < 8; i++) {
+            ready("Ornithopter", p);
+        }
+        for (int i = 0; i < 2; i++) {
+            addCard("Marble Diamond", p).setTapped(false);
+        }
+        addCard("Grizzly Bears", oppOf(game));
+        final Card organic = addCardToZone("Organic Extinction", p, ZoneType.Hand);
+        settle(game);
+        final Map<String, Integer> n = audit(game, p, organic, null);
+        AssertJUnit.assertEquals("no verdict: " + n, at(n, "judge:open>refused"), at(n, "judge_no_verdict"));
+        AssertJUnit.assertEquals("one option: " + n, 1, at(n, "judge:open>refused"));
+    }
+
     /** The list a reader of this class wants in one place. */
     static List<String> kinds() {
         return new ArrayList<>(List.of("pay_source", "pay_colour", "pay_elig", "pay_reflect", "pay_twin", "set_none",
