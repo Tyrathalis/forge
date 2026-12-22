@@ -358,6 +358,11 @@ final class V2Pay {
                     // while nothing has been paid, a cut that is wrong only as a first pick
                     ok = false;
                 }
+                if (V2Judge.plant("outer") && sa.isSpell() && "Mountain".equals(o.ma.getHostCard().getName())) {
+                    // planted (the attribution review of 12-21): a Mountain is not offered toward a spell's cost,
+                    // and is offered toward a mana ability's
+                    ok = false;
+                }
                 if (V2Judge.plant("colour") && Integer.bitCount(o.viable & 0xff) > 1) {
                     o.viable = (byte) Integer.lowestOneBit(o.viable & 0xff);     // planted: one colour alone
                 }

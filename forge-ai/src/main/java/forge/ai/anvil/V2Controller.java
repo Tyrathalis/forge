@@ -937,7 +937,8 @@ public class V2Controller extends V2Base {
      * seat's own payment cannot pay what the engine lets it pay, by something a narrowing took (the mana of a
      * source it does not offer, or what tapping or sacrificing for that source turns on). Each shows a closure or
      * a bound unsound, the first for an option the listing closed. A play that stands with no cut answer is no
-     * verdict on an open option.
+     * verdict on an open option. Last, where a judged play stood and none of these spoke, the seat's own pass is
+     * walked with its bounds applied: "cut:live_none" where it is the whole tree and no play of it stands.
      */
     private String judgeAll(V2Opt.Built opt, boolean above, boolean cuts) {
         final long salt = 0x5eedL + (++judgedOptions) * 0x9E3779B97F4A7C15L;
@@ -1000,6 +1001,37 @@ public class V2Controller extends V2Base {
                 verdict = "cut:wide_only";
             } else {
                 count("judge_wide_only_sampled");       // not shown: the plain pass was not the whole tree
+            }
+        }
+        if (verdict == null && cuts && (plainStood || wideStood)) {
+            // the seat's own pass, its bounds applied: where it is walked whole and never stands, a bound inside the
+            // action lost the seat a move a judged play makes, by whatever road (a cut source's mana on the cost,
+            // or what its cost or its tap turns on: Phyrexian Tower's sacrifice for Lys Alana Dignitary). It reads
+            // no mana, so it does not rest on whose mana paid (the review of 12-21, O-201)
+            final V2Judge.Walk walk = new V2Judge.Walk();
+            boolean more = true;
+            boolean stood = false;
+            String live = null;
+            for (int n = 0; more && !stood && n < JUDGE_WALK; n++) {
+                V2Judge.collect(false);
+                live = judge(opt, walk, false);
+                plays++;
+                if ("void".equals(live)) {
+                    verdict = live;
+                    break;
+                }
+                if (live.equals("threw")) {
+                    count("judge_threw");
+                }
+                stood = live.equals("stood");
+                more = walk.next();
+            }
+            if (verdict == null && !stood) {
+                if (!more && !walk.capped) {
+                    verdict = "cut:live_none";
+                } else {
+                    count("judge_live_none_sampled");       // not shown: the seat's pass was not the whole tree
+                }
             }
         }
         if (!"void".equals(verdict)) {
