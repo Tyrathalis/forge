@@ -75,6 +75,7 @@ public class V2AimedRefusalTest extends AITest {
         /** The plans spent, when `anyStep`; and every plan given for a step that asks, spent or passed over. */
         final List<String> planned = new ArrayList<>();
         final List<String> given = new ArrayList<>();
+        final List<String> passed = new ArrayList<>();
         final List<String> landed = new ArrayList<>();
         final List<String> undone = new ArrayList<>();
         /** The frame's lines when the refusal landed. */
@@ -114,6 +115,11 @@ public class V2AimedRefusalTest extends AITest {
             }
             given.add((mode == CANCEL ? "cancel " : "throw ") + callback);
             return mode | ASKED;
+        }
+
+        @Override
+        public void passed(final Game g, final String callback) {
+            passed.add(callback);
         }
 
         @Override
@@ -425,6 +431,8 @@ public class V2AimedRefusalTest extends AITest {
                 addCard("Sakura-Tribe Elder", p);
             }
             AssertJUnit.assertFalse("a plan was given: " + proof.injects, proof.given.isEmpty());
+            AssertJUnit.assertEquals("the proof is told of each plan passed over, so it holds none as injected",
+                    proof.given.size(), proof.passed.size());
             AssertJUnit.assertEquals("and nothing landed", List.of(), proof.landed);
             AssertJUnit.assertEquals("and nothing was undone", List.of(), proof.undone);
         }

@@ -1418,6 +1418,13 @@ final class ForkUndoMeasure {
         }
 
         @Override
+        public void passed(final Game g, final String callback) {
+            // the aimed plan met a step that asked nothing: nothing was injected into this action yet
+            planAt = null;
+            planDid = NONE;
+        }
+
+        @Override
         public void landed(final Game g, final int mode, final String callback, final String answered,
                 final String at) {
             landed = true;

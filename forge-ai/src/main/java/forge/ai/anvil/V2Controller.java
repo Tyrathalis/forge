@@ -105,6 +105,11 @@ public class V2Controller extends V2Base {
         /** A callback inside the open action, numbered from 1: what to inject there. */
         int inject(Game g, int ordinal, String callback, boolean cancellable);
 
+        /** A plan given with ASKED met a step of `callback` that put no ask: nothing was injected, and the plan is
+         *  the proof's to give again. */
+        default void passed(Game g, String callback) {
+        }
+
         /** A planned refusal at a callback of the seat's own lands (interface version 6, point 13). `mode` is THROW
          *  or CANCEL and `callback` is where it was planned. `answered` is the callback of the ask the seat
          *  answered before it landed, the first since it was planned; null where the step put no ask. `at` is
@@ -386,6 +391,7 @@ public class V2Controller extends V2Base {
             // planned for a step that asks, and this one asked nothing: the plan goes on to the next callback
             armed = null;
             injected = false;
+            pr.passed(getGame(), callback);
             return result;
         }
         if (armedMode == Proof.CANCEL) {
