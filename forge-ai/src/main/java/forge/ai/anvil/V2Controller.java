@@ -787,6 +787,10 @@ public class V2Controller extends V2Base {
                 ok = false;
                 injected = true;
                 why = "injected at the end";
+            } else if (take && pr == null && V2Judge.plant("exhaust") && ++plantedStood % 5 == 0) {
+                ok = false;         // planted: an action that stood is called refused, and its option exhausted
+                count("planted_refusal");
+                why = "planted at the end";
             }
         } catch (Refused e) {
             why = e.getMessage();
@@ -1110,6 +1114,8 @@ public class V2Controller extends V2Base {
     /** Whether a closure made after a refusal is judged (registry O-201): on wherever the audit is. A fork test sets
      *  it for its own board. */
     static boolean CLOSURES = AUDIT > 0 && CUTS;
+    /** The actions that stood under the plant "exhaust", of which every fifth is called refused. */
+    private int plantedStood;
     /** The options this seat has judged, which each option's seeds are mixed with. */
     private long judgedOptions;
 
