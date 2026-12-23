@@ -20,6 +20,7 @@ import forge.game.Game;
 import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.GameObject;
 import forge.game.GameEntity;
+import forge.game.ability.AbilityUtils;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
@@ -816,6 +817,13 @@ final class V2Asks {
      */
     List<SpellAbility> abilities(String cb, String form, String obs, List<SpellAbility> options, int min, int max,
             boolean rep, SpellAbility sa, Supplier<? extends Iterable<? extends SpellAbility>> stock0) {
+        return abilities(cb, form, obs, options, min, max, rep, sa, -1, null, stock0);
+    }
+
+    /** The same, `weight` what each option takes of `budget` (interface version 7, point 12); null: no budget. */
+    private List<SpellAbility> abilities(String cb, String form, String obs, List<SpellAbility> options, int min,
+            int max, boolean rep, SpellAbility sa, int budget, java.util.function.ToIntFunction<SpellAbility> weight,
+            Supplier<? extends Iterable<? extends SpellAbility>> stock0) {
         Once<Iterable<? extends SpellAbility>> stock = first(stock0);
         Game g = g();
         V2Ask a = about(new V2Ask(cb, form), sa);
@@ -837,6 +845,13 @@ final class V2Asks {
             a.min = Math.max(0, rep ? min : Math.min(min, n));
             a.max = Math.max(a.min, rep ? max : Math.min(max, n));
         }
+        if (weight != null && n > 0) {
+            a.budget = budget;
+            a.weights = new int[n];
+            for (int i = 0; i < n; i++) {
+                a.weights[i] = weight.applyAsInt(merged.get(i).sa);
+            }
+        }
         return put(a, false, () -> V2Asks.<SpellAbility>list(stock.get()), chosen -> {
             List<Integer> p = new ArrayList<>();
             for (SpellAbility c : chosen) {
@@ -848,6 +863,10 @@ final class V2Asks {
             }
             if (form.equals("one") ? p.size() != 1 && n > 0 : form.equals("order") ? p.size() != n
                     : p.size() < a.min || p.size() > a.max) {
+                return null;
+            }
+            if (!a.within(p)) {
+                count("budget_over:" + cb);     // a recorded heuristic's own answer: it is played and not written
                 return null;
             }
             return a.opts.isEmpty() ? List.of() : p;
@@ -1130,13 +1149,21 @@ final class V2Asks {
 
     <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> optionList, DelayedReveal delayedReveal,
             SpellAbility sa, boolean isOptional, Supplier<T> stock) {
-        String obs = obs(optionList, delayedReveal);
+        // the headings the engine puts between the kinds of source it lists are no source: they are not offered
+        // (interface version 7, point 14; ChooseSourceEffect asks again for a heading, so none is an answer)
+        List<T> options = new ArrayList<>();
+        for (T o : optionList) {
+            if (!(o instanceof Card && ((Card) o).getZone() == null && ((Card) o).getName().startsWith("--"))) {
+                options.add(o);
+            }
+        }
+        String obs = obs(options, delayedReveal);
         Once<T> once = new Once<>(stock);
         if (stockAnswers()) {
             once.get();     // the options are read once the heuristic has answered, as they were recorded
         }
         return one("chooseSingleEntityForEffect(FCollectionView,DelayedReveal,SpellAbility,String,boolean,Player,Map)",
-                obs, new ArrayList<T>(optionList), isOptional, sa, once);
+                obs, options, isOptional, sa, once);
     }
 
     Card chooseSingleCardForZoneChange(SpellAbility sa, CardCollection fetchList, DelayedReveal delayedReveal,
@@ -1177,7 +1204,13 @@ final class V2Asks {
     }
 
     byte chooseColorAllowColorless(Card card, ColorSet colors, Supplier<Byte> stock) {
-        return color("chooseColorAllowColorless(String,Card,ColorSet)", null, card, colors, true, stock);
+        return chooseColorAllowColorless(card, colors, true, stock);
+    }
+
+    /** `colorless`: whether colourless is an option (a convoked card pays as colourless only where a generic part is
+     *  left; interface version 7, point 15). */
+    byte chooseColorAllowColorless(Card card, ColorSet colors, boolean colorless, Supplier<Byte> stock) {
+        return color("chooseColorAllowColorless(String,Card,ColorSet)", null, card, colors, colorless, stock);
     }
 
     ColorSet chooseColors(SpellAbility sa, int min, int max, ColorSet options, Supplier<ColorSet> stock) {
@@ -1224,9 +1257,47 @@ final class V2Asks {
 
     CardCollectionView chooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, int min, int max,
             boolean isOptional, Supplier<CardCollectionView> stock) {
+        String cb = "chooseCardsForEffect(CardCollectionView,SpellAbility,String,int,int,boolean,Map)";
         String obs = obs(sourceList, null);
-        return cards("chooseCardsForEffect(CardCollectionView,SpellAbility,String,int,int,boolean,Map)", obs,
-                V2Asks.<Card>list(sourceList), isOptional ? 0 : min, max, sa, stock, CardCollection::new);
+        List<Card> options = list(sourceList);
+        if (!isOptional || min < 2 || upTo(sa)) {
+            return cards(cb, obs, options, isOptional ? 0 : min, max, sa, stock, CardCollection::new);
+        }
+        // An optional choice of two or more is none or a count the engine takes (interface version 7, point 14; The
+        // Mimeoplasm exiles two cards or none): a yes or no whether to choose, and on a yes the set with the
+        // engine's own least count.
+        Once<CardCollectionView> once = new Once<>(stock);
+        if (stockAnswers()) {
+            int n = once.get() == null ? 0 : once.get().size();
+            if (n > 0 && (n < min || n > max)) {
+                count("all_or_none_short");
+                count("unrepresented:" + cb);
+                return once.get();
+            }
+        } else if (options.size() < min) {
+            count("all_or_none_few");       // no legal count is there to choose: none, and nothing is asked
+            return new CardCollection();
+        }
+        V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
+        a.q = String.valueOf(PlayerActionConfirmMode.OptionalChoose);
+        a.obs = obs;
+        boolean yes = yesNo(a, () -> once.get() != null && !once.get().isEmpty());
+        if (!yes || once.taken() && !stockAnswers()) {
+            return once.taken() ? once.get() : new CardCollection();
+        }
+        return cards(cb, null, options, min, max, sa, once, CardCollection::new);
+    }
+
+    /** Whether an optional choice of cards is printed as "up to" a number, for which the scripts give the engine no
+     *  least count of their own (Mount Doom, Bound): any smaller count is then an answer too. The choice's title
+     *  says it where it has one, and the text of the ability otherwise. */
+    private static boolean upTo(SpellAbility sa) {
+        if (sa == null) {
+            return false;
+        }
+        String said = sa.hasParam("ChoiceTitle") ? sa.getParam("ChoiceTitle")
+                : sa.getRootAbility().getParamOrDefault("SpellDescription", "");
+        return said.toLowerCase(java.util.Locale.ROOT).contains("up to");
     }
 
     /** The cards of a hand an effect has its player reveal. */
@@ -1513,11 +1584,40 @@ final class V2Asks {
             boolean allowRepeat, Supplier<List<AbilitySub>> stock) {
         String obs = obs();
         List<SpellAbility> opts = new ArrayList<SpellAbility>(possible);
-        Once<List<AbilitySub>> once = new Once<>(stock);
+        // Modes that each cost a part of one total (pawprints): the engine gives the count alone and tests no total,
+        // so the budget is the ask's, and at a fault of the model's seat the heuristic's modes past it are left out
+        // (its last optional pass does not read the total). A recorded heuristic's answer is played as it is.
+        final boolean paws = sa.hasParam("Pawprint");
+        final int budget = paws ? AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParam("Pawprint"), sa) : -1;
+        final java.util.function.ToIntFunction<SpellAbility> weight = !paws ? null
+                : m -> m.hasParam("Pawprint") ? AbilityUtils.calculateAmount(m.getHostCard(), m.getParam("Pawprint"), m)
+                        : 0;
+        Once<List<AbilitySub>> once = new Once<>(who == null ? stock : () -> {
+            final List<AbilitySub> chosen = stock.get();
+            // the heuristic, asked for modes it had not weighed, has put them on the spell already (CharmAi), and
+            // the engine puts the answer there again: they are taken off, or each mode would resolve twice
+            sa.setSubAbility(null);
+            if (chosen == null || !paws) {
+                return chosen;
+            }
+            final List<AbilitySub> kept = new ArrayList<>();
+            int left = budget;
+            for (AbilitySub m : chosen) {
+                final int w = weight.applyAsInt(m);
+                if (w <= left) {
+                    kept.add(m);
+                    left -= w;
+                }
+            }
+            if (kept.size() < chosen.size()) {
+                count("budget_cut");
+            }
+            return kept;
+        });
         // a stock answer of no mode is written with no least count: it is the heuristic's way to cancel
         boolean none = stockAnswers() && (once.get() == null || once.get().isEmpty());
         List<SpellAbility> r = abilities("chooseModeForAbility(SpellAbility,List,int,int,boolean)", "set", obs,
-                opts, none ? 0 : min, num, allowRepeat, sa,
+                opts, none ? 0 : min, num, allowRepeat, sa, budget, weight,
                 () -> once.get() == null ? null : new ArrayList<SpellAbility>(once.get()));
         if (once.taken()) {
             return once.get();

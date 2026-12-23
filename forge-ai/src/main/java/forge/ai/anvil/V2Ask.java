@@ -66,6 +66,11 @@ final class V2Ask {
     /** The options of a priority ask closed whole for the window (interface version 6, point 1), as the listing
      *  wrote them; written in its `trunc`. Null: none. */
     List<String> closed;
+    /** A set ask whose options cost a part of one budget (interface version 7, point 12): the weight of each option,
+     *  and the most an answer's options may weigh together, a repeated one counted each time. Null: no budget. An
+     *  answer over it is no answer of the ask. Written as {@code cond.budget}. */
+    int[] weights;
+    int budget;
 
     V2Ask(String cb, String form) {
         this.cb = cb;
@@ -128,7 +133,19 @@ final class V2Ask {
         if (form.equals("order")) {
             return picks.size() == n;
         }
-        return picks.size() >= min && picks.size() <= max;
+        return picks.size() >= min && picks.size() <= max && within(picks);
+    }
+
+    /** Whether the picks together weigh no more than the budget. */
+    boolean within(List<Integer> picks) {
+        if (weights == null) {
+            return true;
+        }
+        long sum = 0;
+        for (int i : picks) {
+            sum += weights[i];
+        }
+        return sum <= budget;
     }
 
     /** The count of whole legal answers, up to 2: anvil/v2/contract's answers(). The answers in {@link #out} are
@@ -146,6 +163,9 @@ final class V2Ask {
             return (int) Math.min(2L, (long) hi - lo + 1);
         }
         int n = opts.size();
+        if (weights != null) {
+            return (int) total(2);
+        }
         if (form.equals("one") || form.equals("yes_no")) {
             return Math.min(2, n);
         }
@@ -205,6 +225,9 @@ final class V2Ask {
         if (form.equals("order")) {
             return completions(c, 0, n, n, n, false).min(c).longValue();
         }
+        if (weights != null) {
+            return holding(new ArrayList<>(), cap);
+        }
         if (max == 0) {
             return min == 0 ? 1 : 0;
         }
@@ -230,6 +253,28 @@ final class V2Ask {
             sum = sum.add(repeat ? choose(n + r - 1, r, cap) : choose(n - m, r, cap));
         }
         return sum;
+    }
+
+    /** The whole answers within the budget that hold the partial answer `picks`, up to `cap`. */
+    private long holding(List<Integer> picks, long cap) {
+        long left = budget;
+        for (int i : picks) {
+            left -= weights[i];
+        }
+        return left < 0 ? 0 : filled(0, picks.size(), left, picks, cap);
+    }
+
+    /** The ways to go on from `k` picks with options from place `at` on and `left` of the budget, up to `cap`. */
+    private long filled(int at, int k, long left, List<Integer> held, long cap) {
+        if (at == opts.size() || k == max) {
+            return k >= min && k <= max ? 1 : 0;
+        }
+        long sum = 0;
+        final int most = rep ? max - k : held.contains(at) ? 0 : 1;
+        for (int c = 0; c <= most && (long) c * weights[at] <= left && sum < cap; c++) {
+            sum += filled(at + 1, k + c, left - (long) c * weights[at], held, cap - sum);
+        }
+        return Math.min(sum, cap);
     }
 
     private static BigInteger choose(int a, int b, BigInteger cap) {
@@ -281,7 +326,7 @@ final class V2Ask {
             }
         }
         boolean mayEnd = picks.size() >= lo0;
-        if (out.isEmpty()) {
+        if (out.isEmpty() && weights == null) {
             return new Open(still, mayEnd);
         }
         mayEnd = mayEnd && !out.contains(canon(picks));
@@ -295,6 +340,12 @@ final class V2Ask {
                 if ((form.equals("number") ? false : onFace(o, null)) && holds(o, next)) {
                     held++;
                 }
+            }
+            if (weights != null) {
+                if (holding(next, held + 1L) > held) {
+                    kept.add(i);
+                }
+                continue;
             }
             int top = order ? n : repeat ? hi0 : Math.min(hi0, n);
             if (completions(cap, next.size(), n, lo0, top, repeat).compareTo(BigInteger.valueOf(held)) > 0) {
