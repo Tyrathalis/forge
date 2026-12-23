@@ -132,6 +132,8 @@ final class V2Targets {
         final List<ZoneType> zones = tgt.getZone();
         final Node node = new Node();
         boolean mustTargetFiltered = false;
+        // a Flagbearer that can be targeted is not among the targets yet: the engine takes no choice without one
+        boolean flag = false;
         if (zones.size() == 1 && zones.get(0) == ZoneType.Stack) {
             node.stackOnly = true;
             final int n = g.getStack().size();
@@ -148,7 +150,7 @@ final class V2Targets {
             }
         } else {
             final List<GameEntity> candidates = tgt.getAllCandidates(sa);
-            boolean hasEnoughCandidates = candidates.size() >= minTargets;
+            boolean hasEnoughCandidates = candidates.size() >= minTargets - numTargeted;
             if (tgt.isDifferentControllers() || tgt.isForEachPlayer()) {
                 final PlayerCollection controllers = new PlayerCollection();
                 for (GameEntity c : candidates) {
@@ -156,7 +158,7 @@ final class V2Targets {
                         controllers.add(((Card) c).getController());
                     }
                 }
-                hasEnoughCandidates &= controllers.size() >= minTargets;
+                hasEnoughCandidates &= controllers.size() >= minTargets - numTargeted;
             }
             if (!hasEnoughCandidates && !hasEnoughTargets) {
                 return false;
@@ -180,7 +182,8 @@ final class V2Targets {
             }
             List<Card> validTargets = CardUtil.getValidCardsToTarget(sa);
             if (canFilterMustTarget) {
-                mustTargetFiltered = StaticAbilityMustTarget.filterMustTargetCards(me, validTargets, sa);
+                flag = !StaticAbilityMustTarget.meetsMustTargetRestriction(sa);
+                mustTargetFiltered = StaticAbilityMustTarget.filterMustTargetCards(me, validTargets, sa) || flag;
             }
             final boolean aura = sa.isSpell() && sa.getHostCard().isAura();
             final List<Card> cards = new ArrayList<>();
@@ -214,12 +217,20 @@ final class V2Targets {
         }
         int hi = Math.min(maxTargets - numTargeted, node.options.size());
         if (sa.isDividedAsYouChoose() && divisionValues == null) {
-            hi = Math.min(hi, sa.getStillToDivide());       // each target takes one at the least
+            hi = Math.min(hi, sa.getStillToDivide() - numTargeted);       // each target takes one at the least
         }
         if (divisionValues != null) {
             hi = Math.min(hi, divisionValues.size());
         }
-        final int lo = Math.max(0, minTargets - numTargeted);
+        int lo = Math.max(0, minTargets - numTargeted);
+        // Several targets of which one must be a Flagbearer are two steps of one invocation: one of the Flagbearers,
+        // then the rest among everything (interface version 7, point 15), as a person's input asks again once the
+        // Flagbearer is picked ({@code InputSelectTargets.addTarget}).
+        final boolean more = flag && hi > 0 && maxTargets - numTargeted > 1;
+        if (flag) {
+            lo = 1;
+            hi = Math.min(hi, 1);
+        }
         if (hi < lo) {
             return false;
         }
@@ -227,7 +238,8 @@ final class V2Targets {
             return sa.isMinTargetChosen() || minTargets == 0;
         }
         // tests that read the targets chosen before: the engine then judges the set whole
-        final boolean whole = hi > 1 && (tgt.isWithoutSameCreatureType() || tgt.isWithSameCreatureType()
+        final boolean whole = (hi > 1 || numTargeted > 0) && (tgt.isWithoutSameCreatureType()
+                || tgt.isWithSameCreatureType()
                 || tgt.isWithSameCardType() || sa.hasParam("MaxTotalTargetCMC") || sa.hasParam("MaxTotalTargetPower")
                 || tgt.isSameController() || tgt.isDifferentControllers() || tgt.isForEachPlayer()
                 || tgt.isEqualToughness() || tgt.isDifferentCMC() || tgt.isDifferentNames());
@@ -250,8 +262,11 @@ final class V2Targets {
                     throw e;
                 }
                 final List<Object> added = new ArrayList<>();
+                // the targets chosen by a step before this one count in the tests that read them
+                final List<Object> held = new ArrayList<>();
+                sa.getTargets().getTargetEntities().forEach(held::add);
                 String refused = null;
-                Card last = null;
+                Card last = numTargeted == 0 ? null : lastCard(held);
                 List<Integer> order = picks;
                 if (sa.hasParam("MaxTotalTargetPower") || sa.hasParam("MaxTotalTargetCMC")) {
                     // The engine checks a total as each target is added, so a set whose total holds is refused
@@ -266,7 +281,7 @@ final class V2Targets {
                 }
                 for (int at : order) {
                     final Object o = node.options.get(at);
-                    refused = node.stackOnly ? null : refuse(sa, tgt, added, o, last);
+                    refused = node.stackOnly ? null : refuse(sa, tgt, held, o, last);
                     if (refused == null && !(o instanceof SpellAbility ? sa.getTargets().add((SpellAbility) o)
                             : sa.getTargets().add((GameEntity) o))) {
                         refused = "not_added";
@@ -275,6 +290,7 @@ final class V2Targets {
                         break;
                     }
                     added.add(o);
+                    held.add(o);
                     if (o instanceof Card) {
                         last = (Card) o;
                     }
@@ -293,7 +309,10 @@ final class V2Targets {
                         }
                     }
                     made[0] = call;
-                    return true;
+                    if (!more) {
+                        return true;
+                    }
+                    break;
                 }
                 for (Object o : added) {
                     sa.getTargets().remove((GameObject) o);
@@ -313,9 +332,21 @@ final class V2Targets {
             }
         }
         }
+        if (sa.getTargets().size() > numTargeted) {
+            return select(seat, asks, cb, sa, numTargets, divisionValues, filter, canFilterMustTarget, made);
+        }
         final V2Asks.StepFault exhausted = new V2Asks.StepFault();
         exhausted.why = why;
         throw exhausted;
+    }
+
+    private static Card lastCard(List<Object> chosen) {
+        for (int i = chosen.size() - 1; i >= 0; i--) {
+            if (chosen.get(i) instanceof Card) {
+                return (Card) chosen.get(i);
+            }
+        }
+        return null;
     }
 
     /** The tests of {@code InputSelectTargets.onCardSelected} and {@code onPlayerSelected} that read the targets

@@ -741,7 +741,18 @@ class V2CostDecision extends CostDecisionMakerBase {
                 CardPredicates.isType("Food"), CardPredicates.canBeSacrificedBy(ability, isEffect()));
         final CardCollection exile = CardLists.filter(player.getCardsIn(ZoneType.Graveyard),
                 CardPredicates.canExiledBy(ability, isEffect()));
-        // With a Food to sacrifice the seat is asked whether to sacrifice one; a no goes on to the graveyard.
+        if (!food.isEmpty() && exile.size() >= 3) {
+            // both ways are open: a Food to sacrifice, or none for three cards of the graveyard (interface version 7,
+            // point 15)
+            final List<Card> chosen = select(cost, "food", food, 0, 1, !mandatory);
+            if (chosen == null) {
+                return null;
+            }
+            if (!chosen.isEmpty()) {
+                return PaymentDecision.card(chosen);
+            }
+            food.clear();
+        }
         if (!food.isEmpty() && controller.confirmPayment(cost, "Sacrifice Food", ability)) {
             final List<Card> chosen = select(cost, "food", food, 1, 1, !mandatory);
             return chosen == null ? null : PaymentDecision.card(chosen);
