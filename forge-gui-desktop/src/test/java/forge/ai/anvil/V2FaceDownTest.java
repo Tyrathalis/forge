@@ -221,4 +221,201 @@ public class V2FaceDownTest extends V2SeatFixture {
         // each card, for each seat, as the pile is made face down and as it enters
         AssertJUnit.assertEquals(Integer.valueOf(8), noStock(game).get("know_lost_mixed"));
     }
+
+    // ------------------------------------------------------------------
+    // the exchange on each road (the bar of interface version 6, Face-down cards): the same game with another
+    // hidden card shows the other seat the same thing, record for record
+
+    /** The faces and names of a line that the seat `other` may not see, taken out by its own lists of who may. A face
+     *  or name it may see, or one written with no list, stays, and differs between the two games. */
+    private static String shown(final String line, final int other) {
+        final Matcher m = Pattern.compile(",\"face\":\\{\"ak\":\"[0-9a-f]+\",\"see\":\\[([0-9,]*)\\]\\}"
+                + "|\"n\":\"[^\"]*\",\"see\":\\[([0-9,]*)\\]").matcher(line);
+        final StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            final String see = m.group(1) != null ? m.group(1) : m.group(2);
+            final boolean may = List.of(see.split(",")).contains(String.valueOf(other));
+            m.appendReplacement(out, Matcher.quoteReplacement(may ? m.group() : "HIDDEN[" + see + "]"));
+        }
+        return m.appendTail(out).toString();
+    }
+
+    /** The events of the frame from the first one that holds `from` (null: all), as the seat `other` is shown them,
+     *  and the last board: a face-down card's name is taken out unless its `vis` names the seat. */
+    private List<String> shownTo(final int other, final String from) {
+        V2Frame.flush();
+        final List<String> out = new ArrayList<>();
+        boolean on = from == null;
+        String board = null;
+        for (final String l : lines) {
+            on |= l.contains(from == null ? "" : from);
+            if (on && l.startsWith("{\"k\":\"ev\"")) {
+                out.add(shown(l, other));
+            }
+            if (l.startsWith("{\"k\":\"dec\"") && l.contains(",\"obs\":")) {
+                board = l.substring(l.indexOf(",\"obs\":"));
+            }
+        }
+        AssertJUnit.assertFalse("there is something to compare", out.isEmpty());
+        final Matcher m = Pattern.compile("\\{\"e\":\\d+,\"n\":\"[^\"]*\"[^{}]*\"fd\":1[^{}]*\\}").matcher(board);
+        final StringBuilder b = new StringBuilder();
+        while (m.find()) {
+            final Matcher vis = Pattern.compile("\"vis\":\\[([0-9,]*)\\]").matcher(m.group());
+            final boolean may = vis.find() && List.of(vis.group(1).split(",")).contains(String.valueOf(other));
+            m.appendReplacement(b, Matcher.quoteReplacement(may ? m.group()
+                    : m.group().replaceFirst("\"n\":\"[^\"]*\"", "\"n\":HIDDEN")));
+        }
+        out.add(shown(m.appendTail(b).toString(), other));
+        return out;
+    }
+
+    /** Plays the scene with each hidden card and compares what the other seat is shown. `held` is a text that the
+     *  scene must have written, so that a scene that did nothing fails; neither card's name may be shown. */
+    private void exchange(final String a, final String b, final String held, final String from,
+            final java.util.function.BiConsumer<Game, String> scene) {
+        final List<List<String>> got = new ArrayList<>();
+        for (final String name : List.of(a, b)) {
+            seed();
+            final Game game = initAndCreateGame();
+            scene.accept(game, name);
+            final int other = game.getRegisteredPlayers().indexOf(oppOf(game));
+            final List<String> shown = shownTo(other, from);
+            final String all = String.join("\n", shown);
+            AssertJUnit.assertTrue("the scene took place (" + held + "): " + state(game) + all,
+                    Pattern.compile(held).matcher(all).find());
+            AssertJUnit.assertTrue("the frame holds the card for the seat that knows it: " + lines,
+                    String.join("\n", lines).contains(name));
+            AssertJUnit.assertFalse(name + " is shown: " + all, all.contains(name));
+            got.add(shown);
+            closeFrame();
+        }
+        AssertJUnit.assertEquals(String.join("\n", got.get(0)), String.join("\n", got.get(1)));
+    }
+
+    private void play(final Game game, final Player p, final Script script) {
+        sit(game, p, script);
+        frame(game);
+        round(game);
+        resolve(game);
+        round(game);
+    }
+
+    @Test
+    public void aTriggerWhoseCauseIsAFaceDownCardShowsNoFace() {
+        exchange("Abzan Guide", "Ainok Tracker", "Soul Warden", null, (game, name) -> {
+            final Player p = seatOf(game);
+            final int life = p.getLife();
+            ready("Soul Warden", p);
+            castFaceDown(game, p, name);
+            resolve(game);
+            round(game);
+            AssertJUnit.assertEquals("the trigger resolved: " + state(game), life + 1, p.getLife());
+        });
+    }
+
+    @Test
+    public void aCopyOfAFaceDownCardShowsNoFace() {
+        exchange("Abzan Guide", "Ainok Tracker", "Quasiduplicate", null, (game, name) -> {
+            final Player p = seatOf(game);
+            final Card down = addCard(name, p);
+            down.turnFaceDown(true);
+            down.setSickness(false);
+            addCards("Island", 3, p);
+            final Script script = new Script().play(addCardToZone("Quasiduplicate", p, ZoneType.Hand));
+            script.on("chooseTargetsFor", null, x -> picks(x, e(down)));
+            play(game, p, script);
+            AssertJUnit.assertEquals(state(game), 1,
+                    p.getCardsIn(ZoneType.Battlefield).stream().filter(Card::isToken).count());
+        });
+    }
+
+    @Test
+    public void aCardForetoldShowsNoFace() {
+        exchange("Behold the Multiverse", "Saw It Coming", "exile", null, (game, name) -> {
+            final Player p = seatOf(game);
+            addCards("Island", 2, p);
+            final Card c = addCardToZone(name, p, ZoneType.Hand);
+            play(game, p, new Script().play(c, "oretell"));
+            AssertJUnit.assertEquals(state(game), ZoneType.Exile, zone(game, c));
+            AssertJUnit.assertTrue(state(game), game.getCardState(c).isFaceDown());
+        });
+    }
+
+    @Test
+    public void aCardHiddenInExileAndOfferedToItsOwnerShowsNoFace() {
+        exchange("Grizzly Bears", "Hill Giant", "exile", null, (game, name) -> {
+            final Player p = seatOf(game);
+            final Card bridge = addCard("Mosswort Bridge", p);
+            bridge.setTapped(false);
+            addCard("Forest", p);
+            addCard("Craw Wurm", p);
+            addCard("Craw Wurm", p);
+            final Card hidden = addCardToZone(name, p, ZoneType.Exile);
+            hidden.turnFaceDown(true);
+            hidden.addMayLookFaceDownExile(p);
+            hidden.setExiledWith(bridge);
+            bridge.addExiledCard(hidden);
+            final Script script = new Script().play(bridge, "play the exiled");
+            script.on("confirmAction", null, x -> List.of(0));
+            play(game, p, script);
+            AssertJUnit.assertEquals(script.dump(), 1, script.of("confirmAction", null).size());
+        });
+    }
+
+    @Test
+    public void aManifestedCardShowsNoFace() {
+        exchange("Hill Giant", "Swamp", "Soul Summons", null, (game, name) -> {
+            final Player p = seatOf(game);
+            addCards("Plains", 2, p);
+            final Card top = addCardToZone(name, p, ZoneType.Library);
+            play(game, p, new Script().play(addCardToZone("Soul Summons", p, ZoneType.Hand)));
+            AssertJUnit.assertEquals(state(game), ZoneType.Battlefield, zone(game, top));
+            AssertJUnit.assertTrue(state(game), game.getCardState(top).isFaceDown());
+        });
+    }
+
+    @Test
+    public void aLookAtAFaceDownCardShowsItsFaceToTheLookerAlone() {
+        exchange("Abzan Guide", "Ainok Tracker", "Smoke Teller", null, (game, name) -> {
+            final Player p = seatOf(game);
+            addCards("Island", 2, p);
+            final Card teller = ready("Smoke Teller", p);
+            final Card down = addCard(name, p);
+            down.turnFaceDown(true);
+            down.setSickness(false);
+            final Script script = new Script().play(teller);
+            script.on("chooseTargetsFor", null, x -> picks(x, e(down)));
+            play(game, p, script);
+            AssertJUnit.assertEquals(state(game), 2, tapped(p, "Island"));
+        });
+    }
+
+    @Test
+    public void cardsShuffledFaceDownShowTheSameWhicheverIsWhich() {
+        // the pile is public before it is mixed, so the comparison begins where the mixing does
+        final List<List<String>> got = new ArrayList<>();
+        for (final List<String> pile : List.of(List.of("Hill Giant", "Llanowar Elves"),
+                List.of("Llanowar Elves", "Hill Giant"))) {
+            seed();
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            addCards("Swamp", 7, p);
+            for (final String name : pile) {
+                addCardToZone(name, p, ZoneType.Graveyard);
+            }
+            final Script script = new Script().play(addCardToZone("Ghastly Conscription", p, ZoneType.Hand));
+            script.on("chooseTargetsFor", null, x -> picks(x, "\"pi\":" + game.getRegisteredPlayers().indexOf(p)));
+            play(game, p, script);
+            final List<String> shown = shownTo(game.getRegisteredPlayers().indexOf(oppOf(game)), null);
+            final int at = java.util.stream.IntStream.range(0, shown.size())
+                    .filter(i -> shown.get(i).contains("\"battlefield\"") && shown.get(i).contains("\"fd\":1"))
+                    .findFirst().orElse(-1);
+            AssertJUnit.assertTrue("a card enters face down: " + String.join("\n", shown), at >= 0);
+            final String all = String.join("\n", shown.subList(at, shown.size()));
+            AssertJUnit.assertFalse(all, all.contains("Hill Giant") || all.contains("Llanowar Elves"));
+            got.add(shown.subList(at, shown.size()));
+            closeFrame();
+        }
+        AssertJUnit.assertEquals(String.join("\n", got.get(0)), String.join("\n", got.get(1)));
+    }
 }
