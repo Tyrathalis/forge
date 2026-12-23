@@ -1861,6 +1861,9 @@ public class V2Controller extends V2Base {
         }
     }
 
+    /** The source whose colours the seat picks as it is tapped for a payment; null: none. */
+    V2Pay.Making making;
+
     /** The colours of a source that makes several mana in any combination: one number for each colour but the
      *  last, in the engine's order of colours, as a person's dialog divides the amount. */
     @Override
@@ -1879,18 +1882,52 @@ public class V2Controller extends V2Base {
         }
         final int each = different ? 1 : manaAmount;
         final Map<Byte, Integer> out = new java.util.LinkedHashMap<>();
+        // in a payment, the divisions that leave the rest of it coverable: each colour's range is their least to
+        // their most (interface version 7, point 13)
+        final V2Pay.Making m = making != null && making.ma == sa ? making : null;
+        List<int[]> ways = null;
+        if (m != null && (!V2Judge.free() || V2Judge.collecting())) {
+            final List<Byte> masks = new ArrayList<>();
+            for (forge.card.MagicColor.Color c : colors) {
+                masks.add(c.getColorMask());
+            }
+            ways = V2Pay.ways(this, m, masks, Math.min(manaAmount, each * colors.size()), each);
+        }
         try (V2Asks.Call call = asks.call(cb)) {
             try {
                 int left = Math.min(manaAmount, each * colors.size());
                 for (int i = 0; i < colors.size(); i++) {
                     final int after = each * (colors.size() - 1 - i);
-                    final int lo = Math.max(0, left - after);
-                    final int hi = Math.min(each, left);
+                    int lo = Math.max(0, left - after);
+                    int hi = Math.min(each, left);
+                    int most = -1;
+                    if (ways != null) {
+                        int least = Integer.MAX_VALUE;
+                        for (int[] way : ways) {
+                            least = Math.min(least, way[i]);
+                            most = Math.max(most, way[i]);
+                        }
+                        if (!V2Judge.free()) {
+                            lo = least;
+                            hi = most;
+                        }
+                    }
                     int n = lo;
                     if (hi > lo) {
                         final V2Ask a = asks.about(V2Ask.number(cb, lo, hi), sa);
                         a.subj = "{\"sy\":\"" + colors.get(i).getShortName() + "\",\"sp\":\"mana\"}";
+                        a.boundHi = V2Judge.free() ? most : -1;     // a judge tries it and the one past it
                         n = asks.stepNumber(a);
+                    }
+                    if (ways != null) {
+                        final int at = i;
+                        final int took = n;
+                        final List<int[]> on = new ArrayList<>(ways);
+                        on.removeIf(way -> way[at] != took);
+                        ways = on.isEmpty() ? null : on;
+                        if (ways == null && V2Judge.collecting()) {
+                            m.cut(colors.get(i).getShortName() + n + " of " + manaAmount);
+                        }
                     }
                     if (n > 0) {
                         out.put(colors.get(i).getColorMask(), n);
@@ -2079,8 +2116,7 @@ public class V2Controller extends V2Base {
                 if (mc == null) {
                     return true;
                 }
-                final forge.game.mana.ManaCostBeingPaid left =
-                        new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
+                final forge.game.mana.ManaCostBeingPaid left = manaOf(mc, sa);
                 final List<Card> cards = V2Opt.sources(getGame(), p);
                 final V2Check.Board board = V2Check.board(getGame(), p, cards);
                 // the cost is read as written: where something in play changes costs, or gives a spell a keyword
@@ -2116,7 +2152,7 @@ public class V2Controller extends V2Base {
         boolean can;
         try {
             can = V2Opt.quiet(getGame(), "payable_check", () -> forge.ai.ComputerUtilMana.canPayManaCost(
-                    new forge.game.mana.ManaCostBeingPaid(cost.getCostMana().getManaCostFor(sa)), sa, getPlayer(),
+                    manaOf(cost.getCostMana(), sa), sa, getPlayer(),
                     false));
         } catch (RuntimeException e) {
             count("payable_no:error");
@@ -2133,10 +2169,30 @@ public class V2Controller extends V2Base {
         }
     }
 
+    /** The mana part of a cost paid at resolution, an X in it as the number the payment will take
+     *  ({@code PlaySpellAbility.payManaCost}; interface version 7, point 15). */
+    private static forge.game.mana.ManaCostBeingPaid manaOf(forge.game.cost.CostPartMana mc, SpellAbility sa) {
+        final forge.game.mana.ManaCostBeingPaid out = new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
+        if (mc.getAmountOfX() > 0) {
+            final String x = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
+            if (!"Count$xPaid".equals(x) && !x.isEmpty()) {
+                out.setXManaCostPaid(forge.game.ability.AbilityUtils.calculateAmount(sa.getHostCard(), x, sa),
+                        sa.getXColor());
+            } else if (sa.getXManaCostPaid() != null) {
+                out.setXManaCostPaid(sa.getXManaCostPaid(), sa.getXColor());
+            }
+        }
+        return out;
+    }
+
     private static String need(Cost cost, SpellAbility sa) {
         try {
             final forge.game.cost.CostPartMana mc = cost.getCostMana();
-            return mc == null ? null : V2Pay.need(new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa)));
+            if (mc == null) {
+                return null;
+            }
+            final String need = V2Pay.need(manaOf(mc, sa));
+            return need.equals("[]") && mc.getAmountOfX() > 0 ? "[{\"num\":0}]" : need;
         } catch (RuntimeException e) {
             return null;
         }
@@ -2413,7 +2469,18 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseColor(message, sa, colors);
         }
-        return asks.chooseColor(sa, colors, () -> super.chooseColor(message, sa, colors));
+        final V2Pay.Making m = making != null && making.ma == sa ? making : null;
+        if (m == null) {
+            return asks.chooseColor(sa, colors, () -> super.chooseColor(message, sa, colors));
+        }
+        // a source tapped in a payment: the colours still able to pay (interface version 7, point 13)
+        final ColorSet read = V2Judge.free() && !V2Judge.collecting() ? null : V2Pay.menu(this, m, colors, true);
+        final ColorSet menu = V2Judge.free() ? V2Pay.menu(this, m, colors, false) : read;
+        final byte color = asks.chooseColor(sa, menu, () -> super.chooseColor(message, sa, menu));
+        if (V2Judge.collecting() && !read.hasAnyColor(color)) {
+            m.cut(forge.card.MagicColor.toShortString(color));
+        }
+        return color;
     }
 
     @Override
@@ -2423,6 +2490,17 @@ public class V2Controller extends V2Base {
             return super.chooseColorAllowColorless(message, card, colors);
         }
         return asks.chooseColorAllowColorless(card, colors, () -> super.chooseColorAllowColorless(message, card, colors));
+    }
+
+    /** The colour a card of several colours is tapped as for convoke, colourless among them where it pays a part. */
+    byte convokeColor(Card card, ColorSet colors, boolean colorless) {
+        final String message = "Convoke " + card + " for which color?";
+        if (colorless || !live()) {
+            return chooseColorAllowColorless(message, card, colors);
+        }
+        Census.entered(getGame(), getPlayer(), "chooseColorAllowColorless", "message", message, "card", Census.str(card));
+        return asks.chooseColorAllowColorless(card, colors, false,
+                () -> super.chooseColorAllowColorless(message, card, colors));
     }
 
     @Override

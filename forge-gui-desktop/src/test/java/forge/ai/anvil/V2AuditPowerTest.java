@@ -395,6 +395,34 @@ public class V2AuditPowerTest extends V2SeatFixture {
         caught("the planted keyword count", audit(game, p, chalice, null), "judge:open>cut:keyword_count");
     }
 
+    /** Mystic Gate's two mana for Wall of Omens ({1}{W}), its {W/U} paid by the Island: {W}{W} and {W}{U} pay, and
+     *  {U}{U} does not (interface version 7, point 13). */
+    private Card wall(final Game game, final Player p) {
+        addCard("Island", p);
+        addCard("Mystic Gate", p);
+        addCardToZone("Island", p, ZoneType.Library);
+        return addCardToZone("Wall of Omens", p, ZoneType.Hand);
+    }
+
+    @Test
+    public void theRealDivisionOfColoursPasses() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Map<String, Integer> n = audit(game, p, wall(game, p), null);
+        passed("Wall of Omens by the Gate", n);
+        AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:open>stood") > 0);
+        AssertJUnit.assertTrue("a division that strands the cost was tried: " + n, at(n, "cut_tried:pay_combo") > 0);
+    }
+
+    /** The planted cut: the last of the divisions that pay is not offered. */
+    @Test
+    public void aPlantedDivisionOfColoursIsCaught() {
+        V2Judge.PLANT = "combo";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        caught("the planted division", audit(game, p, wall(game, p), null), "judge:open>cut:pay_combo");
+    }
+
     // ------------------------------------------------------------------
     // the boards the reviews of 12-21 reproduced where the listing closes a payable option (O-197, O-168). Each is
     // caught on the bound as it stood then; each bound is fixed, and its test is turned round: the option is open,
