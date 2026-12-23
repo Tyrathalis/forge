@@ -71,6 +71,11 @@ public class V2AimedRefusalTest extends AITest {
         final int plan;
         final Runnable atLanding;
         boolean anyStep;
+        /** The callbacks of the aimed name passed before the plan is given. */
+        int skip;
+        /** Refuses an action that stood past a refusal that landed, as the driver does. */
+        boolean refuseAtEnd;
+        final List<String> refusals = new ArrayList<>();
         final List<String> injects = new ArrayList<>();
         /** The plans spent, when `anyStep`; and every plan given for a step that asks, spent or passed over. */
         final List<String> planned = new ArrayList<>();
@@ -105,7 +110,7 @@ public class V2AimedRefusalTest extends AITest {
             final int paren = callback.indexOf('(');
             final String n = paren < 0 ? callback : callback.substring(0, paren);
             injects.add(n + " cancellable=" + cancellable);
-            if (!planned.isEmpty() || !landed.isEmpty() || !n.equals(name)) {
+            if (!planned.isEmpty() || !landed.isEmpty() || !n.equals(name) || skip-- > 0) {
                 return NONE;
             }
             final int mode = plan == CANCEL && cancellable ? CANCEL : THROW;
@@ -132,7 +137,12 @@ public class V2AimedRefusalTest extends AITest {
 
         @Override
         public boolean stood(final Game g, final Player pl) {
-            return false;
+            return refuseAtEnd && !landed.isEmpty();
+        }
+
+        @Override
+        public void refusal(final String option, final String refusal) {
+            refusals.add(refusal);
         }
 
         @Override
@@ -315,6 +325,33 @@ public class V2AimedRefusalTest extends AITest {
         AssertJUnit.assertTrue("the action is undone after it: " + lines, undoAfter(proof.linesAtLanding));
         AssertJUnit.assertEquals(proof.undone.toString(), 1, proof.undone.size());
         AssertJUnit.assertTrue(proof.undone.toString(), proof.undone.get(0).startsWith("true true "));
+    }
+
+    /** A cancel at a mana ability's cost refuses the activation alone: the payment asks for another source and the
+     *  cast stands, so the driver refuses it at its end. No replay follows that path, since the land taps when it is
+     *  picked again, and the refusal excludes nothing. */
+    @Test
+    public void aCancelThePaymentWentOnFromExcludesNoPrefix() throws java.io.IOException {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        addCard("Forest", p);
+        addCard("Mountain", p);
+        addCard("Taiga", p);
+        addCardToZone("Grizzly Bears", p, ZoneType.Hand);
+        final V2Controller c = seat(game, p);
+        final Aimed proof = new Aimed("getCostDecisionMaker", V2Controller.Proof.CANCEL, () -> { });
+        proof.anyStep = true;
+        proof.skip = 1;             // the spell's own mana part; the next is the first land's tap
+        proof.refuseAtEnd = true;
+        V2Controller.proof = proof;
+        final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+        AssertJUnit.assertEquals(1, chosen.size());
+        AssertJUnit.assertFalse(c.playChosenSpellAbility(chosen.get(0)));
+        AssertJUnit.assertEquals(proof.landed.toString(), 1, proof.landed.size());
+        AssertJUnit.assertTrue("the payment dropped the pick and went on: " + lines,
+                lines.stream().anyMatch(l -> l.contains("activation_refused")));
+        AssertJUnit.assertTrue(proof.undone.toString(), proof.undone.get(0).endsWith("injected at the end"));
+        AssertJUnit.assertEquals(List.of(V2Excl.UNATTRIBUTED), proof.refusals);
     }
 
     /** Defect 1: a cancel aimed at a payment is the payment given up, and it is given after the payment's asks are

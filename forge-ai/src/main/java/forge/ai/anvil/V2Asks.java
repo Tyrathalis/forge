@@ -218,7 +218,12 @@ final class V2Asks {
         }
         count("fault:" + a.cb + ":" + a.why);
         List<Integer> p = encode.apply(r);
-        if (p == null) {
+        if (p != null && a.out.contains(a.form.equals("number") ? p : a.canon(p))) {
+            // the heuristic gave an answer a failed prefix excludes: it is played, and it is no answer of the ask
+            count("fault_excluded:" + a.cb);
+            p = null;
+            V2Frame.answer(g(), s, a, null, null);
+        } else if (p == null) {
             // the stock answer is none the ask can hold: the row says who failed it and holds no answer
             count("unrepresented:" + a.cb);
             V2Frame.answer(g(), s, a, null, null);
@@ -258,6 +263,13 @@ final class V2Asks {
      *  a judged play or where the heuristic answers. */
     Scope excl() {
         return enter(new V2Excl(judge != null || stockAnswers()));
+    }
+
+    /** The undo point's proof puts a refusal of its own into the attempt: every open scope is told. */
+    void injected() {
+        for (V2Excl ex : scopes) {
+            ex.injected();
+        }
     }
 
     /** The answers excluded at `a` by every open scope go into its `out`. Where they would leave it no answer,

@@ -316,6 +316,7 @@ public class V2Controller extends V2Base {
         if (pr != null) {
             pr.landed(getGame(), Proof.THROW, planned, after, at);
         }
+        asks.injected();
         throw new Refused("injected throw at " + planned + (after == null ? " at the step's end, which put no ask"
                 : " after the answer to " + after + ", landed at " + at));
     }
@@ -399,6 +400,7 @@ public class V2Controller extends V2Base {
             armed = null;
             answered = null;
             pr.landed(getGame(), Proof.CANCEL, callback, after, "the step's end");
+            asks.injected();
             return cancel;
         }
         if (answered == null) {
@@ -447,10 +449,12 @@ public class V2Controller extends V2Base {
                 int mode = pr.inject(g, ++calls, callback, can) & ~Proof.ASKED;
                 if (mode == Proof.THROW) {
                     injected = true;
+                    asks.injected();
                     throw new Refused("injected throw at " + callback);
                 }
                 if (mode == Proof.CANCEL && can) {
                     injected = true;
+                    asks.injected();
                     return (T) CANCEL.get(name);
                 }
             }

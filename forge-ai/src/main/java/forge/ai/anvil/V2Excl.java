@@ -29,7 +29,8 @@ final class V2Excl {
     static final long CAP = 1L << 16;
 
     /** One ask of a path. */
-    /** A refusal no prefix is established for: {@link #fail} after a fault. */
+    /** A refusal no prefix is established for: {@link #fail} after a fault, or after the proof's own refusal that the
+     *  attempt went on from. */
     static final String UNATTRIBUTED = "?";
 
     static final class Step {
@@ -93,6 +94,19 @@ final class V2Excl {
     void begin() {
         path = new ArrayList<>();
         blame = -1;
+        injected = false;
+        wentOn = false;
+    }
+
+    /** The undo point's proof put a refusal of its own into the attempt, and whether the attempt then went on. */
+    private boolean injected;
+    private boolean wentOn;
+
+    /** The undo point's proof puts a refusal of its own into the attempt here. Where the attempt goes on past it (a
+     *  mana ability's cost cancelled, so that the payment asks for another source), the asks that follow are ones
+     *  the seat's answers alone never lead to, and {@link #fail} excludes nothing. */
+    void injected() {
+        injected = true;
     }
 
     /** Where the failure the next {@link #fail} records is established: before the step at this place of the path,
@@ -163,6 +177,7 @@ final class V2Excl {
         if (inert) {
             return;
         }
+        wentOn |= injected;
         path.add(new Step(id(a), ans == null ? null : a.form.equals("number") ? ans : a.canon(ans), choice,
                 a.total(CAP), s, "fault".equals(a.by)));
     }
@@ -175,6 +190,12 @@ final class V2Excl {
         }
         final int end = blame >= 0 ? blame : path.size();
         blame = -1;
+        if (wentOn) {
+            // the path holds what an injection led to, which no replay of the seat's answers meets
+            refused++;
+            last = UNATTRIBUTED;
+            return null;
+        }
         int j = lastChoice(path, end - 1);
         for (int i = j + 1; i < end; i++) {
             if (path.get(i).fault) {

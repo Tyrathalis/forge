@@ -110,4 +110,40 @@ public class V2FaultRoadsTest extends V2SeatFixture {
                 + "\n  answerer saw " + script.dump() + "\n  frame" + sb + "\n  counters " + counters(game));
         AssertJUnit.assertEquals("one ask for one call of chooseNumber(Map)", 1, nAfterNumber);
     }
+
+    /** An ask whose refused answer is in `out` faults, and the heuristic gives the refused answer again: it is no
+     *  answer of the ask, so the row says who failed it and holds none. */
+    @Test
+    public void aFaultsHeuristicAnswerThatIsExcludedIsNotWritten() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card charm = addCardToZone("Izzet Charm", p, ZoneType.Hand);
+        final SpellAbility sa = charm.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final List<forge.game.spellability.AbilitySub> modes =
+                sa.getAdditionalAbilityList("Choices");
+        AssertJUnit.assertEquals(3, modes.size());
+        final String cb = "chooseModeForAbility";
+        final Script script = new Script();
+        script.on(cb, null, a -> a.out.isEmpty() ? List.of(0) : FAULT);
+        final V2Controller c = sit(game, p, script);
+        frame(game);
+        final V2Asks asks = new V2Asks(c, script);
+        final List<forge.game.spellability.AbilitySub> first = List.of(modes.get(0));
+        try (V2Asks.Scope sc = asks.excl()) {
+            asks.chooseModeForAbility(sa, modes, 1, 1, false, () -> first);
+            AssertJUnit.assertFalse(asks.refusedIn(sc, cb));
+            sc.ex.begin();
+            AssertJUnit.assertEquals("the heuristic's answer is played all the same", first,
+                    asks.chooseModeForAbility(sa, modes, 1, 1, false, () -> first));
+        }
+        final List<Dec> ds = decs(cb, null);
+        AssertJUnit.assertEquals(2, ds.size());
+        AssertJUnit.assertTrue(ds.get(1).line, ds.get(1).line.contains("\"out\":[[0]]"));
+        final String row = lines.stream().filter(l -> l.startsWith("{\"k\":\"ret\",\"s\":" + ds.get(1).s + ","))
+                .findFirst().orElse("");
+        AssertJUnit.assertTrue(row, row.contains("\"by\":\"fault\""));
+        AssertJUnit.assertFalse("an excluded answer is no answer of the ask: " + row, row.contains("\"ans\""));
+        AssertJUnit.assertEquals(Integer.valueOf(1), counters(game).get("fault_excluded:" + ds.get(1).cb));
+    }
 }

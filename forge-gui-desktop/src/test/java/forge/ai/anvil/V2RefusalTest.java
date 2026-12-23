@@ -247,6 +247,38 @@ public class V2RefusalTest extends V2SeatFixture {
         AssertJUnit.assertTrue(twin.exhausted);
     }
 
+    /** The undo point's proof cancels a mana ability's cost inside a payment, the payment asks on, and the action is
+     *  refused at its end. The path then holds an ask that only the injection led to, so a replay of the same answers
+     *  meets another ask. The refusal excludes nothing, in the run that saw it and in the run that replays it. */
+    @Test
+    public void aRefusalWhosePathWentOnPastAnInjectionExcludesNothing() {
+        final V2Excl ex = new V2Excl();
+        final V2Excl twin = new V2Excl();
+        final V2Ask x = x(9);
+        final V2Ask yes = V2Ask.yesNo("confirmAction");
+        ex.begin();
+        ex.record(x, l(5), true, 1);
+        ex.injected();
+        ex.record(yes, l(1), true, 2);
+        AssertJUnit.assertNull(ex.fail());
+        AssertJUnit.assertEquals(V2Excl.UNATTRIBUTED, ex.last);
+        twin.replay(ex.last);
+        for (V2Excl e : List.of(ex, twin)) {
+            AssertJUnit.assertEquals("the refusal counts toward the option's closure", 1, e.refused);
+            AssertJUnit.assertFalse(e.exhausted);
+            e.begin();
+            AssertJUnit.assertTrue(e.outAt(V2Excl.id(x)).isEmpty());
+            e.record(x, l(5), true, 3);
+            AssertJUnit.assertEquals("another ask here is no mismatch", List.of(),
+                    e.outAt(V2Excl.id(V2Ask.yesNo("confirmTrigger"))));
+        }
+        // an injection the attempt ended at leaves a path a replay meets again, and it is excluded
+        ex.injected();
+        AssertJUnit.assertNotNull(ex.fail());
+        ex.begin();
+        AssertJUnit.assertEquals(List.of(l(5)), ex.outAt(V2Excl.id(x)));
+    }
+
     @Test
     public void anotherAskWhereTheSameAnswersLedBeforeIsAMismatch() {
         final V2Excl ex = new V2Excl();
