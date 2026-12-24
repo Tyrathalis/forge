@@ -2146,10 +2146,11 @@ public class V2Controller extends V2Base {
 
     /** Pay or not, then a person's payment at resolution, each part and the mana by the seat's asks. */
     private boolean payOrNot(String cb, String subj, Cost cost, SpellAbility sa, String prompt,
-            java.util.function.BooleanSupplier heuristic) {
+            java.util.function.BooleanSupplier heuristic, Object... given) {
         final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(heuristic::getAsBoolean);
         final long before = V2Frame.lastAsk(getGame());
-        final boolean yes = asks.decide(cb, sa, subj, need(cost, sa), payable(cost, sa), stock::get);
+        final boolean yes = asks.decide(cb, sa, subj, need(cost, sa), payable(cost, sa), stock::get,
+                given);
         if (stock.taken() || !yes) {
             return yes;
         }
@@ -2171,7 +2172,7 @@ public class V2Controller extends V2Base {
             return false;
         }
         return payOrNot("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)", null, cost, sa, null,
-                () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+                () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers), V2Asks.players(allPayers));
     }
 
     @Override
@@ -2334,7 +2335,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseNumber(sa, title, options, relatedPlayer);
         }
-        return asks.chooseNumber(sa, options, () -> super.chooseNumber(sa, title, options, relatedPlayer));
+        return asks.chooseNumber(sa, options, relatedPlayer, () -> super.chooseNumber(sa, title, options, relatedPlayer));
     }
 
     @Override
@@ -2505,7 +2506,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
         }
-        return asks.chooseCardsToDiscardFrom(sa, validCards, min, max, delayedReveal,
+        return asks.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal,
                 () -> new CardCollection(super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal)));
     }
 

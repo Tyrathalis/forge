@@ -273,7 +273,8 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
         }
-        return asks.payCostToPreventEffect(sa, () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+        return asks.payCostToPreventEffect(sa, allPayers,
+                () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
     }
 
     @Override
@@ -329,7 +330,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseNumber(sa, title, options, relatedPlayer);
         }
-        return asks.chooseNumber(sa, options, () -> super.chooseNumber(sa, title, options, relatedPlayer));
+        return asks.chooseNumber(sa, options, relatedPlayer, () -> super.chooseNumber(sa, title, options, relatedPlayer));
     }
 
     @Override
@@ -491,7 +492,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
         }
-        return asks.chooseCardsToDiscardFrom(sa, validCards, min, max, delayedReveal,
+        return asks.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal,
                 () -> super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal));
     }
 

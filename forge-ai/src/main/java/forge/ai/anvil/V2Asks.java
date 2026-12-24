@@ -100,6 +100,17 @@ final class V2Asks {
         return a;
     }
 
+    /** The players of a callback's list, each an object it was given. */
+    static Object[] players(Iterable<Player> ps) {
+        final List<Object> l = new ArrayList<>();
+        if (ps != null) {
+            for (Player p : ps) {
+                l.add(p);
+            }
+        }
+        return l.toArray();
+    }
+
     V2Ask about(V2Ask a, SpellAbility sa) {
         if (sa != null) {
             SpellAbility u = V2Opt.unwrap(sa);
@@ -620,12 +631,13 @@ final class V2Asks {
     }
 
     /** The same about a subject: the creature whose attack or block is paid for. */
-    boolean decide(String cb, SpellAbility sa, String subj, String need, boolean canYes, BooleanSupplier stock) {
+    boolean decide(String cb, SpellAbility sa, String subj, String need, boolean canYes, BooleanSupplier stock,
+            Object... given) {
         if (!canYes && !stockAnswers() && !lost()) {
             count("cannot_pay:" + cb);
             return false;
         }
-        V2Ask a = about(V2Ask.yesNo(cb), sa);
+        V2Ask a = given(about(V2Ask.yesNo(cb), sa), given);
         a.subj = subj;
         a.need = need;
         return yesNo(a, stock);
@@ -996,10 +1008,10 @@ final class V2Asks {
     }
 
     /** One of a list of numbers the engine names. */
-    int numberOf(String cb, SpellAbility sa, List<Integer> options, IntSupplier stock0) {
+    int numberOf(String cb, SpellAbility sa, List<Integer> options, IntSupplier stock0, Object... given) {
         String obs = obs();
         Once<Integer> stock = first(() -> stock0.getAsInt());
-        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        V2Ask a = given(about(new V2Ask(cb, "one"), sa), given);
         a.obs = obs;
         List<Integer> distinct = new ArrayList<>();
         for (Integer o : options) {
@@ -1091,8 +1103,9 @@ final class V2Asks {
                 stock);
     }
 
-    boolean payCostToPreventEffect(SpellAbility sa, BooleanSupplier stock) {
-        return yesNo(about(V2Ask.yesNo("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)"), sa), stock);
+    boolean payCostToPreventEffect(SpellAbility sa, Iterable<Player> allPayers, BooleanSupplier stock) {
+        return yesNo(given(about(V2Ask.yesNo("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)"), sa),
+                players(allPayers)), stock);
     }
 
     boolean playSaFromPlayEffect(SpellAbility tgtSA, BooleanSupplier stock) {
@@ -1119,8 +1132,8 @@ final class V2Asks {
                 : "chooseNumber(SpellAbility,String,int,int)", min, max), sa), stock);
     }
 
-    int chooseNumber(SpellAbility sa, List<Integer> options, IntSupplier stock) {
-        return numberOf("chooseNumber(SpellAbility,String,List,Player)", sa, options, stock);
+    int chooseNumber(SpellAbility sa, List<Integer> options, Player relatedPlayer, IntSupplier stock) {
+        return numberOf("chooseNumber(SpellAbility,String,List,Player)", sa, options, stock, relatedPlayer);
     }
 
     /** The count of a keyword's cost: the engine gives no maximum, and the ask's is the most the seat's mana
@@ -1234,9 +1247,9 @@ final class V2Asks {
 
     /** A set of cards: the stock answer itself where it was taken, the picks as a collection otherwise. */
     private <R extends Iterable<Card>> R cards(String cb, String obs, List<Card> options, int min, int max,
-            SpellAbility sa, Supplier<R> stock, Function<List<Card>, R> made) {
+            SpellAbility sa, Supplier<R> stock, Function<List<Card>, R> made, Object... given) {
         Once<R> once = new Once<>(stock);
-        List<Card> picked = set(cb, null, obs, options, min, max, sa, null, false, once);
+        List<Card> picked = set(cb, null, obs, options, min, max, sa, null, false, null, once, given);
         return once.taken() ? once.get() : made.apply(picked);
     }
 
@@ -1494,11 +1507,11 @@ final class V2Asks {
                 stock, tgtCard);
     }
 
-    CardCollection chooseCardsToDiscardFrom(SpellAbility sa, CardCollection validCards, int min, int max,
+    CardCollection chooseCardsToDiscardFrom(Player p, SpellAbility sa, CardCollection validCards, int min, int max,
             DelayedReveal delayedReveal, Supplier<CardCollection> stock) {
         String obs = obs(validCards, delayedReveal);
         return cards("chooseCardsToDiscardFrom(Player,SpellAbility,CardCollection,int,int,DelayedReveal)", obs,
-                V2Asks.<Card>list(validCards), min, max, sa, stock, CardCollection::new);
+                V2Asks.<Card>list(validCards), min, max, sa, stock, CardCollection::new, p);
     }
 
     CardCollectionView chooseCardsToDiscardToMaximumHandSize(int numDiscard, Supplier<CardCollectionView> stock) {

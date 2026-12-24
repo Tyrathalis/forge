@@ -24,7 +24,9 @@ import forge.game.zone.ZoneType;
 public class V2ViewTest extends V2SeatFixture {
 
     private static String entity(final String dec, final Card c) {
-        return V2ChangedTest.entity(dec, c);
+        final String e = V2ChangedTest.entity(dec, c);
+        // a link to the card can stand before the card itself
+        return e.contains("\"z\":") || e.contains("\"c\":") ? e : entity(dec.substring(dec.indexOf(e) + e.length()), c);
     }
 
     private String last() {
@@ -715,5 +717,374 @@ public class V2ViewTest extends V2SeatFixture {
         final forge.game.spellability.SpellAbility sa = new forge.game.spellability.SpellAbility.EmptySa(propaganda, p);
         c.payCombatCost(bear, new forge.game.cost.Cost("2", true), sa, "?");
         AssertJUnit.assertEquals("{\"e\":" + bear.getId() + "}", field(decs("payCombatCost", null).get(0).line, "subj"));
+    }
+
+    // ------------------------------------------------------------------
+    // several cards tutored to the top
+
+    /** Insidious Dreams for two: the seat finds them, the library is shuffled, and it puts them on top in its order. */
+    private void dream(final Game game, final String one, final String two, final int others) {
+        final Player p = seatOf(game);
+        fillLibrary(p, others);
+        final Card a1 = addCardToZone(one, p, ZoneType.Library);
+        final Card a2 = addCardToZone(two, p, ZoneType.Library);
+        final Card dreams = addCardToZone("Insidious Dreams", p, ZoneType.Hand);
+        addCardToZone("Sol Ring", p, ZoneType.Hand);
+        addCardToZone("Sol Ring", p, ZoneType.Hand);
+        addCards("Swamp", 4, p);
+        final Script script = new Script().play(dreams);
+        script.on("announceRequirements", null, a -> List.of(2));
+        script.on("chooseCardsForZoneChange", null, a -> picks(a, e(a1), e(a2)));
+        script.on("chooseSingleCardForZoneChange", null, a -> has(a.opts, e(a1)) ? picks(a, e(a1)) : picks(a, e(a2)));
+        script.on("orderMoveToZoneList", null, a -> picks(a, e(a2), e(a1)));
+        final String dec = play(game, p, script);
+        AssertJUnit.assertEquals("it was asked the order" + script.dump(), 1, script.of("orderMoveToZoneList", null).size());
+        final List<Integer> tops = new ArrayList<>();
+        for (final Card c : p.getCardsIn(ZoneType.Library)) {
+            if (tops.size() < 2) {
+                tops.add(c.getId());
+            }
+        }
+        AssertJUnit.assertEquals(state(game), 2, tops.stream().filter(i -> i == a1.getId() || i == a2.getId()).count());
+        for (final Card c : new Card[] {a1, a2}) {
+            final String e = entity(dec, c);
+            has(e, "\"n\":\"" + (c == a1 ? one : two) + "\",\"z\":\"library\"");
+            has(e, "\"vis\":[1],\"top\":" + tops.indexOf(c.getId()));
+        }
+        noStock(game);
+    }
+
+    @Test
+    public void severalCardsTutoredToTheTopAreKnownInTheirOrder() {
+        for (final int others : new int[] {0, 8, 11}) {
+            seed();
+            dream(initAndCreateGame(), "Craw Wurm", "Hill Giant", others);
+            closeFrame();
+        }
+    }
+
+    @Test
+    public void severalTutoredCardsAreTheSeatsAlone() {
+        exchange("Craw Wurm", "Hill Giant", (game, name) -> dream(game, name, "Air Elemental", 8));
+    }
+
+    /** The cards are revealed as they are found: the other seat knows which they are, and not in which order. */
+    @Test
+    public void theOtherSeatIsNotShownTheOrderOfRevealedCards() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 8);
+        final Card a1 = addCardToZone("Craw Wurm", p, ZoneType.Library);
+        final Card a2 = addCardToZone("Hill Giant", p, ZoneType.Library);
+        final Card dawn = addCardToZone("Congregation at Dawn", p, ZoneType.Hand);
+        addCards("Forest", 2, p);
+        addCard("Plains", p);
+        final Script script = new Script().play(dawn);
+        script.on("chooseCardsForZoneChange", null, a -> picks(a, e(a1), e(a2)));
+        script.on("chooseSingleCardForZoneChange", null, a -> has(a.opts, e(a1)) ? picks(a, e(a1))
+                : has(a.opts, e(a2)) ? picks(a, e(a2)) : null);
+        final String dec = play(game, p, script);
+        for (final Card c : new Card[] {a1, a2}) {
+            has(entity(dec, c), "\"vis\":[1],\"top\":" + p.getCardsIn(ZoneType.Library).indexOf(c));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // names of the other kinds of face
+
+    @Test
+    public void aMutatedCreatureHasTheNameAndCharacteristicsOfItsTop() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", p);
+        final Card beast = addCardToZone("Gemrazer", p, ZoneType.Hand);
+        addCards("Forest", 3, p);
+        final Script script = new Script().play(beast, "utate");
+        script.on("chooseTargetsFor", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+        script.on("chooseSingleEntityForEffect", null, a -> has(a.opts, e(beast)) ? picks(a, e(beast)) : null);
+        final String e = entity(play(game, p, script), bear);
+        has(e, "\"n\":\"Gemrazer\"");
+        has(e, "\"ty\":[\"Beast\",\"Creature\"],\"col\":[\"G\"]");
+        noStock(game);
+    }
+
+    private static void act(final Card host, final String svar, final Player p) {
+        final forge.game.spellability.SpellAbility sa = forge.game.ability.AbilityFactory.getAbility(host, svar);
+        sa.setActivatingPlayer(p);
+        forge.game.ability.AbilityUtils.resolve(sa);
+    }
+
+    @Test
+    public void aMeldedPairHasTheNameOfWhatItMeldedInto() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card gisela = ready("Gisela, the Broken Blade", p);
+        ready("Bruna, the Fading Light", p);
+        sit(game, p, new Script());
+        frame(game);
+        act(gisela, "Meld", p);
+        round(game);
+        final Card now = game.getCardState(gisela);
+        AssertJUnit.assertEquals(state(game), ZoneType.Battlefield, zone(game, gisela));
+        final String e = entity(last(), now);
+        has(e, "\"n\":\"Brisela, Voice of Nightmares\"");
+        has(e, "\"ty\":[\"Angel\",\"Creature\",\"Eldrazi\",\"Legendary\"],\"col\":[]");
+    }
+
+    @Test
+    public void aFlippedCardHasItsOtherName() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card rat = ready("Nezumi Graverobber", p);
+        final Card theirs = addCardToZone("Shock", oppOf(game), ZoneType.Graveyard);
+        addCards("Swamp", 2, p);
+        final Script script = new Script().play(rat);
+        script.on("chooseTargetsFor", null, a -> has(a.opts, e(theirs)) ? picks(a, e(theirs)) : null);
+        final String e = entity(play(game, p, script), rat);
+        has(e, "\"n\":\"Nighteyes the Desecrator\"");
+        has(e, "\"ty\":[\"Creature\",\"Legendary\",\"Rat\",\"Wizard\"],\"col\":[\"B\"]");
+    }
+
+    @Test
+    public void anAdventureIsNamedOnTheStackAndTheCreatureAfterIt() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", oppOf(game));
+        final Card faerie = addCardToZone("Brazen Borrower", p, ZoneType.Hand);
+        addCards("Island", 2, p);
+        final Script script = new Script().play(faerie);
+        script.on("chooseTargetsFor", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+        final String dec = play(game, p, script);
+        has(event("SpellAbilityCast", faerie), "{\"e\":" + faerie.getId() + ",\"n\":\"Petty Theft\"");
+        AssertJUnit.assertEquals(state(game), ZoneType.Exile, zone(game, faerie));
+        has(entity(dec, faerie), "\"n\":\"Brazen Borrower\"");
+    }
+
+    // ------------------------------------------------------------------
+    // links by rule
+
+    @Test
+    public void anImprintedCardIsLinked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card scepter = addCardToZone("Isochron Scepter", p, ZoneType.Hand);
+        final Card shock = addCardToZone("Shock", p, ZoneType.Hand);
+        addCards("Island", 2, p);
+        final Script script = new Script().play(scepter);
+        script.on("confirm", null, a -> List.of(1));
+        script.on("choose", null, a -> has(a.opts, e(shock)) ? picks(a, e(shock)) : null);
+        play(game, p, script);
+        resolve(game);
+        round(game);
+        AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Exile, zone(game, shock));
+        has(entity(last(), scepter), "\"link\":[{\"e\":" + shock.getId() + ",\"n\":\"Shock\"}]");
+    }
+
+    /** Clone Shell's card lies face down: all see that it is linked, and none but the seat may be told its name. */
+    @Test
+    public void aCardImprintedFaceDownIsLinkedWithoutItsName() {
+        exchange("Craw Wurm", "Hill Giant", (game, name) -> {
+            final Player p = seatOf(game);
+            fillLibrary(p, 6);
+            final Card found = addCardToZone(name, p, ZoneType.Library);
+            p.getZone(ZoneType.Library).reorder(game.getCardState(found), 0);
+            final Card shell = addCardToZone("Clone Shell", p, ZoneType.Hand);
+            addCards("Island", 5, p);
+            final Script script = new Script().play(shell);
+            script.on("choose", null, a -> has(a.opts, e(found)) ? picks(a, e(found)) : null);
+            play(game, p, script);
+            resolve(game);
+            round(game);
+            final String dec = last();
+            AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Exile, zone(game, found));
+            AssertJUnit.assertEquals("[{\"e\":" + found.getId() + "}]", field(entity(dec, shell), "link"));
+            has(entity(dec, found), "\"vis\":[1]");
+        });
+    }
+
+    @Test
+    public void anEncodedCardIsLinkedToItsCreature() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", p);
+        final Card strings = addCardToZone("Hidden Strings", p, ZoneType.Hand);
+        addCards("Island", 2, p);
+        final Script script = new Script().play(strings);
+        script.on("chooseTargetsFor", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+        script.on("confirmAction", null, a -> List.of(1));
+        script.on("chooseSingleEntityForEffect", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+        final String dec = play(game, p, script);
+        AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Exile, zone(game, strings));
+        has(entity(dec, bear), "\"link\":[{\"e\":" + strings.getId() + ",\"n\":\"Hidden Strings\"}]");
+        // the card it was asked about is the ability's own, which stands in the ask already
+        String asked = null;
+        for (final String l : records("dec")) {
+            if (l.contains("\"cb\":\"confirmAction") && l.contains("Hidden Strings")) {
+                asked = l;
+            }
+        }
+        AssertJUnit.assertNotNull(asked);
+    }
+
+    @Test
+    public void aHauntingCardAndItsCreatureAreLinked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card giant = ready("Hill Giant", p);
+        final Card killer = ready("Orzhov Euthanist", p);
+        final Card murder = addCardToZone("Murder", p, ZoneType.Hand);
+        addCards("Swamp", 3, p);
+        final Script script = new Script().play(murder);
+        script.on("chooseTargetsFor", null, a -> has(a.opts, e(killer)) ? picks(a, e(killer))
+                : has(a.opts, e(giant)) ? picks(a, e(giant)) : null);
+        play(game, p, script);
+        resolve(game);
+        round(game);
+        AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Exile, zone(game, killer));
+        has(entity(last(), giant), "\"link\":[{\"e\":" + killer.getId() + ",\"n\":\"Orzhov Euthanist\"}]");
+        has(entity(last(), killer), "\"link\":[{\"e\":" + giant.getId() + ",\"n\":\"Hill Giant\"}]");
+    }
+
+    @Test
+    public void aPairIsLinkedBothWays() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", p);
+        final Card paladin = addCardToZone("Silverblade Paladin", p, ZoneType.Hand);
+        addCards("Plains", 3, p);
+        final Script script = new Script().play(paladin);
+        script.on("confirm", null, a -> List.of(1));
+        script.on("choose", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+        play(game, p, script);
+        resolve(game);
+        round(game);
+        has(entity(last(), paladin), "\"link\":[{\"e\":" + bear.getId() + ",\"n\":\"Grizzly Bears\"}]");
+        has(entity(last(), bear), "\"link\":[{\"e\":" + paladin.getId() + ",\"n\":\"Silverblade Paladin\"}]");
+    }
+
+    // ------------------------------------------------------------------
+    // rooms and marks
+
+    @Test
+    public void aDungeonShowsTheRoomItsPlayerIsIn() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 3);
+        final Card door = ready("Secret Door", p);
+        addCards("Island", 5, p);
+        final Script script = new Script().play(door);
+        script.on("chooseSingleCardFace", null, a -> {
+            final int at = find(a.opts, "Lost Mine of Phandelver");
+            return at < 0 ? null : List.of(at);
+        });
+        final String dec = play(game, p, script);
+        Card dungeon = null;
+        for (final Card c : p.getCardsIn(ZoneType.Command)) {
+            if (c.getType().isDungeon()) {
+                dungeon = c;
+            }
+        }
+        AssertJUnit.assertNotNull(state(game) + script.dump(), dungeon);
+        final String e = entity(dec, dungeon);
+        has(e, "\"n\":\"" + dungeon.getName() + "\"");
+        has(e, "\"room\":\"" + dungeon.getCurrentRoom() + "\"");
+        has(e, "\"n\":\"Lost Mine of Phandelver\"");
+        has(e, "\"room\":\"Cave Entrance\"");
+    }
+
+    @Test
+    public void theOtherMarksOfAPermanentAreShown() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", p);
+        AssertJUnit.assertTrue(bear.setSuspected(true));
+        final Card mount = ready("Autarch Mammoth", p);
+        mount.setSaddled(true);
+        final Card masks = addCard("Case of the Burning Masks", p);
+        masks.setSolved(true);
+        final Card stone = addCard("Sol Ring", p);
+        stone.setHarnessed(true);
+        final String dec = play(game, p, new Script());
+        has(entity(dec, bear), "\"st\":[\"suspected\"]");
+        has(entity(dec, mount), "\"st\":[\"saddled\"]");
+        has(entity(dec, masks), "\"st\":[\"solved\"]");
+        has(entity(dec, stone), "\"st\":[\"harnessed\"]");
+    }
+
+    @Test
+    public void aForetoldCardIsMarkedAndNotNamedToTheOther() {
+        exchange("Doomskar", "Behold the Multiverse", (game, name) -> {
+            final Player p = seatOf(game);
+            final Card c = addCardToZone(name, p, ZoneType.Hand);
+            addCards("Island", 2, p);
+            final Script script = new Script().play(c, "oretell");
+            final String dec = play(game, p, script);
+            AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Exile, zone(game, c));
+            final String e = entity(dec, c);
+            has(e, "\"st\":[\"foretold\"]");
+            has(e, "\"vis\":[1]");
+        });
+    }
+
+    @Test
+    public void aPlottedCardIsMarked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card c = addCardToZone("Beastbond Outcaster", p, ZoneType.Hand);
+        addCards("Forest", 2, p);
+        final Script script = new Script().play(c, "lot");
+        final String dec = play(game, p, script);
+        AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Exile, zone(game, c));
+        has(entity(dec, c), "\"st\":[\"plotted\"]");
+    }
+
+    // ------------------------------------------------------------------
+    // point 11: the other callbacks
+
+    private String about(final String cb) {
+        final List<Dec> l = decs(cb, null);
+        AssertJUnit.assertFalse(cb + dumpDecs(), l.isEmpty());
+        return field(l.get(l.size() - 1).line, "about");
+    }
+
+    @Test
+    public void anAskNamesTheObjectsAndPlayersItsCallbackWasGiven() {
+        for (final boolean recorded : new boolean[] {false, true}) {
+            seed();
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            final Player opp = oppOf(game);
+            final Card bear = ready("Grizzly Bears", opp);
+            final Card wurm = addCardToZone("Craw Wurm", opp, ZoneType.Hand);
+            final Card giant = addCardToZone("Hill Giant", opp, ZoneType.Hand);
+            final Card ring = addCard("Sol Ring", p);
+            addCards("Island", 3, p);
+            final forge.game.player.PlayerController c;
+            if (recorded) {
+                c = new V2Recorder(game, p, p.getLobbyPlayer());
+                p.dangerouslySetController(c);
+            } else {
+                c = sit(game, p, new Script());
+            }
+            frame(game);
+            final forge.game.spellability.SpellAbility sa = ring.getSpellAbilities().get(0);
+            sa.setActivatingPlayer(p);
+            final String theBear = "[{\"e\":" + bear.getId() + ",\"n\":\"Grizzly Bears\"}]";
+            c.confirmAction(sa, null, "?", List.of(), bear, null);
+            AssertJUnit.assertEquals(theBear, about("confirmAction"));
+            c.chooseKeywordForPump(List.of("Flying", "Trample"), sa, "?", bear);
+            AssertJUnit.assertEquals(theBear, about("chooseKeywordForPump"));
+            c.chooseNumber(sa, "?", List.of(1, 2), opp);
+            AssertJUnit.assertEquals("[{\"pi\":0}]", about("chooseNumber"));
+            c.chooseSingleEntityForEffect(new forge.game.card.CardCollection(List.of(ring, bear)), null, sa, "?", false,
+                    opp, null);
+            AssertJUnit.assertEquals("[{\"pi\":0}]", about("chooseSingleEntityForEffect"));
+            c.chooseCardsToDiscardFrom(opp, sa, new forge.game.card.CardCollection(List.of(wurm, giant)), 1, 1);
+            AssertJUnit.assertEquals("[{\"pi\":0}]", about("chooseCardsToDiscardFrom"));
+            c.payCostToPreventEffect(new forge.game.cost.Cost("1", true), sa, false,
+                    new forge.game.player.PlayerCollection(List.of(p, opp)));
+            AssertJUnit.assertEquals("[{\"pi\":1},{\"pi\":0}]", about("payCostToPreventEffect"));
+            closeFrame();
+        }
     }
 }
