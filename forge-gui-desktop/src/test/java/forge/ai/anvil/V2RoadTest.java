@@ -115,6 +115,33 @@ public class V2RoadTest extends V2SeatFixture {
         }
     }
 
+    /** The same of a cast an effect makes, which the heuristic may have aimed while it weighed it. */
+    @Test
+    public void anEffectsCastDoesNotShowTheTargetsWeighed() {
+        for (int n = 1; n <= 3; n++) {
+            final Game game = main();
+            final Player p = seatOf(game);
+            addCards("Island", 5, p);
+            final List<Card> bears = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                bears.add(ready("Runeclaw Bear", p));
+            }
+            final Card c = addCardToZone("Change of Plans", p, ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            final V2Recorder rec = record(game, p);
+            final SpellAbility sa = c.getFirstSpellAbility();
+            sa.setActivatingPlayer(p);
+            sa.resetTargets();
+            for (int i = 0; i < n; i++) {
+                sa.getTargets().add(bears.get(i));
+            }
+            rec.playSaFromPlayEffect(sa);
+            final List<Dec> d = decs("announceRequirements(", null);
+            AssertJUnit.assertFalse("asked for X " + marks("replay") + marks("replay_failed"), d.isEmpty());
+            AssertJUnit.assertEquals(n + " aimed", "0..3", d.get(0).lo + ".." + d.get(0).hi);
+        }
+    }
+
     /** The first ask of `callback` as the frame holds it, its picture of the board with it. */
     private String asked(final String callback) {
         for (final String l : records("dec")) {

@@ -1482,6 +1482,11 @@ public class V2Controller extends V2Base {
         }
         base.setXManaCostPaid(x);
         base.clearOptionalKeywordAmount();
+        unaimed(base);
+    }
+
+    /** Takes the targets off an ability that is to be aimed anew. */
+    static void unaimed(SpellAbility base) {
         for (SpellAbility n = base; n != null; n = n.getSubAbility()) {
             if (n.usesTargeting()) {
                 n.resetTargets();
