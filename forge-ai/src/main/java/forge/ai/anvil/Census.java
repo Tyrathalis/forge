@@ -260,8 +260,8 @@ public final class Census {
             return;
         }
         loopCheck(g, p, method, kv);
-        if (out == null || capped) {
-            return;
+        if (out == null || capped || V2Tape.on(g) != null) {
+            return;             // a play of the recorded seat's that is noted is undone, and made again for the game
         }
         int turn = -1;
         String phase = null;

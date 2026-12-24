@@ -44,8 +44,8 @@ import forge.item.PaperCard;
  * the hidden-card tracker up to the moment and writes the events it held.
  */
 public final class V2Frame {
-    public static final int SCHEMA_VERSION = 6;
-    public static final int INTERFACE_VERSION = 6;
+    public static final int SCHEMA_VERSION = 7;
+    public static final int INTERFACE_VERSION = 7;
     private static final int ZSTD_LEVEL = 3;
     /** The SHA-256 of Anvil's anvil/v2/contract/callbacks.yaml as this fork was built with it: the wire's hello
      *  carries it, and a server built with another catalogue ends the session (wire.proto, WorkerHello). */
@@ -99,6 +99,16 @@ public final class V2Frame {
         int att;
         int ai;
         boolean asked;
+
+        Action copy() {
+            Action a = new Action();
+            a.id = id;
+            a.seat = seat;
+            a.att = att;
+            a.ai = ai;
+            a.asked = asked;
+            return a;
+        }
     }
 
     private static FileOutputStream file;
@@ -132,7 +142,161 @@ public final class V2Frame {
     private static boolean closing;
     private static long evWritten;
 
+    /** The frame is silent for a time: a road of the heuristic's that is run beside the one the frame holds
+     *  ({@link V2Replay}). Nothing is written, counted or tracked, and a recorded seat asks nothing. */
+    private static boolean muted;
+    /** While a replay writes, its records are held here and not in the frame. */
+    private static List<byte[]> held;
+
     private V2Frame() {
+    }
+
+    // ------------------------------------------------------------------
+    // the recorded seat's replay (interface version 7, points 5 to 7; V2Replay)
+
+    /** Everything of the writer that a record moves. */
+    static final class State {
+        private long seq, evCount, evWritten;
+        private int nextAct, nextCall, nAsks, nForced, nSkipped, loopStreak;
+        private String loopCb;
+        private boolean shut;
+        private int[] attempts;
+        private Map<String, Integer> counts;
+        private Set<String> abilSeen;
+        private List<String> pendingAbil;
+        private List<Action> actions;
+        private V2Know.Saved know;
+    }
+
+    /** The records of a replay, taken out of the frame, and the writer as they leave it. */
+    static final class Held {
+        private List<byte[]> lines;
+        private State after;
+        private long asks;
+
+        /** How many asks it holds. */
+        long asks() {
+            return asks;
+        }
+    }
+
+    private static State state() {
+        flush();
+        State st = new State();
+        st.know = know.save();
+        if (st.know == null) {
+            return null;
+        }
+        st.seq = seq;
+        st.evCount = evCount;
+        st.evWritten = evWritten;
+        st.nextAct = nextAct;
+        st.nextCall = nextCall;
+        st.nAsks = nAsks;
+        st.nForced = nForced;
+        st.nSkipped = nSkipped;
+        st.loopCb = loopCb;
+        st.loopStreak = loopStreak;
+        st.shut = shut;
+        st.attempts = attempts.clone();
+        st.counts = new TreeMap<>(counts);
+        st.abilSeen = new HashSet<>(abilSeen);
+        st.pendingAbil = new ArrayList<>(pendingAbil);
+        st.actions = new ArrayList<>();
+        for (Action a : actions) {
+            st.actions.add(a.copy());
+        }
+        return st;
+    }
+
+    private static void put(State st) {
+        seq = st.seq;
+        evCount = st.evCount;
+        evWritten = st.evWritten;
+        nextAct = st.nextAct;
+        nextCall = st.nextCall;
+        nAsks = st.nAsks;
+        nForced = st.nForced;
+        nSkipped = st.nSkipped;
+        loopCb = st.loopCb;
+        loopStreak = st.loopStreak;
+        shut = st.shut;
+        attempts = st.attempts.clone();
+        counts.clear();
+        counts.putAll(st.counts);
+        abilSeen.clear();
+        abilSeen.addAll(st.abilSeen);
+        pendingAbil.clear();
+        pendingAbil.addAll(st.pendingAbil);
+        actions.clear();
+        for (Action a : st.actions) {
+            actions.addLast(a.copy());
+        }
+        know.restore(st.know);
+    }
+
+    static synchronized void mute(Game g, boolean on) {
+        if (frame != null && g == game) {
+            muted = on;
+        }
+    }
+
+    /** From here the frame's records are a replay's, held apart. Null: the writer could not be saved, and nothing
+     *  is held. */
+    static synchronized State begin(Game g) {
+        if (!on(g) || held != null || shut) {
+            return null;
+        }
+        State before = state();
+        if (before != null) {
+            held = new ArrayList<>();
+        }
+        return before;
+    }
+
+    /** The replay is over and the game stands as it left it: its records are taken out, and the writer is as it was
+     *  at {@link #begin}. The caller puts the game back. */
+    static synchronized Held take(Game g, State before) {
+        Held h = new Held();
+        h.after = state();          // it writes the events the replay left, among the held records
+        h.lines = held;
+        h.asks = seq - before.seq;
+        held = null;
+        put(before);
+        return h.after == null ? null : h;
+    }
+
+    /** The records of a replay are the frame's: written, and the writer goes on from where they end. The game has
+     *  come to the same place by the heuristic's own road. */
+    static synchronized void commit(Game g, Held h) {
+        if (!on(g)) {
+            return;
+        }
+        for (byte[] line : h.lines) {
+            write(line);
+        }
+        put(h.after);
+    }
+
+    /**
+     * How the replay of an action or a declaration of a recorded seat ended (interface version 7, points 5 to 7):
+     * `from` is the place of its first ask (a priority ask, for an action), and every ask of the seat from there to
+     * this mark is its asks. `why` null: `replay`, the two roads ended alike, and the asks are the served seat's.
+     * Else `replay_failed`, and none of them is a label.
+     */
+    static synchronized void replayed(Game g, Player p, long from, String why) {
+        if (!on(g) || shut || from < 0) {
+            return;
+        }
+        flush();
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"k\":\"mark\",\"m\":\"").append(why == null ? "replay" : "replay_failed").append("\",\"s\":")
+                .append(seq - 1).append(",\"t\":").append(turn()).append(",\"from\":").append(from)
+                .append(",\"p\":").append(g.getRegisteredPlayers().indexOf(p));
+        if (why != null) {
+            sb.append(",\"why\":").append(Obs.q(why));
+        }
+        write(sb.append('}'));
     }
 
     public static synchronized boolean isOpen() {
@@ -140,7 +304,7 @@ public final class V2Frame {
     }
 
     static synchronized boolean on(Game g) {
-        return frame != null && g == game;
+        return frame != null && g == game && !muted;
     }
 
     static synchronized V2Know know(Game g) {
@@ -186,6 +350,8 @@ public final class V2Frame {
         evCount = 0;
         evWritten = 0;
         shut = false;
+        muted = false;
+        held = null;
         nextAct = 1;
         nextCall = 0;
         loopCb = null;
@@ -560,6 +726,9 @@ public final class V2Frame {
         } else if (num != null) {
             sb.append(",\"ans\":{\"num\":").append(num).append('}');
         }           // neither: a step that faulted and has no stock answer of its own (version 5, point 4)
+        if (a.readsHidden && !a.forced) {
+            sb.append(",\"reads_hidden\":true");     // the heuristic's answer read cards the seat does not see
+        }
         if (!a.forced && "model".equals(a.by) && a.logp != null) {
             sb.append(",\"mdl\":{\"logp\":").append(java.util.Arrays.toString(a.logp).replace(" ", ""))
                     .append(",\"temp\":").append(a.temp).append(a.greedy ? ",\"greedy\":true}" : "}");
@@ -1038,7 +1207,14 @@ public final class V2Frame {
             return;
         }
         sb.append('\n');
-        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        write(sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void write(byte[] bytes) {
+        if (held != null) {
+            held.add(bytes);
+            return;
+        }
         try {
             frame.write(bytes);
             rawBytes += bytes.length;

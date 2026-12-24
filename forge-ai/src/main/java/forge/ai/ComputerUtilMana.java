@@ -930,8 +930,13 @@ public class ComputerUtilMana {
             applyOwnManaConvert(manapool, ai, sa, effect);
         }
 
+        // Anvil v2: what this payment spends is noted where the recorded seat's action is played again as the model's
+        // (V2Tape); each note does nothing in a test and outside such a play
+        final int floatedFrom = manaSpentToPay.size();
+        final boolean floatedAll = manapool.payManaCostFromPool(cost, sa, test, manaSpentToPay, floatingManaSpent);
+        forge.ai.anvil.V2Tape.floated(sa, manaSpentToPay, floatedFrom);
         // not worth checking if it makes sense to not spend floating first
-        if (manapool.payManaCostFromPool(cost, sa, test, manaSpentToPay, floatingManaSpent)) {
+        if (floatedAll) {
             CostPayment.handleOfferings(sa, test, cost.isPaid());
             // paid all from floating mana
             return paymentList;
@@ -963,6 +968,7 @@ public class ComputerUtilMana {
                 boolean found = false;
                 for (byte color : ManaAtom.MANATYPES) {
                     if (manapool.tryPayCostWithColor(color, sa, cost, manaSpentToPay)) {
+                        forge.ai.anvil.V2Tape.floated(sa, manaSpentToPay, manaSpentToPay.size() - 1);
                         found = true;
                         break;
                     }
@@ -1069,6 +1075,7 @@ public class ComputerUtilMana {
                 }
 
                 if (!test) {
+                    forge.ai.anvil.V2Tape.life(sa);
                     ai.payLife(2, sa, false);
                 }
                 continue;
@@ -1135,7 +1142,9 @@ public class ComputerUtilMana {
                 }
             } else {
                 final CostPayment pay = new CostPayment(saPayment.getPayCosts(), saPayment);
+                forge.ai.anvil.V2Tape.source(saPayment, sa);
                 if (!pay.payComputerCosts(new AiCostDecision(ai, saPayment, effect, true))) {
+                    forge.ai.anvil.V2Tape.sourced(saPayment, false);
                     saPayment.setXManaCostPaid(null);
                     // saList can be a reordered copy, so exclude through the list that is applied on every pass
                     saExcludeList.add(saPayment);
@@ -1147,6 +1156,7 @@ public class ComputerUtilMana {
                 } else {
                     ai.getGame().getStack().addAndUnfreeze(saPayment);
                 }
+                forge.ai.anvil.V2Tape.sourced(saPayment, true);
                 // subtract mana from mana pool
                 manapool.payManaFromAbility(sa, cost, saPayment);
 
@@ -1567,8 +1577,10 @@ public class ComputerUtilMana {
             if (chosen.getPayCosts().hasTapCost()) {
                 AiCardMemory.rememberCard(ai, chosen.getHostCard(), MemorySet.PAYS_TAP_COST);
             }
+            forge.ai.anvil.V2Tape.source(chosen, filter);
             if (!new CostPayment(chosen.getPayCosts(), chosen).
                     payComputerCosts(new AiCostDecision(ai, chosen, effect, true))) {
+                forge.ai.anvil.V2Tape.sourced(chosen, false);
                 if (chosen.getPayCosts().hasTapCost()) {
                     AiCardMemory.forgetCard(ai, chosen.getHostCard(), MemorySet.PAYS_TAP_COST);
                 }
@@ -1576,6 +1588,7 @@ public class ComputerUtilMana {
                 continue;
             }
             ai.getGame().getStack().addAndUnfreeze(chosen);
+            forge.ai.anvil.V2Tape.sourced(chosen, true);
             paymentList.add(chosen);
             final SpellAbility used = chosen;
             if (!used.canPlay()) {

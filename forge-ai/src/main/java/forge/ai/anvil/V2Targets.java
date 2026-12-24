@@ -241,6 +241,7 @@ final class V2Targets {
                 final V2Ask a = asks.about(V2Ask.set(cb, lo, hi), sa);
                 a.step = "target";
                 a.whole = whole;
+                a.objs = node.options;
                 a.opts.addAll(node.json);
                 final List<Integer> picks;
                 try {
@@ -442,6 +443,7 @@ final class V2Targets {
                     if (after > 0) {
                         final V2Ask a = asks.about(V2Ask.number(CB, 1, left - after), sa);
                         a.step = "divide";
+                        a.objs = List.of(targets.get(i));
                         a.subj = ref(asks, targets.get(i));
                         try {
                             n = asks.stepNumber(a);

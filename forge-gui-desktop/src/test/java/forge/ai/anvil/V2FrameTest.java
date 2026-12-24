@@ -107,12 +107,12 @@ public class V2FrameTest extends AITest {
     }
 
     @Test
-    public void theGameRecordIsAtVersionFiveAndNamesTheTwoSettingsOfTheAsks() throws IOException {
+    public void theGameRecordIsAtVersionSevenAndNamesTheTwoSettingsOfTheAsks() throws IOException {
         final Game game = initAndCreateGame();
         AssertJUnit.assertFalse("off unless the property is set", V2Frame.plainTaps());
         Lines l = open(game);
         String rec = l.lines.get(0);
-        AssertJUnit.assertTrue(rec, rec.startsWith("{\"k\":\"game\",\"sv\":6,\"iv\":6,"));
+        AssertJUnit.assertTrue(rec, rec.startsWith("{\"k\":\"game\",\"sv\":7,\"iv\":7,"));
         AssertJUnit.assertTrue(rec, rec.contains(",\"asks\":{\"plain_taps\":false,\"cost_order\":false}"));
         AssertJUnit.assertFalse(V2Frame.plainTaps());
         // the setting holds for the game it was read for
@@ -303,7 +303,9 @@ public class V2FrameTest extends AITest {
         AssertJUnit.assertEquals(ZoneType.Hand, game.getCardState(blade).getZone().getZoneType());
 
         final List<String> marks = l.of("{\"k\":\"mark\"");
-        AssertJUnit.assertEquals(l.lines.toString(), 1, marks.size());
+        AssertJUnit.assertEquals(l.lines.toString(), 2, marks.size());
+        AssertJUnit.assertTrue(marks.get(0), marks.get(0).startsWith("{\"k\":\"mark\",\"m\":\"replay_failed\",\"s\":0,"));
+        marks.remove(0);
         AssertJUnit.assertEquals("{\"k\":\"mark\",\"m\":\"rollback\",\"s\":0,\"t\":" + game.getPhaseHandler().getTurn()
                 + ",\"act\":1,\"att\":0,\"p\":" + seat + ",\"why\":\"not_played\"}", marks.get(0));
         final String ask = l.of("{\"k\":\"dec\"").get(0);
@@ -317,6 +319,7 @@ public class V2FrameTest extends AITest {
         V2Frame.openAction(game, p, true);
         V2Frame.closeAction(game, true, null);
         final List<String> all = l.of("{\"k\":\"mark\"");
+        all.remove(0);
         AssertJUnit.assertTrue(all.get(1), all.get(1).startsWith("{\"k\":\"mark\",\"m\":\"undo\",")
                 && all.get(1).endsWith(",\"att\":1,\"p\":" + seat + ",\"why\":\"refused\"}"));
         AssertJUnit.assertTrue(all.get(2), all.get(2).startsWith("{\"k\":\"mark\",\"m\":\"commit\",")

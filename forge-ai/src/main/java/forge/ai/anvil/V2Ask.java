@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.List;
 
 import forge.game.card.Card;
+import forge.game.spellability.SpellAbility;
 
 /** One ask of the v2 frame before it is written (store.schema.json, dec). */
 final class V2Ask {
@@ -63,6 +64,13 @@ final class V2Ask {
      *  ({@link #canon}): a number ask's value alone, a set's picks sorted, any other form's picks as they are.
      *  Written as {@code out}; an answer in it is no answer of the ask. */
     final List<List<Integer>> out = new ArrayList<>();
+    /** What a replay of the heuristic's decision reads an ask by ({@link V2Tape}): the ability it is about, and the
+     *  engine's object of each option, or of the one thing it is about where its form has no options. Not written. */
+    SpellAbility sa;
+    List<?> objs;
+    /** The answer is the heuristic's and reads cards the seat does not see (interface version 7, point 6): written
+     *  on the answer as {@code reads_hidden}, and no label. */
+    boolean readsHidden;
     /** The options of a priority ask closed whole for the window (interface version 6, point 1), as the listing
      *  wrote them; written in its `trunc`. Null: none. */
     List<String> closed;

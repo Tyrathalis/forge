@@ -54,7 +54,7 @@ final class V2Pay {
     private V2Pay() {
     }
 
-    private static final class Opt {
+    static final class Opt {
         /** 'a': a mana ability; 'f': floating mana of a colour; 'l': life for a Phyrexian part; 'b': life for a
          *  black part (a static that lets its player pay life for black mana). */
         char kind;
@@ -76,6 +76,23 @@ final class V2Pay {
         boolean inelig;
         /** In a wide judged play: a source the live seat would have merged into the first alike. */
         boolean twin;
+        /** The abilities of the sources merged into this one beside its own; null: none. */
+        List<SpellAbility> alike;
+
+        /** A replay of the heuristic's payment (interface version 7) taps the source the heuristic tapped, which may
+         *  be another than the first of those the option stands for. False: it stands for no such source. */
+        boolean take(java.util.function.Predicate<SpellAbility> which) {
+            if (which.test(ma)) {
+                return true;
+            }
+            for (SpellAbility m : alike == null ? List.<SpellAbility>of() : alike) {
+                if (which.test(m)) {
+                    ma = m;
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     /** The mana a payment can see: what floats and what is on the cost, by identity. */
@@ -421,6 +438,10 @@ final class V2Pay {
             }
             if (first != null) {
                 first.n++;
+                if (first.alike == null) {
+                    first.alike = new ArrayList<>();
+                }
+                first.alike.add(o.ma);
                 continue;
             }
             if (o.same != null) {
@@ -546,6 +567,7 @@ final class V2Pay {
                 V2Ask a = asks.about(new V2Ask(CB, "one"), sa);
                 a.step = "source";
                 a.need = need(cost);
+                a.objs = opts;
                 for (Opt o : opts) {
                     a.opts.add(o.json);
                 }
@@ -594,6 +616,7 @@ final class V2Pay {
                     if (failed != null) {
                         // the pick and what the activation asked did not stand, and the payment goes on
                         // (interface version 6, point 10)
+                        asks.replayRefused(CB);
                         V2Frame.drop(g, p, call.id, picked, failed);
                         // nor does a cut answer taken inside it, in its own payment: the engine took it back
                         V2Judge.cutsBack(cutsAt);

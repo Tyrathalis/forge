@@ -56,8 +56,12 @@ import forge.util.collect.FCollectionView;
  * damage are rewritten from the heuristic's whole answer into the interface's
  * sequence of asks.
  *
- * <p>Not written: payment (payManaCost and the cost parts) and the heuristic's
- * target choices, which it makes inside its own deliberation.
+ * <p>An action, an attack and a block are written from a replay (interface
+ * version 7, points 5 to 7; V2Replay): the heuristic's play is made again on the
+ * road of the model's seat with the heuristic's decisions given as the answers,
+ * and the asks are the ones that road puts, payment and targets among them.
+ * Where the two roads do not end alike the asks are written as this class
+ * describes above, payment and targets are not, and the mark says so.
  */
 public class V2Recorder extends CensusPlayerController {
     private SpellAbility pending;
@@ -76,8 +80,12 @@ public class V2Recorder extends CensusPlayerController {
     private final V2Asks asks = new V2Asks(this, null);
 
     private boolean live() {
-        return V2Frame.on(getGame()) && !V2Probe.on();
+        return (V2Frame.on(getGame()) || V2Tape.capturing(getGame())) && !V2Probe.on();
     }
+
+    /** The option of the last pick at priority, and the place of its ask. */
+    private V2Opt.Built picked;
+    private long pickedAt = -1;
 
     private void count(String key) {
         V2Frame.count(getGame(), key);
@@ -175,7 +183,9 @@ public class V2Recorder extends CensusPlayerController {
         for (V2Opt.Built b : opts) {
             a.opts.add(b.json());
         }
+        picked = pick == 0 ? null : opts.get(pick - 1);
         long s = V2Frame.ask(g, getPlayer(), a);
+        pickedAt = s;
         V2Frame.answer(g, s, a, List.of(pick), null);
         if (sa == null) {
             V2Frame.passed(g, getPlayer(), !a.forced);
@@ -206,7 +216,7 @@ public class V2Recorder extends CensusPlayerController {
         boolean failedBefore = getAi().hasFailedToCast(sa);
         boolean ok = false;
         try {
-            ok = super.playChosenSpellAbility(sa);
+            ok = V2Replay.ON ? replayed(sa) : super.playChosenSpellAbility(sa);
         } finally {
             boolean failed = !failedBefore && getAi().hasFailedToCast(sa);
             if (failed) {
@@ -228,6 +238,21 @@ public class V2Recorder extends CensusPlayerController {
             }
         }
         return ok;
+    }
+
+    /** Plays the heuristic's pick, with its asks written from a replay on the model's road (V2Replay). */
+    private boolean replayed(SpellAbility sa) {
+        final V2Replay.Play play = new V2Replay.Play();
+        final boolean failedBefore = getAi().hasFailedToCast(sa);
+        play.kind = sa.isLandAbility() ? "land" : "action";
+        play.from = pickedAt;
+        play.opt = picked;
+        play.why = picked == null || picked.way == null || picked.shut != null ? "unlisted" : null;
+        play.also = play.why == null ? new Object[] {sa, picked.way.base} : new Object[] {sa};
+        play.stock = () -> super.playChosenSpellAbility(sa) && (failedBefore || !getAi().hasFailedToCast(sa));
+        play.note = t -> t.aimed(sa);
+        V2Replay.run(this, play);
+        return true;        // as the stock seat's own
     }
 
     // ------------------------------------------------------------------
@@ -697,7 +722,41 @@ public class V2Recorder extends CensusPlayerController {
             super.declareAttackers(attacker, combat);
             return;
         }
-        asks.declareAttackers(attacker, combat, () -> super.declareAttackers(attacker, combat));
+        final Runnable stock = () -> super.declareAttackers(attacker, combat);
+        if (!V2Replay.ON || V2Tape.capturing(getGame())) {
+            asks.declareAttackers(attacker, combat, stock);
+            return;
+        }
+        final V2Replay.Play play = declaration("attack", combat, stock,
+                () -> asks.declareAttackers(attacker, combat, stock));
+        play.note = t -> {
+            final List<Card> all = V2Asks.list(combat.getAttackers());
+            t.declaration("declareAttackers(Player,Combat)", "attackers", all);
+            for (Card c : all) {
+                t.declared(c, combat.getDefenderByAttacker(c));
+            }
+        };
+        play.model = c -> {
+            c.declareAttackers(attacker, combat);
+            return true;
+        };
+        V2Replay.run(this, play);
+    }
+
+    private V2Replay.Play declaration(String kind, Combat combat, Runnable stock, Runnable written) {
+        final V2Replay.Play play = new V2Replay.Play();
+        play.kind = kind;
+        play.combat = combat;
+        play.also = new Object[] {combat};
+        play.stock = () -> {
+            stock.run();
+            return true;
+        };
+        play.written = () -> {
+            written.run();
+            return true;
+        };
+        return play;
     }
 
     @Override
@@ -706,7 +765,23 @@ public class V2Recorder extends CensusPlayerController {
             super.declareBlockers(defender, combat);
             return;
         }
-        asks.declareBlockers(defender, combat, () -> super.declareBlockers(defender, combat));
+        final Runnable stock = () -> super.declareBlockers(defender, combat);
+        if (!V2Replay.ON || V2Tape.capturing(getGame())) {
+            asks.declareBlockers(defender, combat, stock);
+            return;
+        }
+        final V2Replay.Play play = declaration("block", combat, stock,
+                () -> asks.declareBlockers(defender, combat, stock));
+        play.note = t -> {
+            for (Card b : defender.getCreaturesInPlay()) {
+                t.declared(b, V2Asks.<Card>list(combat.getAttackersBlockedBy(b)));
+            }
+        };
+        play.model = c -> {
+            c.declareBlockers(defender, combat);
+            return true;
+        };
+        V2Replay.run(this, play);
     }
 
     @Override

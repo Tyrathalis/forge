@@ -193,6 +193,7 @@ public class CostPayment extends ManaConversionMatrix {
         for (final CostPart part : parts) {
             PaymentDecision decision = part.accept(decisionMaker);
             if (null == decision) return false;
+            decisionMaker.decided(part, decision);
 
             try {
                 // wrap the payment and push onto the cost stack

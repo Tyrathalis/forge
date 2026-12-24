@@ -657,6 +657,9 @@ public final class Obs {
      * heuristic/bridge answers (some callbacks resolve their own effects).
      */
     public static long dec(Game g, Player p, String m, Object... kv) {
+        if (V2Tape.on(g) != null) {
+            return -1;          // a play that is noted is undone, and made again for the game (interface version 7)
+        }
         return decInternal(g, p, m, null, null, false, kv);
     }
 

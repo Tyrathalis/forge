@@ -435,6 +435,13 @@ public class V2Controller extends V2Base {
     @SuppressWarnings("unchecked")
     <T> T stock(String callback, Supplier<T> call) {
         Game g = getGame();
+        if (stockDepth == 0 && asks.tape != null) {
+            final String how = kind(callback);
+            if (!how.equals("probe:") && !how.equals("other:")) {
+                // a replay of the heuristic's action met a decision that is no ask of the seat's
+                throw V2Tape.failed("unanswered", callback);
+            }
+        }
         if (stockDepth == 0) {
             if (open != null) {
                 landWaiting(callback, false);
@@ -1400,6 +1407,27 @@ public class V2Controller extends V2Base {
             return "void";
         }
         return out;
+    }
+
+    /**
+     * The seat plays the heuristic's action with the answers `tape` holds (interface version 7, points 5 to 7). The
+     * caller has marked the game and undoes the play. `opt` is the option the heuristic chose at priority; null for a
+     * play that is no option, which `play` makes.
+     */
+    boolean replay(V2Tape tape, V2Opt.Built opt, java.util.function.Predicate<V2Controller> play) {
+        asks.tape = tape;
+        open = opt;
+        opening = opt == null ? 2 : 0;
+        last = null;
+        calls = 0;
+        injected = true;        // the undo point's proof injects nothing into it
+        try {
+            return opt == null ? play.test(this) : PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base);
+        } finally {
+            open = null;
+            injected = false;
+            asks.tape = null;
+        }
     }
 
     /** What ended the last judged play, for a reader of a judge's verdict. */

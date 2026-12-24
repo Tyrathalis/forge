@@ -90,6 +90,7 @@ final class V2Asks {
     V2Ask about(V2Ask a, SpellAbility sa) {
         if (sa != null) {
             SpellAbility u = V2Opt.unwrap(sa);
+            a.sa = u;
             a.host = u.getHostCard();
             a.ak = V2Opt.key(g(), u);
         }
@@ -107,6 +108,21 @@ final class V2Asks {
      */
     private <T> T put(V2Ask a, boolean first, Supplier<T> stock, Function<T, List<Integer>> encode,
             Function<List<Integer>, T> decode) {
+        final V2Tape on = V2Tape.on(g());
+        if (on != null) {
+            if (on.seat != me()) {
+                // another seat is asked inside the action: a road run twice would ask it twice
+                throw new V2Tape.Failed("other_seat");
+            }
+            if (!on.reading()) {
+                // the heuristic's own road, noted before it is played again as the model's: nothing is written
+                final T r = stock.get();
+                if (nested == 0) {
+                    on.note(a, r);
+                }
+                return r;
+            }
+        }
         if (judge != null && !stockAnswers()) {
             // a judged play (interface version 6, point 14): the judge answers, and nothing is written
             if (!a.form.equals("number") && a.opts.isEmpty()) {
@@ -162,6 +178,9 @@ final class V2Asks {
         }
         exclude(a);
         int n = a.answers();
+        if (n == 0 && tape != null) {
+            throw V2Tape.failed("refused", a.cb);
+        }
         if (n == 0) {
             count("no_answer:" + a.cb);
             count("rowless:" + a.cb);
@@ -173,7 +192,11 @@ final class V2Asks {
         }
         long s = write(a);
         List<Integer> picks;
-        if (n == 1) {
+        if (tape != null) {
+            // the heuristic's decision, given as the answer (interface version 7, points 5 to 7)
+            a.forced = n == 1;
+            picks = tape.answer(a, o -> encode.apply(V2Asks.<T>as(o)));
+        } else if (n == 1) {
             a.forced = true;
             picks = V2Answerer.only(a);
         } else {
@@ -192,6 +215,43 @@ final class V2Asks {
             after.accept(a.cb, n > 1);
         }
         return decode.apply(picks);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T as(Object o) {
+        return (T) o;
+    }
+
+    /** What answers the seat while the heuristic's play is made again on the model's road ({@link V2Replay}); null
+     *  in play. */
+    V2Tape tape;
+
+    /** The engine refused what a replay gave it: the replay ends. Nothing in play. */
+    void replayRefused(String cb) {
+        if (tape != null) {
+            throw V2Tape.failed("refused", cb);
+        }
+    }
+
+    /** How deep the seat is in a stock answer whose own callbacks are no asks: the single picks the heuristic's set
+     *  is made of (interface version 7, point 7). */
+    private int nested;
+
+    /** The stock answer of a set, whose single picks are not asked beside it. */
+    private <T> Supplier<T> whole(Supplier<T> stock) {
+        return () -> {
+            nested++;
+            try {
+                return stock.get();
+            } finally {
+                nested--;
+            }
+        };
+    }
+
+    /** Whether a callback of the recorded seat is part of a set that is asked whole. */
+    boolean nested() {
+        return nested > 0;
     }
 
     /**
@@ -400,6 +460,9 @@ final class V2Asks {
 
     /** The stock answer of a fault that is asked outside `put` (the priority ask's), counted as a fault's. */
     <T> T asFault(Supplier<T> stock) {
+        if (tape != null) {
+            throw V2Tape.failed("unanswered", "fault");
+        }
         unwritten++;
         try {
             return stock.get();
@@ -456,6 +519,9 @@ final class V2Asks {
 
     /** A fault of the model's seat that has no row: the stock answer, once, counted by callback and reason. */
     private <T> T fault(String cb, String why, Supplier<T> stock) {
+        if (tape != null) {
+            throw V2Tape.failed("unanswered", cb);
+        }
         count("fault:" + cb + ":" + why);
         unwritten++;
         try {
@@ -474,6 +540,9 @@ final class V2Asks {
 
     /** Runs `callback` again as a fault: the stock answer is applied and written, stamped with the reason. */
     <T> T faulted(String cb, String why, Supplier<T> callback) {
+        if (tape != null) {
+            throw V2Tape.failed("refused", cb);
+        }
         count("fault:" + cb + ":" + why);
         faulting = why;
         try {
@@ -490,6 +559,9 @@ final class V2Asks {
 
     /** An ask the frame cannot hold. A recorded seat's is counted and not written; the model's is a fault. */
     private <T> T unheld(String cb, Supplier<T> stock) {
+        if (tape != null) {
+            throw V2Tape.failed("unanswered", cb);
+        }
         if (judge != null && !stockAnswers()) {
             throw new V2Judge.Stop("unheld:" + cb);     // a judged play takes no heuristic answer
         }
@@ -551,6 +623,7 @@ final class V2Asks {
     /** The invocation was refused whole (or a step of it faulted): its asks so far stand as asked, and what is
      *  asked after is a new invocation. */
     boolean redo(Call c, String why) {
+        replayRefused(c.cb);
         if (c.id >= 0) {
             V2Frame.redo(g(), me(), c.id, c.att, why);
             return true;
@@ -562,6 +635,7 @@ final class V2Asks {
     private int stockAtt;
 
     private long write(V2Ask a) {
+        a.readsHidden = readsHidden && stockAnswers();
         Call c = calls.peek();
         final boolean joins = c != null && c.cb.equals(a.cb);
         // the invocation it was made inside: the nearest open one beneath that has put an ask
@@ -718,6 +792,7 @@ final class V2Asks {
     }
 
     private boolean entities(V2Ask a, List<?> options) {
+        a.objs = options;
         for (Object o : options) {
             String e = entity(o);
             if (e == null) {
@@ -1216,7 +1291,7 @@ final class V2Asks {
     <T extends GameEntity> List<T> chooseEntitiesForEffect(FCollectionView<T> optionList, int min, int max,
             DelayedReveal delayedReveal, SpellAbility sa, Supplier<List<T>> stock) {
         String obs = obs(optionList, delayedReveal);
-        Once<List<T>> once = new Once<>(stock);
+        Once<List<T>> once = new Once<>(whole(stock));
         List<T> picked = set("chooseEntitiesForEffect(FCollectionView,int,int,DelayedReveal,SpellAbility,String,Player,"
                 + "Map)", null, obs, new ArrayList<T>(optionList), min, max, sa, null, false, once);
         return once.taken() ? once.get() : picked;
@@ -1309,8 +1384,16 @@ final class V2Asks {
             count("name_menu_empty:" + cb);
             return stock.get();
         }
-        return symbol(cb, "card", names, sa, stock);
+        readsHidden = true;
+        try {
+            return symbol(cb, "card", names, sa, stock);
+        } finally {
+            readsHidden = false;
+        }
     }
+
+    /** The ask being built is answered by a heuristic that reads hidden cards (interface version 7, point 6). */
+    private boolean readsHidden;
 
     String cardName(String cb, SpellAbility sa, List<String> names) {
         if (names.isEmpty()) {
@@ -1493,6 +1576,9 @@ final class V2Asks {
         String obs = obs();
         List<Card> opts = list(untappedCards);
         Map<Card, ManaCostShard> r = stock.get();
+        if (V2Tape.capturing(g())) {
+            V2Tape.on(g()).convoked(r);
+        }
         set("chooseCardsForConvokeOrImprovise(SpellAbility,ManaCost,CardCollectionView,boolean,boolean,Integer)", null,
                 obs, opts, 0, opts.size(), sa, null, false, () -> r == null ? null : r.keySet());
         return r;
@@ -1501,7 +1587,7 @@ final class V2Asks {
     List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, int num,
             Supplier<List<SpellAbility>> stock) {
         String obs = obs();
-        Once<List<SpellAbility>> once = new Once<>(stock);
+        Once<List<SpellAbility>> once = new Once<>(whole(stock));
         // exactly `num` of them, as the engine asks a person (PlayerControllerHuman): an answer of fewer makes the
         // effect do nothing, or lets a seat take none of the choices an opponent's effect puts to it
         List<SpellAbility> r = abilities("chooseSpellAbilitiesForEffect(List,SpellAbility,String,int,Map)", "set", obs,
@@ -1638,7 +1724,7 @@ final class V2Asks {
                     if (may.size() < 2 || !may.contains(d)) {
                         continue;
                     }
-                    one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null, () -> d);
+                    one(cb, "defender", "{\"e\":" + c.getId() + "}", true, obs, may, false, null, () -> d);
                 }
             }
             return;
@@ -1712,41 +1798,49 @@ final class V2Asks {
         return may;
     }
 
+    /** The attackers a creature may be given to block, with the blocks of `combat` so far. */
+    private List<Card> mayBlock(Card b, Combat combat) {
+        List<Card> may = new ArrayList<>();
+        if (CombatUtil.canBlock(b, combat)) {
+            for (Card a : combat.getAttackers()) {
+                if (CombatUtil.canBlock(a, b, combat)) {
+                    may.add(a);
+                }
+            }
+        }
+        return byId(may);
+    }
+
+    private static int mostBlocked(Card b, List<Card> may) {
+        return b.canBlockAny() ? may.size() : 1 + Math.max(0, b.canBlockAdditional());
+    }
+
     /** A block: one ask for each creature that can block, whose answer is the attackers it blocks. */
     void declareBlockers(Player defender, Combat combat, Runnable stock) {
         String cb = "declareBlockers(Player,Combat)";
         String obs = obs();
-        List<Card> blockers = new ArrayList<>();
-        List<List<Card>> may = new ArrayList<>();
-        for (Card b : byIdOf(defender.getCreaturesInPlay())) {
-            if (!CombatUtil.canBlock(b, combat)) {
-                continue;
-            }
-            List<Card> atk = new ArrayList<>();
-            for (Card a : combat.getAttackers()) {
-                if (CombatUtil.canBlock(a, b, combat)) {
-                    atk.add(a);
-                }
-            }
-            if (!atk.isEmpty()) {
-                blockers.add(b);
-                may.add(byId(atk));
-            }
-        }
+        List<Card> blockers = byIdOf(defender.getCreaturesInPlay());
         if (stockAnswers()) {
+            // the heuristic's whole block, written with no replay of it (a fault, or a block whose replay did not
+            // stand and which is no label): every ask shows the board before the block, and none of the others'
+            List<List<Card>> may = new ArrayList<>();
+            for (Card b : blockers) {
+                may.add(mayBlock(b, combat));
+            }
             stock.run();
-            boolean firstAsk = true;
             try (Call call = call(cb, stockAtt)) {
                 for (int i = 0; i < blockers.size(); i++) {
                     Card b = blockers.get(i);
+                    if (may.get(i).isEmpty()) {
+                        continue;
+                    }
                     List<Card> blocked = list(combat.getAttackersBlockedBy(b));
                     if (!may.get(i).containsAll(blocked)) {
                         count("unrepresented:" + cb);
                         continue;
                     }
-                    set(cb, "blocker", firstAsk ? obs : null, may.get(i), 0, Math.max(1, blocked.size()), null,
+                    set(cb, "blocker", obs, may.get(i), 0, mostBlocked(b, may.get(i)), null,
                             "{\"e\":" + b.getId() + "}", true, () -> blocked);
-                    firstAsk = false;
                 }
             }
             return;
@@ -1759,11 +1853,18 @@ final class V2Asks {
             sc.ex.begin();
             try (Call call = call(cb, att)) {
               try {
-                for (int i = 0; i < blockers.size(); i++) {
-                    Card b = blockers.get(i);
-                    int most = b.canBlockAny() ? may.get(i).size() : 1 + Math.max(0, b.canBlockAdditional());
-                    List<Card> blocked = set(cb, "blocker", tries == 0 && i == 0 ? obs : null, may.get(i), 0, most, null,
+                boolean firstAsk = tries == 0;
+                for (Card b : blockers) {
+                    // read from the block as it stands so far: a blocker given before may meet a requirement that
+                    // closed the other attackers to this one, or be the most an attacker may be blocked by
+                    // (interface version 7, point 14)
+                    List<Card> may = mayBlock(b, combat);
+                    if (may.isEmpty()) {
+                        continue;
+                    }
+                    List<Card> blocked = set(cb, "blocker", firstAsk ? obs : null, may, 0, mostBlocked(b, may), null,
                             "{\"e\":" + b.getId() + "}", true, V2Asks.<List<Card>>noStock());
+                    firstAsk = false;
                     for (Card a : blocked) {
                         combat.addBlocker(a, b);
                     }

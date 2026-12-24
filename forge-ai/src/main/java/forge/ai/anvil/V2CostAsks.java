@@ -98,5 +98,8 @@ final class V2CostAsks implements V2CostDecision.Chooser {
     @Override
     public void part() {
         open = null;
+        if (asks.tape != null) {
+            asks.tape.nextPart();
+        }
     }
 }

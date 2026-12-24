@@ -46,6 +46,12 @@ public class AiCostDecision extends CostDecisionMakerBase {
         }
     }
 
+    /** Anvil v2: noted where the recorded seat's action is played again as the model's (V2Tape). */
+    @Override
+    public void decided(CostPart part, PaymentDecision decision) {
+        forge.ai.anvil.V2Tape.decided(ability, part, decision);
+    }
+
     @Override
     public PaymentDecision visit(CostAddMana cost) {
         int c = cost.getAbilityAmount(ability);
