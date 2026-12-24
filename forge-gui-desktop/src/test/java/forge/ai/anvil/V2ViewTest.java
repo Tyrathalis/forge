@@ -462,9 +462,10 @@ public class V2ViewTest extends V2SeatFixture {
         play(game, p, new Script().play(c, "face down"));
         final String entry = entry(c);
         AssertJUnit.assertEquals("[{\"ak\":\"" + AbilityKey.key(V2Frame.FACE_DOWN_CANON) + "\"}]", field(entry, "nodes"));
-        for (final String key : new String[] {"\"x\":", "\"paid\":", "\"occ\":"}) {
+        for (final String key : new String[] {"\"x\":", "\"occ\":"}) {
             hasNot(entry, key);
         }
+        has(entry, "\"paid\":{\"W\":3}");     // all saw the mana leave the pool
         sameInTheEvent(c, entry);
     }
 
@@ -1691,5 +1692,97 @@ public class V2ViewTest extends V2SeatFixture {
             AssertJUnit.assertEquals("[{\"pi\":1},{\"pi\":0}]", about("payCostToPreventEffect"));
             closeFrame();
         }
+    }
+
+    /** A creature that entered among cards shuffled face down and has since been turned up is public again: its own
+     *  ability's resolution names it (the second review, finding 3). */
+    @Test
+    public void aManifestTurnedUpIsNamedAsItsAbilityResolves() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 5);
+        fillLibrary(oppOf(game), 5);
+        final Card tim = addCardToZone("Prodigal Sorcerer", p, ZoneType.Graveyard);
+        addCardToZone("Hill Giant", p, ZoneType.Graveyard);
+        final Card c = addCardToZone("Ghastly Conscription", p, ZoneType.Hand);
+        addCards("Swamp", 7, p);
+        final Script s = new Script().play(c);
+        s.on("chooseTargetsFor", null, a -> has(a.opts, "\"pi\":1") ? picks(a, "\"pi\":1") : List.of(0));
+        sit(game, p, s);
+        frame(game);
+        round(game);
+        resolve(game);
+        final Card now = game.getCardState(tim);
+        AssertJUnit.assertTrue(state(game), now.isInPlay() && now.isFaceDown());
+        V2Frame.snapshot(game);
+        now.turnFaceUp(null);
+        now.setSickness(false);
+        s.play(now);
+        round(game);
+        AssertJUnit.assertEquals(state(game) + s.dump(), 1, game.getStack().size());
+        resolve(game);
+        V2Frame.flush();
+        String last = null;
+        for (final String l : lines) {
+            last = l.contains("\"kind\":\"SpellResolved\"") ? l : last;
+        }
+        AssertJUnit.assertTrue(last, last != null && last.contains("Prodigal Sorcerer") && !last.contains("\"see\":[]"));
+    }
+
+    /** A card merged with a permanent is a public part of it: it is shown with what it is a part of, it is none of its
+     *  owner's cards that are not placed, and as the permanent dies its owner is asked about cards it is shown. */
+    @Test
+    public void aMergedCardIsShown() {
+        for (final boolean top : new boolean[] {true, false}) {
+            seed();
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            fillLibrary(p, 5);
+            fillLibrary(oppOf(game), 5);
+            final Card goat = ready("Hill Giant", p);
+            final Card cat = addCardToZone("Sawtusk Demolisher", p, ZoneType.Hand);
+            addCards("Forest", 6, p);
+            final Script script = new Script().play(cat, "Mutate");
+            script.on("chooseTargetsFor", null, a -> has(a.opts, e(goat)) ? picks(a, e(goat)) : null);
+            script.on("chooseSingleEntityForEffect", null, a -> picks(a, e(top ? cat : goat)));
+            play(game, p, script);
+            resolve(game);
+            round(game);
+            final String dec = last();
+            AssertJUnit.assertEquals(state(game) + script.dump(), 1, p.getCardsIn(ZoneType.Merged).size());
+            has(entity(dec, cat), "\"n\":\"Sawtusk Demolisher\",\"z\":\"merged\",\"c\":1");
+            has(entity(dec, cat), "\"att\":" + goat.getId());
+            AssertJUnit.assertFalse(entity(dec, cat), entity(dec, cat).contains("\"sg\""));
+            game.getAction().destroy(game.getCardState(goat), null, true, forge.game.ability.AbilityKey.newMap());
+            for (final String d : records("dec")) {
+                if (d.contains("orderMoveToZoneList") && d.contains("\"obs\"")) {
+                    has(d, "\"id\":{\"e\":" + cat.getId() + "}");
+                    has(entity(d, cat), "\"z\":\"merged\"");
+                }
+            }
+            final String after = entity(V2Frame.snapshot(game), cat);
+            has(after, "\"z\":\"graveyard\"");
+            AssertJUnit.assertFalse(after, after.contains("\"sg\""));
+            closeFrame();
+        }
+    }
+
+    /** What a card's back reads of the cards its front exiled is a link, also once the back is a copy of one. */
+    @Test
+    public void theCardsTheOtherFaceReadsAreLinked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = addCardToZone("Grizzly Bears", p, ZoneType.Graveyard);
+        final Card ludevic = ready("Ludevic, Necrogenius", p);
+        addCards("Island", 3, p);
+        addCards("Swamp", 2, p);
+        final Script script = new Script().play(ludevic);
+        script.on("announceRequirements", null, a -> List.of(1));
+        play(game, p, script);
+        final String link = "\"link\":[{\"e\":" + bear.getId();
+        resolve(game);
+        round(game);
+        AssertJUnit.assertTrue(state(game), game.getCardState(ludevic).getName().startsWith("Olag"));
+        has(entity(V2Frame.snapshot(game), ludevic), link);
     }
 }

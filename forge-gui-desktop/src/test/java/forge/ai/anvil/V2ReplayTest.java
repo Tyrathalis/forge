@@ -411,4 +411,48 @@ public class V2ReplayTest extends AITest {
     private String marks() {
         return of("\"k\":\"mark\"").toString() + of("\"k\":\"dec\"").size();
     }
+
+    /** A modal spell an effect casts: the heuristic sets its modes as it weighs the spell and is never asked for them,
+     *  and the replay's asks are the same whatever was weighed before the cast. */
+    @Test
+    public void theModesOfASpellAnEffectCastsAreNoted() throws IOException {
+        final List<String> asks = new ArrayList<>();
+        for (int weighed = -1; weighed < 2; weighed++) {
+            MyRandom.setRandom(new java.util.Random(5));
+            final Game game = initAndCreateGame();
+            final Player p = game.getPlayers().get(1);
+            game.getPhaseHandler().devModeSet(PhaseType.MAIN2, p);
+            for (int i = 0; i < 5; i++) {
+                addCardToZone("Runeclaw Bear", p, ZoneType.Library);
+            }
+            addCards("Swamp", 4, p);
+            addCard("Hill Giant", game.getPlayers().get(0));
+            final Card c = addCardToZone("Sheoldred's Edict", p, ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            final V2Recorder rec = seat(game, p);
+            open(game);
+            final SpellAbility sa = c.getFirstSpellAbility();
+            sa.setActivatingPlayer(p);
+            if (weighed >= 0) {
+                final List<forge.game.spellability.AbilitySub> pick = new ArrayList<>(
+                        forge.game.ability.effects.CharmEffect.makePossibleOptions(sa).subList(weighed, weighed + 1));
+                sa.setChosenList(pick);
+                forge.game.ability.effects.CharmEffect.chainAbilities(sa, pick);
+            }
+            AssertJUnit.assertTrue(rec.playSaFromPlayEffect(sa));
+            V2Frame.flush();
+            AssertJUnit.assertEquals(String.join("\n", lines), 1, of("\"k\":\"mark\"", "\"m\":\"replay\"").size());
+            final List<String> modes = of("\"k\":\"dec\"", "chooseModeForAbility(");
+            AssertJUnit.assertEquals(String.join("\n", lines), 1, modes.size());
+            AssertJUnit.assertEquals(1, game.getStack().size());
+            final StringBuilder all = new StringBuilder();
+            for (final String l : of("\"k\":\"dec\"")) {
+                all.append(l.replaceAll("\"(st|s|t|ts)\":\\d+", "")).append('\n');
+            }
+            asks.add(all.toString());
+            close();
+        }
+        AssertJUnit.assertEquals(asks.get(0), asks.get(1));
+        AssertJUnit.assertEquals(asks.get(0), asks.get(2));
+    }
 }

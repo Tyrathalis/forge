@@ -45,7 +45,7 @@ import forge.util.collect.FCollectionView;
  */
 final class V2Snap {
     private static final ZoneType[] ZONES = {
-            ZoneType.Battlefield, ZoneType.Hand, ZoneType.Graveyard, ZoneType.Exile, ZoneType.Command,
+            ZoneType.Battlefield, ZoneType.Hand, ZoneType.Graveyard, ZoneType.Exile, ZoneType.Command, ZoneType.Merged,
     };
     static final String[] MANA_KEYS = {"W", "U", "B", "R", "G", "C"};
 
@@ -316,7 +316,8 @@ final class V2Snap {
         if (!hidden) {
             counters(sb, c.getCounters());
         }
-        Card attachedTo = c.getAttachedTo();
+        // a card merged with a permanent (mutate) is public and a part of it, and says which
+        Card attachedTo = z == ZoneType.Merged ? c.getMergedToCard() : c.getAttachedTo();
         if (attachedTo != null) {
             sb.append(",\"att\":").append(attachedTo.getId());
         } else if (c.getPlayerAttachedTo() != null) {

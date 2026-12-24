@@ -512,7 +512,7 @@ public class V2Recorder extends CensusPlayerController {
         }
         try {
             return effect("effect_cast", tgtSA, written, written, c -> {
-                V2Controller.unaimed(tgtSA);        // the heuristic may have aimed it while it weighed it
+                V2Controller.unaimed(tgtSA);        // the heuristic may have chosen as it weighed it
                 return c.playSaFromPlayEffect(tgtSA);
             });
         } finally {

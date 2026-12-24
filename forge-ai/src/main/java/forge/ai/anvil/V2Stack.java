@@ -96,6 +96,7 @@ final class V2Stack {
         }
         out.add("]");
         if (hidden) {
+            out.add(held[1]);       // all saw the mana that left the pool
             return;
         }
         out.add(held[0]);

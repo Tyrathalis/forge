@@ -14,6 +14,7 @@ import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCostShard;
 import forge.game.Game;
 import forge.game.GameObject;
+import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.cost.CostPart;
 import forge.game.cost.PaymentDecision;
@@ -263,6 +264,7 @@ public final class V2Tape {
     }
 
     private static final Object NOTHING = new Object();
+    private static final String MODES = "chooseModeForAbility(SpellAbility,List,int,int,boolean)";
 
     void convoked(Map<Card, ManaCostShard> by) {
         if (by != null) {
@@ -273,6 +275,11 @@ public final class V2Tape {
     /** An ability the play has put on the stack or resolved, its targets, division and X as it holds them. */
     void aimed(SpellAbility root0) {
         SpellAbility root = V2Opt.unwrap(root0);
+        if (root.getApi() == ApiType.Charm && root.getChosenList() != null
+                && answers.keySet().stream().noneMatch(k -> k.startsWith(MODES))) {
+            // a spell an effect casts has the modes the heuristic weighed, and no callback asked for them
+            answers.computeIfAbsent(MODES + "|null", k -> new ArrayDeque<>()).add(new ArrayList<>(root.getChosenList()));
+        }
         int place = 0;
         for (SpellAbility n = root; n != null; n = n.getSubAbility()) {
             if (n.getXManaCostPaid() != null) {

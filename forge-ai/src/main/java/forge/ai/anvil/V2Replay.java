@@ -415,7 +415,7 @@ final class V2Replay {
     }
 
     private static final ZoneType[] ZONES = {ZoneType.Hand, ZoneType.Library, ZoneType.Battlefield, ZoneType.Graveyard,
-            ZoneType.Exile, ZoneType.Command, ZoneType.Stack};
+            ZoneType.Exile, ZoneType.Command, ZoneType.Stack, ZoneType.Merged};
 
     private static void card(StringBuilder sb, Card c) {
         sb.append(c.getId()).append(' ').append(c.getName()).append(' ').append(c.getCurrentStateName())

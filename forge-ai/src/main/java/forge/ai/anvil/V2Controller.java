@@ -1476,17 +1476,17 @@ public class V2Controller extends V2Base {
      * reads the ability could show the rest.
      */
     private static void undecided(SpellAbility base, Integer x) {
-        if (base.getApi() == forge.game.ability.ApiType.Charm) {
-            base.setSubAbility(null);       // as the engine does before it asks for the modes
-            base.setChosenList(null);
-        }
         base.setXManaCostPaid(x);
         base.clearOptionalKeywordAmount();
         unaimed(base);
     }
 
-    /** Takes the targets off an ability that is to be aimed anew. */
+    /** Takes the modes and the targets off an ability that is to be aimed anew. */
     static void unaimed(SpellAbility base) {
+        if (base.getApi() == forge.game.ability.ApiType.Charm) {
+            base.setSubAbility(null);       // as the engine does before it asks for the modes
+            base.setChosenList(null);
+        }
         for (SpellAbility n = base; n != null; n = n.getSubAbility()) {
             if (n.usesTargeting()) {
                 n.resetTargets();

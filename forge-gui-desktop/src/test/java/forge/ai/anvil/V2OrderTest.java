@@ -209,7 +209,7 @@ public class V2OrderTest extends V2SeatFixture {
             round(game);
             orders.add(hidden.apply(game));
             for (int s = 0; s < 2; s++) {
-                final String v = view(s);
+                final String v = view(s) + placed(V2Frame.snapshot(game), s);
                 if (t == 0) {
                     first[s] = v;
                 } else if (seats[s] && differ(first[s], v) != null) {
@@ -220,6 +220,19 @@ public class V2OrderTest extends V2SeatFixture {
         }
         AssertJUnit.assertTrue("the order differed: " + orders, orders.size() > 1);
         AssertJUnit.assertTrue(bad.size() + ": " + (bad.isEmpty() ? "" : bad.get(0)), bad.isEmpty());
+    }
+
+    /** The library cards a seat may place, by name and place. */
+    private static String placed(final String obs, final int seat) {
+        final List<String> out = new ArrayList<>();
+        for (final JsonElement x : JsonParser.parseString(obs).getAsJsonObject().getAsJsonArray("ents")) {
+            final JsonObject c = x.getAsJsonObject();
+            if (c.get("z").getAsString().equals("library") && c.has("vis") && holds(c.getAsJsonArray("vis"), seat)) {
+                out.add("placed " + c.get("n") + " of " + c.get("c") + " at " + c.get("top"));
+            }
+        }
+        out.sort(null);
+        return String.join("\n", out);
     }
 
     private void onTop(final Game game, final Player p, final String... names) {
@@ -514,10 +527,14 @@ public class V2OrderTest extends V2SeatFixture {
 
     /** Aetherspouts by the seat for its own three attackers, all put underneath in the order it chose. */
     private Script spouts(final Game game, final int t) {
+        return spouts(game, t, 5, "Grizzly Bears", "Hill Giant", "Gray Ogre");
+    }
+
+    private Script spouts(final Game game, final int t, final int lib, final String... names) {
         final Player p = seatOf(game);
-        fillLibrary(p, 5);
+        fillLibrary(p, lib);
         final forge.game.combat.Combat combat = new forge.game.combat.Combat(p);
-        for (final String n : new String[] {"Grizzly Bears", "Hill Giant", "Gray Ogre"}) {
+        for (final String n : names) {
             combat.addAttacker(ready(n, p), oppOf(game));
         }
         game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.COMBAT_DECLARE_ATTACKERS, p);
@@ -538,8 +555,12 @@ public class V2OrderTest extends V2SeatFixture {
 
     /** One of the creatures is a commander, whose owner is asked in the middle of the others' moves. */
     private Script commander(final Game game, final int t) {
+        return commander(game, t, 5);
+    }
+
+    private Script commander(final Game game, final int t, final int lib) {
         final Player p = seatOf(game);
-        fillLibrary(p, 5);
+        fillLibrary(p, lib);
         for (final String n : new String[] {"Grizzly Bears", "Isamaru, Hound of Konda", "Hill Giant", "Gray Ogre"}) {
             final Card x = ready(n, p);
             if (n.startsWith("Isamaru")) {
@@ -758,9 +779,13 @@ public class V2OrderTest extends V2SeatFixture {
 
     /** Both owners are asked for the order of their own cards, one after the other, and then all the cards move. */
     private Script owners(final Game game, final int mine, final int theirs) {
+        return owners(game, mine, theirs, 5, "-1");
+    }
+
+    private Script owners(final Game game, final int mine, final int theirs, final int lib, final String place) {
         final Player p = seatOf(game);
         for (final Player o : new Player[] {oppOf(game), p}) {
-            fillLibrary(o, 5);
+            fillLibrary(o, lib);
             for (final String n : new String[] {"Grizzly Bears", "Hill Giant", "Gray Ogre"}) {
                 addCardToZone(n, o, ZoneType.Graveyard);
             }
@@ -772,7 +797,7 @@ public class V2OrderTest extends V2SeatFixture {
         final Script script = new Script();
         script.on("orderMoveToZoneList", null, a -> turn(a, mine));
         act = () -> put(game, host, p, "DB$ ChangeZone | Defined$ ValidGraveyard Card | Origin$ Graveyard | "
-                + "Destination$ Library | LibraryPosition$ -1", null);
+                + "Destination$ Library | LibraryPosition$ " + place, null);
         return script;
     }
 
@@ -849,5 +874,483 @@ public class V2OrderTest extends V2SeatFixture {
         // a cost that is known and left: the stack is public and as the engine has it, and to put the triggers in
         // another order would change the heuristic's games
         AssertJUnit.assertEquals(2, triggers(true).size());
+    }
+
+    // ------------------------------------------------------------------
+    // the second review (V2ReviewCTest of 12-23) and the hunt after it
+
+    private interface Dress {
+        void on(Game game, Player p, List<Card> made);
+    }
+
+    private static final String[] FOUR = {"Grizzly Bears", "Hill Giant", "Gray Ogre", "Craw Wurm"};
+
+    /** Terminus by the seat over its own creatures, underneath a library of `lib` cards in an order it chose. */
+    private void terminus(final int lib, final String[] names, final Dress dress) {
+        same(3, false, (game, t) -> {
+            fillLibrary(seatOf(game), lib);
+            fillLibrary(oppOf(game), 5);
+            final List<Card> made = new ArrayList<>();
+            for (final String n : names) {
+                made.add(ready(n, seatOf(game)));
+            }
+            if (dress != null) {
+                dress.on(game, seatOf(game), made);
+            }
+            final Card c = addCardToZone("Terminus", seatOf(game), ZoneType.Hand);
+            addCards("Plains", 6, seatOf(game));
+            final Script script = new Script().play(c);
+            script.on("orderMoveToZoneList", null, a -> turn(a, t));
+            return script;
+        }, game -> library(seatOf(game)), true, false);
+    }
+
+    @Test
+    public void creaturesPutUnderAnEmptyLibrary() {
+        terminus(0, FOUR, null);
+    }
+
+    @Test
+    public void creaturesPutUnderALibraryOfOneCard() {
+        terminus(1, FOUR, null);
+    }
+
+    @Test
+    public void theEquipmentThatFallsOffDoesNotTellTheOrder() {
+        terminus(5, FOUR, (game, p, made) -> {
+            addCard("Bonesplitter", p).attachToEntity(made.get(0), null);
+            addCard("Short Sword", p).attachToEntity(made.get(1), null);
+            addCard("Vulshok Morningstar", p).attachToEntity(made.get(2), null);
+        });
+    }
+
+    @Test
+    public void theAurasThatFallOffDoNotTellTheOrder() {
+        terminus(5, FOUR, (game, p, made) -> {
+            addCard("Pacifism", oppOf(game)).attachToEntity(made.get(0), null);
+            addCard("Arrest", oppOf(game)).attachToEntity(made.get(1), null);
+        });
+    }
+
+    /** What a lord gave the others goes as it goes itself. */
+    @Test
+    public void aLordDoesNotTellTheOrder() {
+        terminus(5, new String[] {"Benalish Marshal", "Hill Giant", "Gray Ogre", "Craw Wurm"}, null);
+    }
+
+    @Test
+    public void tokensAmongTheCreaturesDoNotTellTheOrder() {
+        terminus(5, FOUR, (game, p, made) -> {
+            addToken("w_1_1_soldier", p).setSickness(false);
+            addToken("w_1_1_soldier", p).setSickness(false);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // the order of the events among themselves
+
+    private String story;
+
+    /** The moves and shuffles as the events tell them, and each move from a zone the events before it do not have the
+     *  card in. */
+    private List<String> contradictions() {
+        V2Frame.flush();
+        final Map<Integer, String> at = new HashMap<>();
+        final List<String> bad = new ArrayList<>();
+        final StringBuilder all = new StringBuilder();
+        for (final String l : lines) {
+            final JsonObject r = JsonParser.parseString(l).getAsJsonObject();
+            if (!r.get("k").getAsString().equals("ev")) {
+                continue;
+            }
+            final String kind = r.get("kind").getAsString();
+            if (kind.equals("Shuffle")) {
+                all.append("Shuffle ").append(r.get("f")).append('\n');
+            }
+            if (!kind.equals("CardChangeZone")) {
+                continue;
+            }
+            final JsonObject f = r.getAsJsonObject("f");
+            all.append(f).append('\n');
+            final int id = f.getAsJsonObject("card").get("e").getAsInt();
+            final String from = f.has("from") ? f.getAsJsonObject("from").get("z").getAsString() : null;
+            final String to = f.has("to") ? f.getAsJsonObject("to").get("z").getAsString() : null;
+            if (from != null && at.containsKey(id) && !from.equals(at.get(id))) {
+                bad.add(f + " while the events have it in " + at.get(id));
+            }
+            at.put(id, to);
+        }
+        story = all.toString();
+        return bad;
+    }
+
+    /** Resolves one ability of several parts, each a line of a script, and checks the events' own order. */
+    private Game parts(final java.util.function.Consumer<Game> board, final String... parts) {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        board.accept(game);
+        final Card host = addCard("Island", p);
+        sit(game, p, new Script());
+        frame(game);
+        for (int i = 1; i < parts.length; i++) {
+            host.setSVar("Part" + i, parts[i] + (i + 1 < parts.length ? " | SubAbility$ Part" + (i + 1) : ""));
+        }
+        put(game, host, p, parts[0] + (parts.length > 1 ? " | SubAbility$ Part1" : ""), null);
+        resolve(game);
+        final List<String> bad = contradictions();
+        AssertJUnit.assertTrue(bad + "\n" + story, bad.isEmpty());
+        return game;
+    }
+
+    private void seenAt(final Game game, final String name, final String vis, final int top) {
+        final String o = V2Frame.snapshot(game);
+        for (final Card c : game.getCardsInGame()) {
+            if (c.getName().equals(name)) {
+                final String e = V2ChangedTest.entity(o, c);
+                AssertJUnit.assertTrue(story + name + ": " + e, e.contains("\"vis\":" + vis) && e.contains("\"top\":" + top));
+                return;
+            }
+        }
+        AssertJUnit.fail("no " + name);
+    }
+
+    private static final String SHUFFLED_IN = "DB$ ChangeZoneAll | ChangeType$ Creature | Origin$ Graveyard | "
+            + "Destination$ Library | Shuffle$ True";
+    private static final String EXILE_UNDER = "DB$ ChangeZoneAll | ChangeType$ Creature | Origin$ Exile | "
+            + "Destination$ Library | LibraryPosition$ -1";
+    private static final String GRAVE_UNDER = "DB$ ChangeZoneAll | ChangeType$ Creature | Origin$ Graveyard | "
+            + "Destination$ Library | LibraryPosition$ -1";
+    private static final String GRAVE_ON_TOP = "DB$ ChangeZoneAll | ChangeType$ Creature | Origin$ Graveyard | "
+            + "Destination$ Library | LibraryPosition$ 0";
+
+    private java.util.function.Consumer<Game> lying(final int lib, final Object... at) {
+        return game -> {
+            fillLibrary(seatOf(game), lib);
+            fillLibrary(oppOf(game), 5);
+            for (int i = 0; i < at.length; i += 2) {
+                addCardToZone((String) at[i], seatOf(game), (ZoneType) at[i + 1]);
+            }
+        };
+    }
+
+    /** One card is shuffled in and then another put underneath: all saw which lies there. */
+    @Test
+    public void aShuffleStandsBeforeTheCardPutDownAfterIt() {
+        final Game game = parts(lying(5, "Grizzly Bears", ZoneType.Graveyard, "Hill Giant", ZoneType.Exile),
+                SHUFFLED_IN, EXILE_UNDER);
+        AssertJUnit.assertTrue(story, story.indexOf("Grizzly") < story.indexOf("Shuffle")
+                && story.indexOf("Shuffle") < story.indexOf("Hill Giant"));
+        seenAt(game, "Hill Giant", "[0,1]", 6);
+    }
+
+    @Test
+    public void aShuffleStandsAfterTheCardPutDownBeforeIt() {
+        parts(lying(5, "Grizzly Bears", ZoneType.Graveyard, "Hill Giant", ZoneType.Exile), EXILE_UNDER, SHUFFLED_IN);
+        AssertJUnit.assertTrue(story, story.indexOf("Hill Giant") < story.indexOf("Shuffle")
+                && story.indexOf("Grizzly") < story.indexOf("Shuffle"));
+    }
+
+    /** A card put on top is milled, and another is put there. */
+    @Test
+    public void aCardThatLeavesTheLibraryAgainInTheMiddle() {
+        final String mill = "DB$ Mill | Defined$ You | NumCards$ 1";
+        parts(lying(5, "Grizzly Bears", ZoneType.Graveyard, "Hill Giant", ZoneType.Exile),
+                GRAVE_ON_TOP, mill, GRAVE_ON_TOP, mill, EXILE_UNDER);
+        AssertJUnit.assertTrue(story, story.lastIndexOf("Grizzly") < story.indexOf("Hill Giant"));
+    }
+
+    @Test
+    public void aDrawInTheMiddle() {
+        parts(lying(0, "Grizzly Bears", ZoneType.Graveyard, "Hill Giant", ZoneType.Exile), GRAVE_UNDER,
+                "DB$ Draw | Defined$ You | NumCards$ 1", EXILE_UNDER);
+        AssertJUnit.assertTrue(story, story.lastIndexOf("Grizzly") < story.indexOf("Hill Giant"));
+    }
+
+    // ------------------------------------------------------------------
+    // libraries of no card and of few, at every place
+
+    @Test
+    public void anAskBetweenTwoCreaturesPutUnderAnEmptyLibrary() {
+        same(3, false, (game, t) -> spouts(game, t, 0, "Grizzly Bears", "Hill Giant", "Gray Ogre"),
+                game -> library(seatOf(game)), true, false);
+    }
+
+    @Test
+    public void aLordAmongCreaturesWithAnAskBetweenThem() {
+        same(3, false, (game, t) -> spouts(game, t, 5, "Benalish Marshal", "Hill Giant", "Gray Ogre"),
+                game -> library(seatOf(game)), true, false);
+    }
+
+    @Test
+    public void aCommanderAskedAboutOverAnEmptyLibrary() {
+        same(3, false, (game, t) -> commander(game, t, 0), game -> library(seatOf(game)), true, false);
+    }
+
+    /** At the top, underneath and third from the top of both libraries at once, which hold no, one, two and five
+     *  cards. */
+    @Test
+    public void bothLibrariesAtOnceAtEveryPlace() {
+        final List<String> bad = new ArrayList<>();
+        for (final int lib : new int[] {0, 1, 2, 5}) {
+            for (final String place : new String[] {"-1", "0", "2"}) {
+                try {
+                    same(3, false, (game, t) -> owners(game, t, 0, lib, place), game -> library(seatOf(game)), true, false);
+                    same(3, false, (game, t) -> owners(game, 0, t, lib, place), game -> library(oppOf(game)), false, true);
+                } catch (final AssertionError e) {
+                    bad.add(lib + " cards, place " + place + ": " + e.getMessage());
+                    closeFrame();
+                }
+            }
+        }
+        AssertJUnit.assertTrue(bad.size() + " " + bad, bad.isEmpty());
+    }
+
+    /** A copy of a creature is put there as the card it is: what it was a copy of was seen, and it goes by that. */
+    @Test
+    public void aCopyAmongTheCreatures() {
+        same(3, false, (game, t) -> {
+            final Player p = seatOf(game);
+            fillLibrary(p, 5);
+            addCards("Island", 4, p);
+            addCards("Plains", 6, p);
+            final Card bear = ready("Grizzly Bears", p);
+            ready("Hill Giant", p);
+            ready("Gray Ogre", p);
+            final Card clone = addCardToZone("Clone", p, ZoneType.Hand);
+            final Card c = addCardToZone("Terminus", p, ZoneType.Hand);
+            final Script script = new Script().play(clone).play(c);
+            script.on("confirm", null, a -> List.of(1));
+            script.on("chooseSingleEntityForEffect", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+            script.on("orderMoveToZoneList", null, a -> turn(a, t));
+            return script;
+        }, game -> library(seatOf(game)), true, false);
+    }
+
+    /** Two abilities one after the other, each with one card: the place of each is seen. */
+    @Test
+    public void twoAbilitiesInARowEachWithOneCard() {
+        for (final int lib : new int[] {0, 5}) {
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            lying(lib, "Grizzly Bears", ZoneType.Graveyard, "Hill Giant", ZoneType.Exile).accept(game);
+            final Card host = addCard("Island", p);
+            sit(game, p, new Script());
+            frame(game);
+            put(game, host, p, EXILE_UNDER, null);
+            put(game, host, p, GRAVE_UNDER, null);
+            resolve(game);
+            contradictions();
+            AssertJUnit.assertEquals(library(p), lib + 2, p.getCardsIn(ZoneType.Library).size());
+            seenAt(game, "Grizzly Bears", "[0,1]", lib);
+            seenAt(game, "Hill Giant", "[0,1]", lib + 1);
+            closeFrame();
+        }
+    }
+
+    /** The first puts its cards there in an order the seat chose, the second one more. */
+    @Test
+    public void aSecondAbilityAfterOneThatOrdered() {
+        for (final int lib : new int[] {0, 5}) {
+            same(3, false, (game, t) -> {
+                final Player p = seatOf(game);
+                fillLibrary(p, lib);
+                final List<Card> dead = new ArrayList<>();
+                for (final String n : new String[] {"Grizzly Bears", "Hill Giant", "Gray Ogre"}) {
+                    dead.add(addCardToZone(n, p, ZoneType.Graveyard));
+                }
+                addCardToZone("Craw Wurm", p, ZoneType.Exile);
+                final Card host = addCard("Island", p);
+                final Script script = new Script();
+                script.on("orderMoveToZoneList", null, a -> turn(a, t));
+                act = () -> {
+                    put(game, host, p, EXILE_UNDER, null);
+                    put(game, host, p, "DB$ ChangeZone | Defined$ ValidGraveyard Card | Origin$ Graveyard | "
+                            + "Destination$ Library | LibraryPosition$ -1", null);
+                };
+                return script;
+            }, game -> library(seatOf(game)), true, false);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // the changes of what stays
+
+    /** A lord that gives the other seat's creature too: that this one changed is still told, and once, whatever the
+     *  order; of the cards that went it is not told, since how far the effect had come would show in it. */
+    @Test
+    public void whatChangedOfTheCardsThatStayIsToldAtTheEnd() {
+        final Set<String> said = new HashSet<>();
+        for (int t = 0; t < 3; t++) {
+            seed();
+            final int turn = t;
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            fillLibrary(p, 5);
+            final Card host = addCard("Island", p);
+            final Card stays = ready("Grizzly Bears", oppOf(game));
+            for (final String n : new String[] {"Coat of Arms", "Hill Giant", "Gray Ogre"}) {
+                addCard(n, p);
+            }
+            addCard("Runeclaw Bear", oppOf(game));
+            final Script script = new Script();
+            script.on("orderMoveToZoneList", null, a -> turn(a, turn));
+            sit(game, p, script);
+            game.getAction().checkStateEffects(true);
+            frame(game);
+            put(game, host, p, "DB$ ChangeZone | Defined$ Valid Permanent.nonLand+YouCtrl | Origin$ Battlefield | "
+                    + "Destination$ Library | LibraryPosition$ -1", null);
+            resolve(game);
+            V2Frame.flush();
+            final StringBuilder sb = new StringBuilder();
+            int stats = 0;
+            boolean moved = false;
+            for (final String l : lines) {
+                if (l.contains("\"kind\":\"CardChangeZone\"") && l.contains("\"to\":{\"z\":\"library\"")) {
+                    AssertJUnit.assertEquals("a move after the change: " + String.join("\n", lines), 0, stats);
+                    moved = true;
+                } else if (moved && l.contains("\"kind\":\"CardStatsChanged\"")) {
+                    stats++;
+                    AssertJUnit.assertTrue(l, l.contains("{\"e\":" + stays.getId()));
+                    AssertJUnit.assertFalse(l, l.contains("Hill Giant") || l.contains("Gray Ogre") || l.contains("Coat of"));
+                }
+            }
+            AssertJUnit.assertEquals(library(p) + String.join("\n", lines), 1, stats);
+            said.add(library(p));
+            closeFrame();
+        }
+        AssertJUnit.assertEquals(said.toString(), 3, said.size());
+    }
+
+    /** The events of a frame are numbered as they stand, with no gap that would tell of one left out. */
+    @Test
+    public void theEventsAreNumberedAsTheyStand() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 5);
+        for (final String n : new String[] {"Benalish Marshal", "Hill Giant", "Gray Ogre"}) {
+            ready(n, p);
+        }
+        final Card c = addCardToZone("Terminus", p, ZoneType.Hand);
+        addCards("Plains", 6, p);
+        sit(game, p, new Script().play(c));
+        frame(game);
+        round(game);
+        resolve(game);
+        V2Frame.flush();
+        long at = 0;
+        for (final String l : lines) {
+            final JsonObject r = JsonParser.parseString(l).getAsJsonObject();
+            if (r.get("k").getAsString().equals("ev")) {
+                AssertJUnit.assertEquals(l, at++, r.get("c").getAsLong());
+            }
+        }
+        AssertJUnit.assertTrue(at > 10);
+    }
+
+    /** One ability of several parts whose first puts three cards of the graveyard at `place` in an order the seat
+     *  chose; `turns`: the orders. */
+    private void ordered(final int lib, final String place, final List<List<Integer>> turns, final String... then) {
+        same(turns.size(), false, (game, t) -> {
+            final Player p = seatOf(game);
+            fillLibrary(p, lib);
+            fillLibrary(oppOf(game), 5);
+            for (final String n : new String[] {"Grizzly Bears", "Hill Giant", "Gray Ogre"}) {
+                addCardToZone(n, p, ZoneType.Graveyard);
+            }
+            addCardToZone("Craw Wurm", p, ZoneType.Exile);
+            final Card host = addCard("Island", p);
+            for (int i = 0; i < then.length; i++) {
+                host.setSVar("Part" + i, then[i] + (i + 1 < then.length ? " | SubAbility$ Part" + (i + 1) : ""));
+            }
+            final Script script = new Script();
+            script.on("orderMoveToZoneList", null, a -> a.opts.size() == 3 ? turns.get(t) : null);
+            act = () -> put(game, host, p, "DB$ ChangeZone | Defined$ ValidGraveyard Card | Origin$ Graveyard | "
+                    + "Destination$ Library | LibraryPosition$ " + place + (then.length > 0 ? " | SubAbility$ Part0" : ""), null);
+            return script;
+        }, game -> library(seatOf(game)) + game.getPlayers().get(1).getCardsIn(ZoneType.Hand), true, false);
+    }
+
+    private static final List<List<Integer>> ANY = List.of(List.of(0, 1, 2), List.of(2, 0, 1), List.of(1, 2, 0));
+    /** The first and the last card are the same in both, whichever way the engine takes the answer. */
+    private static final List<List<Integer>> ENDS = List.of(List.of(0, 1, 2), List.of(0, 2, 1));
+
+    @Test
+    public void aDrawAfterCardsPutBackInAChosenOrder() {
+        for (final int lib : new int[] {0, 1, 5}) {
+            ordered(lib, "0", ANY, "DB$ Draw | Defined$ You | NumCards$ 1");
+            ordered(lib, "0", ANY, "DB$ Draw | Defined$ You | NumCards$ 1", EXILE_UNDER);
+            ordered(lib, "-1", ANY, EXILE_UNDER);
+        }
+    }
+
+    /** All see the card that is milled; of the two left there nobody learns which is above. */
+    @Test
+    public void aMillAfterCardsPutBackInAChosenOrder() {
+        for (final int lib : new int[] {0, 1, 5}) {
+            final Set<String> bad = new HashSet<>();
+            for (final List<List<Integer>> turns : List.of(ENDS, List.of(List.of(0, 1, 2), List.of(1, 0, 2)))) {
+                try {       // one of the two leaves the same card on top
+                    ordered(lib, "0", turns, "DB$ Mill | Defined$ You | NumCards$ 1", EXILE_UNDER);
+                } catch (final AssertionError e) {
+                    bad.add(String.valueOf(e.getMessage()));
+                    closeFrame();
+                }
+            }
+            AssertJUnit.assertTrue(lib + ": " + bad, bad.size() < 2);
+        }
+    }
+
+    @Test
+    public void aShuffleAfterAndBetweenCardsPutInAChosenOrder() {
+        final String shuffle = "DB$ Shuffle | Defined$ You";
+        for (final int lib : new int[] {0, 1, 5}) {
+            ordered(lib, "-1", ANY, EXILE_UNDER, shuffle);
+            ordered(lib, "-1", ANY, shuffle, EXILE_UNDER);
+        }
+    }
+
+    /** A creature another one holds under control, equipment, a lord, tokens and a commander, over every library. */
+    @Test
+    public void everythingAtOnce() {
+        for (final int lib : new int[] {0, 1, 5}) {
+            terminus(lib, new String[] {"Benalish Marshal", "Isamaru, Hound of Konda", "Gray Ogre", "Craw Wurm"},
+                    (game, p, made) -> {
+                        p.addCommander(made.get(1));
+                        addCard("Bonesplitter", p).attachToEntity(made.get(0), null);
+                        addCard("Control Magic", p).attachToEntity(made.get(3), null);
+                        addCard("Short Sword", p).attachToEntity(made.get(2), null);
+                        addToken("w_1_1_soldier", p).setSickness(false);
+                    });
+        }
+    }
+
+    /** The enchanted creatures go with their auras and equipment, all of them the seat's. */
+    @Test
+    public void whatIsAttachedGoesToo() {
+        for (final int lib : new int[] {0, 5}) {
+            same(4, true, (game, t) -> {
+                final Player p = seatOf(game);
+                fillLibrary(p, lib);
+                fillLibrary(oppOf(game), 5);
+                final Card bear = ready("Grizzly Bears", p), giant = ready("Hill Giant", p);
+                addCard("Bonesplitter", p).attachToEntity(bear, null);
+                addCard("Holy Strength", p).attachToEntity(giant, null);
+                addCard("Glorious Anthem", p);
+                ready("Runeclaw Bear", oppOf(game));
+                final Card host = addCard("Island", p);
+                final Script script = new Script();
+                script.on("orderMoveToZoneList", null, a -> {
+                    final List<Integer> all = new ArrayList<>();
+                    for (int i = 0; i < a.opts.size(); i++) {
+                        all.add(i);
+                    }
+                    java.util.Collections.shuffle(all, new Random(t * 0x9E3779B97F4A7C15L));
+                    return all;
+                });
+                act = () -> put(game, host, p, "DB$ ChangeZone | Defined$ Valid Permanent.nonLand+YouCtrl | "
+                        + "Origin$ Battlefield | Destination$ Library | LibraryPosition$ -1", null);
+                return script;
+            }, game -> library(seatOf(game)), true, false);
+        }
     }
 }

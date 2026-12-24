@@ -43,7 +43,7 @@ import forge.game.zone.ZoneType;
 final class V2Know {
     static final ZoneType[] ZONES = {
             ZoneType.Library, ZoneType.Hand, ZoneType.Battlefield, ZoneType.Graveyard,
-            ZoneType.Exile, ZoneType.Command,
+            ZoneType.Exile, ZoneType.Command, ZoneType.Merged,     // the cards of a permanent beneath its first
     };
     private static final int TOP = 0, BOTTOM = 1, MIDDLE = 2;
 
@@ -148,12 +148,12 @@ final class V2Know {
         SpellAbility by;
     }
 
-    /** The public cards the resolving ability has put into a library so far, by the library and its end, each with the
-     *  seat that chose its place (-1: none). It can put them there with an ask in between. Never changed once set. */
+    /** The public cards the resolving ability has put into libraries so far, and not shuffled since. It can put them
+     *  there with an ask in between. Never changed once set. */
     private static final class Put {
         SpellAbility by;
         boolean shut;           // an ask came between two of them (shut())
-        final Map<Integer, Map<Integer, Integer>> at = new HashMap<>();
+        final List<Item> of = new ArrayList<>();
     }
 
     /** The cards a seat was asked to order while this ability resolved, each with that seat (two owners are asked one
@@ -167,7 +167,9 @@ final class V2Know {
     private static final class Out {
         V2Frame.PendingEvent ev;
         String text;
-        Item moved;         // the move of `many` it is an event of; null: another event
+        Item moved;         // the move of `many` or `shut` it is an event of; null: another event
+        boolean cut;        // a shuffle, or a card leaves a library: what stands before it and after it is not mixed
+        Map<Integer, String> about;     // the cards an event of ASIDE names, each as it is written
     }
 
     private static final class Item {
@@ -190,6 +192,9 @@ final class V2Know {
         String effect;              // the outermost effect that was at work as the card entered a library (effect())
         boolean shut;               // the move is told to no seat but the one that ordered it (shut())
         boolean many;               // its effect puts other cards into a library too (interface version 7, point 3)
+        Past past;                  // what was known of the card as it left a public zone for a library; else null
+        boolean either;             // none of the library's cards was there before the effect: it is at both its ends
+        boolean token;              // a token, which is in the library for a moment only
         // cards of one library that changed places among themselves
         List<K> window;
         K placed;                   // the one card of the window that moved, where `placer` chose it
@@ -600,6 +605,10 @@ final class V2Know {
                 // a play effect turns a face-down exiled card face up while its controller decides, and down again
                 // if it is not played (PlayEffect): the moment discloses it to no seat (interface version 6, point 4)
                 k.fd = k.card.isFaceDown() || wasFd && k.zone == ZoneType.Exile && playResolving();
+                if (k.mixedIn && !k.fd) {
+                    k.mixedIn = false;          // turned up, it is a card all see
+                    V2Frame.count(g, "order_mixed_turned_up");
+                }
                 if (k.fd && !k.card.isFaceDown()) {
                     V2Frame.count(g, "fd_play_window");
                 }
@@ -703,6 +712,8 @@ final class V2Know {
         if (to == ZoneType.Library) {
             List<Integer> nowLib = libs.get(toOwner);
             it.inClass = edge(nowLib, nowLib.indexOf(k.id), libMirror.get(toOwner));
+            it.either = java.util.Collections.disjoint(nowLib, libMirror.get(toOwner));
+            it.token = there != null && there.isToken();
             it.placer = placer(k.id, random);
         }
         return it;
@@ -876,6 +887,7 @@ final class V2Know {
         findMany();
         List<Out> outs = new ArrayList<>();
         Map<Integer, Item> moving = new HashMap<>();
+        Set<Integer> leaving = new HashSet<>();
         for (int qi = 0; qi < queue.size(); qi++) {
             Item it = queue.get(qi);
             if (it.ev != null) {
@@ -884,16 +896,23 @@ final class V2Know {
                     continue;
                 }
                 for (Item z : zoneEvents) {
-                    outs.add(out(z.ev, moving));
+                    outs.add(out(z.ev, moving, leaving));
                 }
                 zoneEvents.clear();
                 arrived.clear();
-                Out o = out(it.ev, moving);
+                Out o = out(it.ev, moving, leaving);
                 outs.add(o);
                 if (o.moved != null) {
                     moving.remove(o.moved.k.id);
                 }
             } else if (it.shuffled >= 0) {
+                if (put != null) {          // what lay where has gone, and the effect may begin anew
+                    final Put next = new Put();
+                    next.by = put.by;
+                    next.shut = put.shut;
+                    put.of.stream().filter(o -> o.toOwner != it.shuffled).forEach(next.of::add);
+                    put = next;
+                }
                 for (K k : cards.values()) {
                     if (k.rzone == ZoneType.Library && k.rzowner == it.shuffled) {
                         k.pastMove = false;
@@ -931,14 +950,18 @@ final class V2Know {
                     }
                 }
                 moving.remove(it.k.id);
-                if (it.many) {
+                leaving.remove(it.k.id);
+                if (it.fromZone == ZoneType.Library) {
+                    leaving.add(it.k.id);
+                }
+                if (it.many || it.shut) {
                     moving.put(it.k.id, it);
                 }
                 moved(it, fdThere, it.k.ctrl);
             }
         }
         for (Item z : zoneEvents) {
-            outs.add(out(z.ev, moving));
+            outs.add(out(z.ev, moving, leaving));
         }
         settle(outs);
         arrived.clear();
@@ -985,16 +1008,12 @@ final class V2Know {
             first--;        // the card has left the zone it was in
         }
         final List<Item> early = new ArrayList<>(), rest = new ArrayList<>();
-        final List<Long> places = new ArrayList<>();
         for (int i = first; i <= last; i++) {
             final Item it = queue.get(i);
             boolean of = false;
-            if (it.ev != null) {
-                places.add(it.ev.c);
-                if ("CardStatsChanged".equals(it.ev.kind)) {
-                    for (Object f : it.ev.f) {
-                        of |= f instanceof Ref && enters.getOrDefault(((Ref) f).id, -1) > i;
-                    }
+            if (it.ev != null && "CardStatsChanged".equals(it.ev.kind)) {
+                for (Object f : it.ev.f) {
+                    of |= f instanceof Ref && enters.getOrDefault(((Ref) f).id, -1) > i;
                 }
             }
             (of ? early : rest).add(it);
@@ -1003,12 +1022,8 @@ final class V2Know {
             return;
         }
         early.addAll(rest);
-        int c = 0;
         for (int i = 0; i < early.size(); i++) {
             queue.set(first + i, early.get(i));
-            if (early.get(i).ev != null) {
-                early.get(i).ev.c = places.get(c++);
-            }
         }
     }
 
@@ -1069,7 +1084,11 @@ final class V2Know {
                 .filter(c -> c.startsWith("forge.game.ability.effects.")).reduce((a, b) -> b).orElse(null));
     }
 
-    private Out out(V2Frame.PendingEvent ev, Map<Integer, Item> moving) {
+    /** What the engine posts of the cards that stay as others go, one after another: the characteristics, the
+     *  attachments and the controllers that end with them. */
+    private static final Set<String> ASIDE = Set.of("CardStatsChanged", "CardAttachment", "ControllerChanged");
+
+    private Out out(V2Frame.PendingEvent ev, Map<Integer, Item> moving, Set<Integer> leaving) {
         Out o = new Out();
         o.ev = ev;
         if ("SpellResolved".equals(ev.kind) || "SpellRemovedFromStack".equals(ev.kind)) {
@@ -1078,8 +1097,22 @@ final class V2Know {
                     ? "{\"e\":" + ((Ref) f).id + ",\"see\":[]}" : f);
         }
         o.text = V2Frame.fields(ev, this);
+        o.cut = "Shuffle".equals(ev.kind);
+        if (ASIDE.contains(ev.kind)) {
+            o.about = new java.util.TreeMap<>();
+            for (Object f : ev.f) {
+                if (f instanceof Ref) {
+                    final StringBuilder sb = new StringBuilder();
+                    ((Ref) f).write(sb, this);
+                    o.about.put(((Ref) f).id, sb.toString());
+                } else if (f instanceof Integer) {
+                    o.about.put((Integer) f, "");
+                }
+            }
+        }
         if ("Zone".equals(ev.kind) || "CardChangeZone".equals(ev.kind)) {
             for (Object f : ev.f) {
+                o.cut |= f instanceof Ref && leaving.contains(((Ref) f).id);
                 if (f instanceof Ref && moving.containsKey(((Ref) f).id)) {
                     o.moved = moving.get(((Ref) f).id);
                     break;
@@ -1094,90 +1127,171 @@ final class V2Know {
      * that order is the order they lie in: a random one, or one a seat chose and need not show (rule 401.4). Which
      * cards went there was seen by all, so their moves are written, in an order that says nothing of the library: by
      * the name every seat knows, a card not every seat knows after those, and cards alike in this by how long each
-     * had been where it was, which was public too. What else the engine posted between them follows them.
+     * had been where it was, which was public too. What else the engine posted between them follows them, and then
+     * what it posted of the cards that stay ({@link #aside}). A shuffle and a card that leaves a library stand where
+     * they were: the moves before one and those after it are not mixed.
      */
     private void settle(List<Out> outs) {
-        int from = 0;
-        while (from < outs.size()) {
-            Item first = outs.get(from).moved;
+        int at = 0;
+        while (at < outs.size()) {
+            int from = at;
+            while (from < outs.size() && outs.get(from).moved == null && outs.get(from).about != null) {
+                from++;             // posted as the first of the cards went
+            }
+            final Item first = from < outs.size() ? outs.get(from).moved : null;
             if (first == null) {
-                V2Frame.writeEvent(outs.get(from).ev, outs.get(from).text);
-                from++;
+                V2Frame.writeEvent(outs.get(at).ev, outs.get(at).text);
+                at++;
                 continue;
             }
             int to = from;
+            int cut = -1;
+            boolean shut = false;
+            final Map<Integer, Integer> gone = new HashMap<>();
+            int seats = 0;
             for (int i = from; i < outs.size(); i++) {
-                if (outs.get(i).moved != null && outs.get(i).moved.by == first.by) {
+                final Item it = outs.get(i).moved;
+                cut = cut < 0 && outs.get(i).cut ? i : cut;
+                if (it != null && it.by == first.by) {
+                    if (cut >= 0) {
+                        V2Frame.count(g, "order_cut");
+                        break;
+                    }
                     to = i;
-                }
-            }
-            List<Out> span = outs.subList(from, to + 1);
-            List<Long> places = new ArrayList<>();
-            List<Out> moves = new ArrayList<>();
-            List<Out> others = new ArrayList<>();
-            for (Out o : span) {
-                places.add(o.ev.c);
-                (o.moved != null ? moves : others).add(o);
-            }
-            moves.sort((a, b) -> order(a.moved.k, b.moved.k));     // stable: a card's own events keep their order
-            moves.addAll(others);
-            for (int i = 0; i < moves.size(); i++) {
-                moves.get(i).ev.c = places.get(i);
-                V2Frame.writeEvent(moves.get(i).ev, moves.get(i).text);
-            }
-            from = to + 1;
-        }
-    }
-
-    private int order(K a, K b) {
-        boolean pa = a.pastMove && (a.past.tracked & a.past.knows) == all;
-        boolean pb = b.pastMove && (b.past.tracked & b.past.knows) == all;
-        if (pa != pb) {
-            return pa ? -1 : 1;
-        }
-        int c = pa ? a.past.name.compareTo(b.past.name) : 0;
-        if (c == 0 && a.pastMove != b.pastMove) {
-            return a.pastMove ? -1 : 1;
-        }
-        if (c == 0 && a.pastMove) {
-            c = Long.compare(a.past.left, b.past.left);
-        }
-        return c != 0 ? c : Integer.compare(a.id, b.id);
-    }
-
-    /** Whether the resolving effect has put more than this card at this end of this library. The places are then in an
-     *  order that only the seat that chose it knows, and a seat that took an earlier one to be placed loses it. */
-    private boolean oneOfSeveral(Item it) {
-        final int key = it.toOwner * 3 + it.inClass;
-        int here = 0;
-        for (Item o : queue) {
-            here += put(o) && o.by == it.by && o.toOwner == it.toOwner && o.inClass == it.inClass ? 1 : 0;
-        }
-        final Map<Integer, Integer> before = put == null || it.by == null || put.by != it.by ? null : put.at.get(key);
-        if (it.by != null) {
-            final Put next = new Put();
-            next.by = it.by;
-            if (put != null && put.by == it.by) {
-                next.at.putAll(put.at);
-                next.shut = put.shut;
-            }
-            final Map<Integer, Integer> there = new HashMap<>(before == null ? Map.of() : before);
-            there.put(it.k.id, it.orderer);
-            next.at.put(key, there);
-            next.shut |= it.shut;
-            put = next;
-        }
-        if (before != null) {
-            for (Map.Entry<Integer, Integer> e : before.entrySet()) {
-                final K k = cards.get(e.getKey());
-                for (int s = 0; k != null && k != it.k && k.rzone == ZoneType.Library && s < n; s++) {
-                    if (s != e.getValue() && lose(k, s)) {
-                        lostArranged++;
+                    gone.put(it.k.id, i);
+                    if (it.shut) {
+                        shut = true;
+                        seats |= it.orderer < 0 ? 0 : 1 << it.orderer;
                     }
                 }
             }
+            final boolean several = shut || gone.size() > 1;
+            while (several && to + 1 < outs.size() && outs.get(to + 1).about != null) {
+                to++;               // and as the last of them did
+            }
+            final List<Out> moves = new ArrayList<>(), others = new ArrayList<>(), aside = new ArrayList<>();
+            for (Out o : outs.subList(at, to + 1)) {
+                (o.moved != null ? moves : several && o.about != null ? aside : others).add(o);
+            }
+            moves.sort((a, b) -> order(a.moved, b.moved));     // stable: a card's own events keep their order
+            moves.addAll(others);
+            for (Out o : moves) {
+                V2Frame.writeEvent(o.ev, o.text);
+            }
+            if (!aside.isEmpty()) {
+                V2Frame.count(g, "order_aside");
+            }
+            aside(aside, gone.keySet(), shut ? seats : -1);
+            at = to + 1;
         }
-        return it.shut || here > 1 || before != null && !(before.size() == 1 && before.containsKey(it.k.id));
+    }
+
+    /**
+     * What the engine posted of other cards as those of `gone` went one after another. Where in the row it stands,
+     * and which of `gone` it still names, tells how far the effect had come, and so the order. So it follows the
+     * moves: the cards whose characteristics changed as one event, without those that went, and the rest by what it
+     * says, without an event of the cards that went alone. `seats`: those the moves are told to (-1: all); the
+     * others are not told of these either, and see at their next ask how the cards stand.
+     */
+    private static void aside(List<Out> outs, Set<Integer> gone, int seats) {
+        final Map<Integer, String> stats = new java.util.TreeMap<>();
+        Out last = null;
+        boolean transform = false;
+        final List<Out> rest = new ArrayList<>();
+        for (Out o : outs) {
+            if (gone.containsAll(o.about.keySet())) {
+                continue;
+            }
+            if (!"CardStatsChanged".equals(o.ev.kind)) {
+                rest.add(o);
+                continue;
+            }
+            last = o;
+            transform |= o.text.contains("\"transform\":true");
+            o.about.forEach((id, text) -> {
+                if (!gone.contains(id)) {
+                    stats.put(id, text);
+                }
+            });
+        }
+        rest.sort(java.util.Comparator.comparing((Out o) -> o.ev.kind).thenComparing(o -> o.text));
+        if (last != null) {
+            last.text = "{\"cards\":[" + String.join(",", stats.values()) + "],\"transform\":" + transform + "}";
+            rest.add(last);
+        }
+        for (Out o : rest) {
+            if (seats >= 0) {
+                o.ev.see = seats;
+            }
+            V2Frame.writeEvent(o.ev, o.text);
+        }
+    }
+
+    /** By what was known of each as it left ({@link Item#past}), and not by what has become of it since: a card that
+     *  was drawn again at once is not told apart from the others by its move. */
+    private int order(Item a, Item b) {
+        final Past x = a.past, y = b.past;
+        final boolean px = x != null && (x.tracked & x.knows) == all;
+        final boolean py = y != null && (y.tracked & y.knows) == all;
+        if (px != py) {
+            return px ? -1 : 1;
+        }
+        int c = px ? x.name.compareTo(y.name) : 0;
+        if (c == 0 && (x == null) != (y == null)) {
+            return x != null ? -1 : 1;
+        }
+        if (c == 0 && x != null) {
+            c = Long.compare(x.left, y.left);
+        }
+        return c != 0 ? c : Integer.compare(a.k.id, b.k.id);
+    }
+
+    /** Whether two cards one effect put into a library may lie beside each other, so that which is which is a matter of
+     *  their order: at one end, or either of them at both or at none. */
+    private static boolean beside(Item a, Item b) {
+        return !a.token && !b.token && a.by == b.by && a.toOwner == b.toOwner
+                && (a.inClass == b.inClass || a.either || b.either || a.inClass == MIDDLE || b.inClass == MIDDLE);
+    }
+
+    /** Whether the resolving effect has put more than this card at this place of this library since it was last
+     *  shuffled. The places are then in an order that only the seat that chose it knows, and a seat that took an
+     *  earlier one to be placed loses it. */
+    private boolean oneOfSeveral(Item it) {
+        boolean several = it.shut;
+        final int at = queue.indexOf(it);
+        for (int step = -1; step < 2; step += 2) {
+            for (int i = at + step; i >= 0 && i < queue.size() && queue.get(i).shuffled != it.toOwner; i += step) {
+                several |= put(queue.get(i)) && beside(queue.get(i), it);
+            }
+        }
+        if (it.by == null) {
+            return several;
+        }
+        final Put next = new Put();
+        next.by = it.by;
+        next.shut = it.shut;
+        if (put != null && put.by == it.by) {
+            next.of.addAll(put.of);
+            next.shut |= put.shut;
+        }
+        for (Item o : next.of) {
+            if (o.k == it.k || !beside(o, it)) {
+                continue;
+            }
+            several = true;
+            for (int s = 0; o.k.rzone == ZoneType.Library && s < n; s++) {
+                if (s != o.orderer && lose(o.k, s)) {
+                    lostArranged++;
+                }
+            }
+        }
+        if (several && !it.shut && it.either) {
+            V2Frame.count(g, "order_empty_library");
+        }
+        next.of.removeIf(o -> o.k == it.k);
+        next.of.add(it);
+        put = next;
+        return several;
     }
 
     private static void know(K k, int s) {
@@ -1251,6 +1365,7 @@ final class V2Know {
             p.left = it.fromStamp;
             p.put = it.toStamp;
             k.past = p;
+            it.past = p;
             k.pastMove = true;
         } else {
             k.pastMove = false;

@@ -80,7 +80,6 @@ public final class V2Frame {
 
     /** An event held until the tracker has resolved the moves before it. */
     static final class PendingEvent {
-        long c;
         long s;
         int turn;
         String phase;
@@ -125,7 +124,6 @@ public final class V2Frame {
     private static long seq;
     /** The seat of each ask, by its place. */
     private static final List<Integer> SEATS = new ArrayList<>();
-    private static long evCount;
     private static int nextAct;
     /** The next invocation of a seat's callback (interface version 5, point 1). */
     private static int nextCall;
@@ -160,7 +158,7 @@ public final class V2Frame {
 
     /** Everything of the writer that a record moves. */
     static final class State {
-        private long seq, evCount, evWritten;
+        private long seq, evWritten;
         private int nextAct, nextCall, nAsks, nForced, nSkipped, loopStreak;
         private String loopCb;
         private boolean shut;
@@ -192,7 +190,6 @@ public final class V2Frame {
             return null;
         }
         st.seq = seq;
-        st.evCount = evCount;
         st.evWritten = evWritten;
         st.nextAct = nextAct;
         st.nextCall = nextCall;
@@ -215,7 +212,6 @@ public final class V2Frame {
 
     private static void put(State st) {
         seq = st.seq;
-        evCount = st.evCount;
         evWritten = st.evWritten;
         nextAct = st.nextAct;
         nextCall = st.nextCall;
@@ -362,7 +358,6 @@ public final class V2Frame {
         rawBytes = 0;
         seq = 0;
         SEATS.clear();
-        evCount = 0;
         evWritten = 0;
         shut = false;
         muted = false;
@@ -467,7 +462,7 @@ public final class V2Frame {
                 .append(",\"loop\":{\"cb\":").append(loopCb == null ? "null" : Obs.q(loopCb)).append(",\"streak\":")
                 .append(loopStreak).append("},\"ms\":").append(ms)
                 .append(",\"n\":{\"asks\":").append(nAsks).append(",\"forced\":").append(nForced)
-                .append(",\"skipped\":").append(nSkipped).append(",\"events\":").append(shut ? evWritten : evCount);
+                .append(",\"skipped\":").append(nSkipped).append(",\"events\":").append(evWritten);
         for (Map.Entry<String, Integer> e : know.counters().entrySet()) {
             sb.append(',').append(Obs.q(e.getKey())).append(':').append(e.getValue());
         }
@@ -903,7 +898,6 @@ public final class V2Frame {
             return;
         }
         PendingEvent pe = new PendingEvent();
-        pe.c = evCount++;
         pe.s = seq - 1;
         pe.turn = turn();
         pe.phase = phase();
@@ -1004,7 +998,6 @@ public final class V2Frame {
             know.shuffled(shuffledOwner);
         }
         PendingEvent pe = new PendingEvent();
-        pe.c = evCount++;
         pe.s = seq - 1;
         pe.turn = turn();
         pe.phase = phase();
@@ -1030,7 +1023,6 @@ public final class V2Frame {
         }
         know.show(viewer, cards, place);
         PendingEvent pe = new PendingEvent();
-        pe.c = evCount++;
         pe.s = seq - 1;
         pe.turn = turn();
         pe.phase = phase();
@@ -1076,7 +1068,6 @@ public final class V2Frame {
      *  posts nothing for it): written when the tracker first finds it. */
     static void mayLook(int id, int mask) {
         PendingEvent pe = new PendingEvent();
-        pe.c = evCount++;
         pe.s = seq - 1;
         pe.turn = turn();
         pe.phase = phase();
@@ -1194,9 +1185,9 @@ public final class V2Frame {
         if (shut) {
             return;
         }
-        evWritten++;
+        // numbered as they are written: a gap would tell of an event that was held back or left out (V2Know.aside)
         StringBuilder sb = new StringBuilder(192);
-        sb.append("{\"k\":\"ev\",\"c\":").append(pe.c).append(",\"s\":").append(pe.s).append(",\"t\":").append(pe.turn)
+        sb.append("{\"k\":\"ev\",\"c\":").append(evWritten++).append(",\"s\":").append(pe.s).append(",\"t\":").append(pe.turn)
                 .append(",\"ph\":").append(Obs.q(pe.phase)).append(",\"kind\":").append(Obs.q(pe.kind));
         if (pe.act >= 0) {
             sb.append(",\"act\":").append(pe.act);

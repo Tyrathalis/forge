@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
+import forge.card.ICardFace;
 import forge.game.CardTraitBase;
 import forge.game.Game;
 import forge.game.ability.AbilityUtils;
@@ -161,7 +162,8 @@ final class V2Marks {
      * The cards a permanent is linked to and still reads, in the order of their ids. The engine notes every card an
      * ability of a permanent exiled, and uses its imprint as a scratch list for looks and reveals, so a link is
      * written only where the linked card is, as the same object, in a zone all see, and where the permanent's own
-     * abilities refer to such cards. An encoded, a haunting and a paired card are linked by rule. An effect in the
+     * abilities refer to such cards, those of its card's other face among them (Ludevic exiles the cards that Olag,
+     * its back, is a copy of). An encoded, a haunting and a paired card are linked by rule. An effect in the
      * command zone is linked to what it remembers, the players first.
      */
     private static void links(StringBuilder sb, Card c, boolean fd, List<Player> players, V2Know know) {
@@ -248,9 +250,15 @@ final class V2Marks {
         return false;
     }
 
-    /** The scripts of everything a card can do as it stands, for a search in them. */
+    /** The scripts of everything a card can do as it stands, and of what its printed faces can, for a search in them. */
     private static String script(Card c) {
         final StringBuilder sb = new StringBuilder(1024);
+        if (c.getRules() != null) {
+            for (ICardFace f : c.getRules().getAllFaces()) {
+                sb.append(f.getAbilities()).append(f.getTriggers()).append(f.getStaticAbilities())
+                        .append(f.getReplacements()).append(f.getVariables());
+            }
+        }
         sb.append(c.getSVars().values());
         for (CardTraitBase t : c.getTriggers()) {
             sb.append(t.getMapParams()).append(t.getSVars().values());
