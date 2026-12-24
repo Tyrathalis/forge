@@ -482,9 +482,19 @@ final class V2Replay {
     private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile(" ?\\(\\d+\\)");
 
     private static String named(Object o) {
-        // a spell is one target whether the engine holds it as its ability or, as the heuristic aims a few, its card
-        return o instanceof Card ? (((Card) o).isInZone(ZoneType.Stack) ? "s" : "c") + ((Card) o).getId() : o instanceof Player ? "p" + ((Player) o).getId()
-                : o instanceof SpellAbility ? "s" + ((SpellAbility) o).getHostCard().getId() : String.valueOf(o);
+        if (o instanceof Card c) {
+            // a spell is one target whether the engine holds it as its ability or, as the heuristic aims a few, its card
+            return (c.isInZone(ZoneType.Stack) ? "s" : "c") + c.getId();
+        }
+        if (o instanceof Player p) {
+            return "p" + p.getId();
+        }
+        if (o instanceof SpellAbility sa) {
+            // an ability is told from another of its card by what it says
+            return sa.isSpell() ? "s" + sa.getHostCard().getId()
+                    : "a" + sa.getHostCard().getId() + " " + says(V2Opt.unwrap(sa));
+        }
+        return String.valueOf(o);
     }
 
     private static void entry(StringBuilder stack, StringBuilder mana, SpellAbility top) {

@@ -296,6 +296,42 @@ public class V2RoadTest extends V2SeatFixture {
         AssertJUnit.assertEquals("unlike:stack", play.why);
     }
 
+    /** Two abilities of one card on the stack are two targets. */
+    @Test
+    public void theAbilitiesOfOneCardAreTwoTargets() {
+        final Game game = main();
+        final Player p = seatOf(game);
+        final Card staff = addCard("Staff of Domination", oppOf(game));
+        final Card c = addCardToZone("Tale's End", p, ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        for (SpellAbility a : staff.getNonManaAbilities()) {
+            a.setActivatingPlayer(oppOf(game));
+            if (!a.usesTargeting()) {
+                game.getStack().add(a);
+            }
+        }
+        AssertJUnit.assertTrue(game.getStack().size() > 1);
+        final V2Recorder rec = record(game, p);
+        final SpellAbility sa = c.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final List<SpellAbility> at = new ArrayList<>();
+        game.getStack().forEach(si -> at.add(si.getSpellAbility()));
+        final V2Replay.Play play = new V2Replay.Play();
+        play.kind = "test";
+        play.also = new Object[] {sa};
+        play.stock = () -> aimed(game, sa, at.get(0));
+        play.model = m -> aimed(game, sa, at.get(1));
+        V2Replay.run(rec, play);
+        AssertJUnit.assertEquals("unlike:stack", play.why);
+    }
+
+    private static boolean aimed(final Game game, final SpellAbility sa, final SpellAbility at) {
+        sa.resetTargets();
+        sa.getTargets().add(at);
+        game.getStack().add(sa);
+        return true;
+    }
+
     /** A failure the replay met and something above swallowed is remembered; a later ask of one answer without a
      *  note does not clear it. */
     @Test
