@@ -385,6 +385,68 @@ public class V2ViewTest extends V2SeatFixture {
         noStock(game);
     }
 
+    @Test
+    public void aZonesOwnEventNamesTheFaceTheCardArrivedWith() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card waif = ready("Reckless Waif", p);
+        sit(game, p, new Script());
+        frame(game);
+        round(game);
+        final int from = lines.size();
+        final Card gone = game.getAction().exile(waif, null, null);
+        gone.changeToState(CardStateName.Backside);
+        game.getAction().moveToPlay(gone, p, null, null);
+        V2Frame.flush();
+        final List<String> got = new ArrayList<>();
+        final Pattern name = Pattern.compile("\"zoneType\":\"([A-Za-z]+)\".*\"mode\":\"([A-Za-z]+)\",\"card\":\\{\"e\":"
+                + waif.getId() + ",\"n\":\"([^\"]*)\"");
+        for (final String l : lines.subList(from, lines.size())) {
+            final Matcher m = name.matcher(l);
+            if (l.contains("\"kind\":\"Zone\"") && m.find()) {
+                got.add(m.group(1) + " " + m.group(2) + " " + m.group(3));
+            }
+        }
+        AssertJUnit.assertEquals(List.of("Battlefield Removed Reckless Waif", "Exile Added Reckless Waif",
+                "Exile Removed Merciless Predator", "Battlefield Added Merciless Predator"), got);
+    }
+
+    @Test
+    public void anObjectThatWasGoneFromAFrameComesBackAsANewOne() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        sit(game, p, new Script());
+        frame(game);
+        game.getAction().becomeMonarch(p, null);
+        round(game);
+        final Card crown = p.getCardsIn(ZoneType.Command).get(0);
+        hasNot(entity(last(), crown), "\"sg\"");
+        game.getAction().becomeMonarch(oppOf(game), null);
+        V2Frame.snapshot(game);
+        game.getAction().becomeMonarch(p, null);
+        AssertJUnit.assertEquals(crown.getId(), p.getCardsIn(ZoneType.Command).get(0).getId());
+        has(entity(V2Frame.snapshot(game), crown), "\"sg\":[1,1]");
+    }
+
+    @Test
+    public void anAsksHostIsOneOfTheCardsItShows() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", p);
+        final Card food = addToken("c_a_food_sac", p);
+        final V2Controller c = sit(game, p, new Script());
+        frame(game);
+        round(game);
+        final forge.game.spellability.SpellAbility sa = food.getSpellAbilities().get(0);
+        sa.setActivatingPlayer(p);
+        c.confirmAction(sa, null, "?", List.of(), bear, null);
+        has(decs("confirmAction", null).get(0).line, "\"host\":" + food.getId());
+        game.getAction().moveToGraveyard(food, null);
+        game.getAction().checkStateEffects(true);
+        c.confirmAction(sa, null, "?", List.of(), bear, null);
+        hasNot(decs("confirmAction", null).get(1).line, "\"host\"");
+    }
+
     /** A creature with a trigger for leaving play is put second from the top of its owner's library. */
     private Card oust(final Game game, final String name) {
         final Player p = seatOf(game);

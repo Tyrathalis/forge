@@ -110,6 +110,7 @@ final class V2Know {
         /** The public zone it left for no zone at all: a token that ceased to exist, a card between two zones. The
          *  seats that knew it still do, since nothing hid it. Null while it stands in a zone. */
         ZoneType goneFrom;
+        boolean away;           // and a frame has shown the game without it since: what comes back is a new object
         /** What the seats knew of it as it left a public zone for a library; null before it ever did. */
         Past past;
         boolean pastMove;       // `past` is of its last move, and its library has not been shuffled since
@@ -148,6 +149,7 @@ final class V2Know {
         // a move
         K k;
         String fromName;            // the name it showed in the place it left
+        String toName;              // and in the place it came to; null: it came to none
         long fromStamp, toStamp;    // the engine's stamps of the object that left and of the one that arrived
         int placer = -1;            // the seat that chose this card for the place it took in the library
         ZoneType fromZone, toZone;
@@ -176,6 +178,8 @@ final class V2Know {
     private final int all;
     private final Map<Integer, K> cards = new HashMap<>();
     private final List<Item> queue = new ArrayList<>();
+    /** The names of the cards whose moves the held zone events are of, as each arrived. */
+    private final Map<Integer, String> arrived = new HashMap<>();
     private final List<List<Integer>> libMirror = new ArrayList<>();
     /** [seat][owner]: name to the most copies the seat has had placed at one time. */
     private final List<List<Map<String, Integer>>> most = new ArrayList<>();
@@ -221,6 +225,7 @@ final class V2Know {
         c.now = k.now;
         c.stamp = k.stamp;
         c.goneFrom = k.goneFrom;
+        c.away = k.away;
         c.past = k.past;
         c.pastMove = k.pastMove;
         c.owner = k.owner;
@@ -617,6 +622,7 @@ final class V2Know {
         it.fromOwner = k.zowner;
         it.fromFd = k.fd;
         it.fromName = k.now;
+        it.toName = there == null ? null : nameOf(there);
         it.fromStamp = k.stamp;
         it.toStamp = there == null ? -1 : there.getGameTimestamp();
         it.toZone = to;
@@ -811,6 +817,7 @@ final class V2Know {
                     V2Frame.writeEvent(z.ev, this);
                 }
                 zoneEvents.clear();
+                arrived.clear();
                 V2Frame.writeEvent(it.ev, this);
             } else if (it.shuffled >= 0) {
                 for (K k : cards.values()) {
@@ -855,6 +862,7 @@ final class V2Know {
         for (Item z : zoneEvents) {
             V2Frame.writeEvent(z.ev, this);
         }
+        arrived.clear();
         queue.clear();
         poll();
         count();
@@ -905,6 +913,16 @@ final class V2Know {
 
     private void moved(Item it, boolean fdThere, int ctrlThere) {
         K k = it.k;
+        if (it.toName != null) {
+            arrived.put(k.id, it.toName);
+        }
+        if (it.fromZone == null && k.away) {
+            for (int s = 0; s < n; s++) {
+                lose(k, s);         // the monarch's effect: gone, and put in the command zone again later
+            }
+            k.goneFrom = null;
+        }
+        k.away = false;
         // a card that stood in no zone for a moment comes from the public zone it left
         ZoneType a = it.fromZone == null ? k.goneFrom : it.fromZone, b = it.toZone;
         k.goneFrom = b == null && pub(a) ? a : null;
@@ -1158,6 +1176,26 @@ final class V2Know {
             sb.append(more);
         }
         sb.append('}');
+    }
+
+    /** The frame shows the game as it stands: a card that is in no zone now is seen to be gone. */
+    void observed() {
+        for (K k : cards.values()) {
+            if (k.zone == null && k.goneFrom != null) {
+                k.away = true;
+            }
+        }
+    }
+
+    /** Whether the card stands in a zone the frame shows. */
+    boolean stands(int id) {
+        K k = cards.get(id);
+        return k != null && k.zone != null;
+    }
+
+    /** The name the card of a held zone event had when it arrived; null: no move of it was seen. */
+    String arrived(int id) {
+        return arrived.get(id);
     }
 
     /** The name a card shows as the game stands; null for one the tracker has not met. */

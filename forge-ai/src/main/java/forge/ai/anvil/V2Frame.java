@@ -407,6 +407,7 @@ public final class V2Frame {
         StringBuilder sb = new StringBuilder(8192);
         try {
             V2Snap.write(sb, game, know, knowsList, first);
+            know.observed();
             return sb.toString();
         } catch (RuntimeException e) {
             counts.merge("obs_error", 1, Integer::sum);
@@ -460,8 +461,9 @@ public final class V2Frame {
             }
             sb.append(']');
         }
-        // an ability's source the asked seat has never been able to point at is not named to it
-        if (a.host != null && a.host.getId() >= 0 && know.has(seat, a.host.getId())) {
+        // an ability's source the asked seat has never been able to point at is not named to it, and one that is in no
+        // zone (a token sacrificed for the ability) is not among the cards the ask shows
+        if (a.host != null && a.host.getId() >= 0 && know.has(seat, a.host.getId()) && know.stands(a.host.getId())) {
             sb.append(",\"host\":").append(a.host.getId());
         }
         if (a.ak != null) {
@@ -554,7 +556,8 @@ public final class V2Frame {
         for (Object o : a.about) {
             StringBuilder one = new StringBuilder();
             if (o instanceof Card) {
-                if (a.host != null && a.host.getId() == ((Card) o).getId() && know.has(seat, a.host.getId())) {
+                if (a.host != null && a.host.getId() == ((Card) o).getId() && know.has(seat, a.host.getId())
+                        && know.stands(a.host.getId())) {
                     continue;           // the ask's host names it
                 }
                 know.ref(one, ((Card) o).getId(), null);
@@ -994,7 +997,7 @@ public final class V2Frame {
             V2Know.seatsField(sb, "see", pe.see);
         }
         sb.append(",\"f\":");
-        // a zone's own event is posted while the card is in no zone, and takes the name it shows once it has arrived
+        // a zone's own event is posted while the card is in no zone, and takes the name it showed once it had arrived
         final boolean zone = "Zone".equals(pe.kind);
         final boolean moves = zone || "CardChangeZone".equals(pe.kind);
         for (Object o : pe.f) {
@@ -1004,7 +1007,7 @@ public final class V2Frame {
                 k.ref(sb, (Integer) o, null);
             } else if (o instanceof V2Know.Ref && moves) {
                 V2Know.Ref r = (V2Know.Ref) o;
-                k.refPast(sb, r.id, -1, zone ? null : r.name, r.more(k));
+                k.refPast(sb, r.id, -1, zone ? k.arrived(r.id) : r.name, r.more(k));
             } else if (o instanceof V2Know.Late) {
                 ((V2Know.Late) o).write(sb, k);
             } else {
