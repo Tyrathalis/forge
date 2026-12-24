@@ -22,6 +22,8 @@ import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.card.CardView;
 import forge.game.event.GameEvent;
+import forge.game.event.GameEventCardChangeZone;
+import forge.game.event.GameEventGameStarted;
 import forge.game.event.GameEventShuffle;
 import forge.game.event.GameEventSpellAbilityCast;
 import forge.game.event.GameEventZone;
@@ -96,6 +98,16 @@ final class V2Bus {
         if (ev instanceof GameEventSpellAbilityCast) {
             shownOnStack((GameEventSpellAbilityCast) ev);
         }
+        if (ev instanceof GameEventCardChangeZone) {
+            GameEventCardChangeZone cz = (GameEventCardChangeZone) ev;
+            if (cz.card() != null && cz.from() != null && cz.to() != null && cz.from().zoneType() == ZoneType.Library
+                    && cz.to().zoneType() == ZoneType.Library) {
+                V2Frame.placed(g, cz.card().getId());
+            }
+        }
+        if (ev instanceof GameEventGameStarted) {
+            V2Frame.first(g, seat(((GameEventGameStarted) ev).firstTurn()));
+        }
         // the engine posts a zone's own event with the card in no zone or in two
         V2Frame.PendingEvent pe = V2Frame.event(g, kind, !(ev instanceof GameEventZone), shuffled);
         if (pe == null) {
@@ -114,6 +126,13 @@ final class V2Bus {
                     pe.f.add((first ? "\"" : ",\"") + part.getName() + "\":");
                     first = false;
                     value(pe.f, v, 0, SET_FIELDS.contains(kind + "." + part.getName()));
+                }
+            }
+            if (ev instanceof GameEventSpellAbilityCast) {
+                // what was cast, by the stack entry's own writer (interface version 7, point 2)
+                SpellAbility sa = find(((GameEventSpellAbilityCast) ev).sa());
+                if (sa != null) {
+                    V2Stack.parts(g, pe.f, sa);
                 }
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -195,7 +214,7 @@ final class V2Bus {
             if (text == null) {
                 StringBuilder sb = new StringBuilder();
                 for (Object o : f) {
-                    sb.append(o instanceof Object[] ? ((Object[]) o)[0] + String.valueOf(((Object[]) o)[1]) : o);
+                    sb.append(o);
                 }
                 text = sb.toString();
             }
@@ -250,23 +269,23 @@ final class V2Bus {
         if (v == null) {
             f.add("null");
         } else if (v instanceof CardView) {
-            f.add(((CardView) v).getId());
+            f.add(V2Frame.late(g, ((CardView) v).getId(), null));
         } else if (v instanceof PlayerView) {
             f.add("{\"pi\":" + seat((PlayerView) v) + "}");
         } else if (v instanceof SpellAbilityView) {
             SpellAbilityView sv = (SpellAbilityView) v;
             SpellAbility sa = find(sv);
             String k = sa == null ? null : V2Opt.key(g, sa);
-            String more = k == null ? null : "," + V2Frame.akField(g, V2Opt.hostOf(sa), k);
+            Object more = k == null ? null : V2Frame.lateKey(g, V2Opt.hostOf(sa), k);
             if (sv.getHostCard() != null) {
-                f.add(new Object[] {sv.getHostCard().getId(), more});
+                f.add(V2Frame.late(g, sv.getHostCard().getId(), more));
             } else {
                 f.add(k == null ? "{}" : "{\"ak\":\"" + k + "\"}");
             }
         } else if (v instanceof StackItemView) {
             StackItemView iv = (StackItemView) v;
             if (iv.getSourceCard() != null) {
-                f.add(new Object[] {iv.getSourceCard().getId(), null});
+                f.add(V2Frame.late(g, iv.getSourceCard().getId(), null));
             } else {
                 f.add("{}");
             }

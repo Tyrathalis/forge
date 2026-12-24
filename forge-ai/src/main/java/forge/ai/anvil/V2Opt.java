@@ -199,25 +199,9 @@ final class V2Opt {
             if (mp != null && mp.getHostCard() != null) {
                 occ.append(",\"perm\":{\"e\":").append(mp.getHostCard().getId()).append('}');
             }
-            if (sa.getAlternativeCost() != null) {
-                occ.append(",\"alt\":\"").append(sa.getAlternativeCost()).append('"');
-            }
-            List<String> oc = new ArrayList<>();
-            for (OptionalCost c : sa.getOptionalCosts()) {
-                oc.add(String.valueOf(c));
-            }
-            if (!oc.isEmpty()) {
-                Collections.sort(oc);
-                occ.append(",\"opt\":[");
-                for (int i = 0; i < oc.size(); i++) {
-                    occ.append(i > 0 ? "," : "").append(Obs.q(oc.get(i)));
-                }
-                occ.append(']');
-            }
-            if (sa.getCardStateName() != null && !"Original".equals(String.valueOf(sa.getCardStateName()))) {
-                occ.append(",\"face\":\"").append(sa.getCardStateName()).append('"');
-            }
-            cause(g, occ, sa0);
+            List<Object> how = new ArrayList<>();
+            occurrence(g, how, sa0, List.of());
+            V2Frame.write(g, occ, how);
         } catch (RuntimeException e) {
             V2Frame.count(g, "occ_error");
         }
@@ -270,47 +254,86 @@ final class V2Opt {
         }
     }
 
+    /**
+     * How an ability came about, as fields each after a comma: its alternative cost, its optional costs in name
+     * order, the face it is cast as and a trigger's cause. The one writer of them for an option, a stack entry and a
+     * cast. `times`: what was paid any number of times, a name once for each time.
+     */
+    static void occurrence(Game g, List<Object> occ, SpellAbility sa0, List<String> times) {
+        SpellAbility sa = unwrap(sa0);
+        if (sa.getAlternativeCost() != null) {
+            occ.add(",\"alt\":\"" + sa.getAlternativeCost() + '"');
+        }
+        List<String> oc = new ArrayList<>(times);
+        for (OptionalCost c : sa.getOptionalCosts()) {
+            oc.add(String.valueOf(c));
+        }
+        if (!oc.isEmpty()) {
+            Collections.sort(oc);
+            StringBuilder sb = new StringBuilder(",\"opt\":[");
+            for (int i = 0; i < oc.size(); i++) {
+                sb.append(i > 0 ? "," : "").append(Obs.q(oc.get(i)));
+            }
+            occ.add(sb.append(']').toString());
+        }
+        if (sa.getCardStateName() != null && !"Original".equals(String.valueOf(sa.getCardStateName()))) {
+            occ.add(",\"face\":\"" + sa.getCardStateName() + '"');
+        }
+        cause(g, occ, sa0);
+    }
+
+    /** One part of a cause, with what it is put in order by: the text of it that no seat's knowledge changes. */
+    private static final class Cause {
+        final List<Object> f = new ArrayList<>();
+        String by;
+    }
+
     /** A trigger's cause: what the engine holds as its triggering objects, by role. */
-    private static void cause(Game g, StringBuilder occ, SpellAbility sa) {
+    private static void cause(Game g, List<Object> occ, SpellAbility sa) {
         Map<forge.game.ability.AbilityKey, Object> objs = sa.getTriggeringObjects();
         if (objs == null || objs.isEmpty()) {
             return;
         }
-        List<String> parts = new ArrayList<>();
+        List<Cause> parts = new ArrayList<>();
         for (Map.Entry<forge.game.ability.AbilityKey, Object> e : objs.entrySet()) {
             causeRefs(g, parts, String.valueOf(e.getKey()), e.getValue(), 0);
         }
         if (parts.isEmpty()) {
             return;
         }
-        Collections.sort(parts);
-        occ.append(",\"cause\":[");
+        parts.sort((a, b) -> a.by.compareTo(b.by));
+        occ.add(",\"cause\":[");
         for (int i = 0; i < parts.size(); i++) {
-            occ.append(i > 0 ? "," : "").append(parts.get(i));
+            if (i > 0) {
+                occ.add(",");
+            }
+            occ.addAll(parts.get(i).f);
         }
-        occ.append(']');
+        occ.add("]");
     }
 
-    private static void causeRefs(Game g, List<String> parts, String role, Object v, int depth) {
-        StringBuilder sb = new StringBuilder(48);
-        sb.append("{\"k\":").append(Obs.q(role)).append(",\"r\":");
+    private static void causeRefs(Game g, List<Cause> parts, String role, Object v, int depth) {
+        Cause c = new Cause();
+        c.f.add("{\"k\":" + Obs.q(role) + ",\"r\":");
         if (v instanceof Card) {
-            V2Frame.ref(g, sb, ((Card) v).getId(), null);
+            c.f.add(V2Frame.lateObject(g, (Card) v));
+            c.by = "{\"e\":" + ((Card) v).getId();
         } else if (v instanceof Player) {
-            sb.append("{\"pi\":").append(g.getRegisteredPlayers().indexOf(v)).append('}');
+            c.by = "{\"pi\":" + g.getRegisteredPlayers().indexOf(v) + '}';
+            c.f.add(c.by);
         } else if (v instanceof Integer) {
-            sb.append("{\"num\":").append(v).append('}');
+            c.by = "{\"num\":" + v + '}';
+            c.f.add(c.by);
         } else if (v instanceof SpellAbilityStackInstance || v instanceof SpellAbility) {
             SpellAbility sa = v instanceof SpellAbility ? (SpellAbility) v : ((SpellAbilityStackInstance) v).getSpellAbility();
             String k = key(g, sa);
             if (k == null) {
                 return;
             }
-            sb.append('{').append(V2Frame.akField(g, hostOf(sa), k));
-            if (unwrap(sa).getHostCard() != null) {
-                sb.append(",\"e\":").append(unwrap(sa).getHostCard().getId());
-            }
-            sb.append('}');
+            c.f.add("{\"e\":" + hostOf(sa).getId());
+            c.f.add(V2Frame.lateKey(g, hostOf(sa), k));
+            c.f.add("}");
+            c.by = "{\"ak\":\"" + k + "\",\"e\":" + hostOf(sa).getId();
         } else if (v instanceof Iterable && depth == 0) {
             for (Object o : (Iterable<?>) v) {
                 causeRefs(g, parts, role, o, 1);
@@ -319,7 +342,9 @@ final class V2Opt {
         } else {
             return;
         }
-        parts.add(sb.append('}').toString());
+        c.f.add("}");
+        c.by = role + ' ' + c.by;
+        parts.add(c);
     }
 
     /** Options alike in identity and occurrence: told apart by the whole

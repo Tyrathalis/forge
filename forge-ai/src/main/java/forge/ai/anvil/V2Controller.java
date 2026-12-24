@@ -1869,8 +1869,10 @@ public class V2Controller extends V2Base {
         final List<Card> picked = asks.set(
                 "chooseCardsForZoneChange(ZoneType,List,SpellAbility,CardCollection,int,int,DelayedReveal,String,Player)",
                 null, asks.obs(fetchList, delayedReveal), V2Asks.<Card>list(fetchList), min, max, sa, null, false,
-                stock);
-        return stock.taken() ? stock.get() : picked;
+                null, stock, destination);
+        final List<Card> chosen = stock.taken() ? stock.get() : picked;
+        asks.chosenFor(destination, origin, chosen);
+        return chosen;
     }
 
     /** The cards a part of a cost paid while an effect resolves takes: exactly as many as the part needs, as a
@@ -2238,11 +2240,12 @@ public class V2Controller extends V2Base {
     }
 
     /** Pay or not, then a person's payment at resolution, each part and the mana by the seat's asks. */
-    private boolean payOrNot(String cb, Cost cost, SpellAbility sa, String prompt,
-            java.util.function.BooleanSupplier heuristic) {
+    private boolean payOrNot(String cb, String subj, Cost cost, SpellAbility sa, String prompt,
+            java.util.function.BooleanSupplier heuristic, Object... given) {
         final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(heuristic::getAsBoolean);
         final long before = V2Frame.lastAsk(getGame());
-        final boolean yes = asks.decide(cb, sa, need(cost, sa), payable(cost, sa), stock::get);
+        final boolean yes = asks.decide(cb, sa, subj, need(cost, sa), payable(cost, sa), stock::get,
+                given);
         if (stock.taken() || !yes) {
             return yes;
         }
@@ -2263,8 +2266,8 @@ public class V2Controller extends V2Base {
             count("unless_already_paid");       // another player paid: paying again changes nothing
             return false;
         }
-        return payOrNot("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)", cost, sa, null,
-                () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+        return payOrNot("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)", null, cost, sa, null,
+                () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers), V2Asks.players(allPayers));
     }
 
     @Override
@@ -2276,7 +2279,8 @@ public class V2Controller extends V2Base {
         if (cost.isOnlyManaCost() && cost.getTotalMana().isZero()) {
             return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
         }
-        return payOrNot("payCombatCost(Card,Cost,SpellAbility,String)", cost, sa, prompt,
+        return payOrNot("payCombatCost(Card,Cost,SpellAbility,String)",
+                card == null ? null : "{\"e\":" + card.getId() + "}", cost, sa, prompt,
                 () -> super.payCombatCost(card, cost, sa, prompt));
     }
 
@@ -2286,7 +2290,7 @@ public class V2Controller extends V2Base {
         if (STOCK_PLAYS || !live()) {
             return super.payCostDuringRoll(cost, sa);
         }
-        return payOrNot("payCostDuringRoll(Cost,SpellAbility)", cost, sa, null,
+        return payOrNot("payCostDuringRoll(Cost,SpellAbility)", null, cost, sa, null,
                 () -> super.payCostDuringRoll(cost, sa));
     }
 
@@ -2361,7 +2365,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.mulliganKeepHand(firstPlayer, cardsToReturn);
         }
-        return asks.mulliganKeepHand(() -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
+        return asks.mulliganKeepHand(firstPlayer, () -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
     }
 
     @Override
@@ -2371,7 +2375,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
-        final boolean yes = asks.confirmAction(sa, mode,
+        final boolean yes = asks.confirmAction(sa, mode, cardToShow,
                 () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
         if (yes && sa != null && sa.getApi() == forge.game.ability.ApiType.Play) {
             playConfirmed = sa;
@@ -2403,7 +2407,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.confirmReplacementEffect(replacementEffect, effectSA, affected, question);
         }
-        return asks.confirmReplacementEffect(effectSA,
+        return asks.confirmReplacementEffect(effectSA, affected,
                 () -> super.confirmReplacementEffect(replacementEffect, effectSA, affected, question));
     }
 
@@ -2456,7 +2460,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseNumber(sa, title, options, relatedPlayer);
         }
-        return asks.chooseNumber(sa, options, () -> super.chooseNumber(sa, title, options, relatedPlayer));
+        return asks.chooseNumber(sa, options, relatedPlayer, () -> super.chooseNumber(sa, title, options, relatedPlayer));
     }
 
     @Override
@@ -2485,7 +2489,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
         }
-        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional,
+        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional, targetedPlayer,
                 () -> super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer,
                         params));
     }
@@ -2498,7 +2502,7 @@ public class V2Controller extends V2Base {
             return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                     isOptional, decider);
         }
-        return asks.chooseSingleCardForZoneChange(sa, fetchList, delayedReveal, isOptional,
+        return asks.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, isOptional,
                 () -> super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                         isOptional, decider));
     }
@@ -2624,7 +2628,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
         }
-        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa,
+        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, targetedPlayer,
                 () -> super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params));
     }
 
@@ -2649,7 +2653,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
         }
-        return asks.chooseCardsToDiscardFrom(sa, validCards, min, max, delayedReveal,
+        return asks.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal,
                 () -> new CardCollection(super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal)));
     }
 
@@ -2711,7 +2715,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseKeywordForPump(options, sa, prompt, tgtCard);
         }
-        return asks.chooseKeywordForPump(options, sa, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
+        return asks.chooseKeywordForPump(options, sa, tgtCard, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
     /** A card's name over the faces of the game's pool that pass the engine's test, in name order (interface
@@ -2804,7 +2808,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.orderMoveToZoneList(cards, destinationZone, source);
         }
-        return asks.orderMoveToZoneList(cards, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
+        return asks.orderMoveToZoneList(cards, destinationZone, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
     }
 
     @Override

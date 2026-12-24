@@ -36,17 +36,24 @@ import forge.util.collect.FCollectionView;
  * its place among the owner's commanders (point 7), a stack entry holds no
  * engine id and names a target that is another entry by that entry's place
  * from the bottom of the stack (points 8 and 9).
+ *
+ * <p>At interface version 7: a card is named by the face that is up and says
+ * its types, colours and keywords wherever it is not its printed front face
+ * ({@link #ownWords}), a stack entry holds what was announced ({@link V2Stack}),
+ * and the public marks and links of cards, the seat that plays first, speed,
+ * the Ring and tied mana are written ({@link V2Marks}).
  */
 final class V2Snap {
     private static final ZoneType[] ZONES = {
             ZoneType.Battlefield, ZoneType.Hand, ZoneType.Graveyard, ZoneType.Exile, ZoneType.Command,
     };
-    private static final String[] MANA_KEYS = {"W", "U", "B", "R", "G", "C"};
+    static final String[] MANA_KEYS = {"W", "U", "B", "R", "G", "C"};
 
     private V2Snap() {
     }
 
-    static void write(StringBuilder sb, Game g, V2Know know, boolean[] knowsList) {
+    /** `first`: the seat the engine settled as the first to play; -1 while it has settled none. */
+    static void write(StringBuilder sb, Game g, V2Know know, boolean[] knowsList, int first0) {
         List<Player> players = new ArrayList<>(g.getRegisteredPlayers());
         PhaseHandler ph = g.getPhaseHandler();
         PhaseType pt = ph.getPhase();
@@ -66,6 +73,11 @@ final class V2Snap {
             sb.append(",\"day\":\"day\"");
         } else if (g.isNight()) {
             sb.append(",\"day\":\"night\"");
+        }
+        // the engine names the starting player before the mulligans; an action from an opening hand can change it
+        int starts = g.getStartingPlayer() != null ? players.indexOf(g.getStartingPlayer()) : first0;
+        if (starts >= 0) {
+            sb.append(",\"first\":").append(starts);
         }
         sb.append("},\"players\":[");
         know.readCommanders();
@@ -88,6 +100,13 @@ final class V2Snap {
             }
             if (any) {
                 sb.append('}');
+                tiedMana(sb, p);
+            }
+            if (p.getSpeed() > 0) {
+                sb.append(",\"speed\":").append(p.getSpeed());
+            }
+            if (p.getNumRingTemptedYou() > 0) {
+                sb.append(",\"ring\":").append(p.getNumRingTemptedYou());
             }
             if (p.getLandsPlayedThisTurn() > 0) {
                 sb.append(",\"lands\":").append(p.getLandsPlayedThisTurn());
@@ -176,28 +195,10 @@ final class V2Snap {
                 if (k != null) {
                     sb.append(',').append(V2Frame.akField(g, V2Opt.hostOf(sa), k));
                 }
-                if (si.getTargetChoices() != null && !si.getTargetChoices().isEmpty()) {
-                    sb.append(",\"tgt\":[");
-                    int j = 0;
-                    for (Object tgt : si.getTargetChoices()) {
-                        if (tgt instanceof Card) {
-                            sb.append(j++ > 0 ? "," : "");
-                            know.ref(sb, ((Card) tgt).getId(), null);
-                        } else if (tgt instanceof Player) {
-                            sb.append(j++ > 0 ? "," : "").append("{\"pi\":").append(players.indexOf(tgt)).append('}');
-                        } else if (tgt instanceof SpellAbility) {
-                            // a spell or an ability on the stack: its host and its place from the bottom
-                            int at = stackPlace(stack, (SpellAbility) tgt);
-                            if (at < 0) {
-                                V2Frame.count(g, "stack_target_gone");      // it has left the stack: nothing to name
-                            } else {
-                                sb.append(j++ > 0 ? "," : "").append("{\"e\":")
-                                        .append(stackHost(stack.get(stack.size() - 1 - at)))
-                                        .append(",\"ns\":\"stack\",\"at\":").append(at).append('}');
-                            }
-                        }
-                    }
-                    sb.append(']');
+                if (sa != null) {
+                    List<Object> parts = new ArrayList<>();
+                    V2Stack.parts(g, parts, sa);
+                    V2Frame.write(g, sb, parts);
                 }
                 sb.append('}');
             }
@@ -299,9 +300,7 @@ final class V2Snap {
         }
         if (fdPublic) {
             faceDown(sb, c);
-        } else if (!fd && !hidden && (changed(c) || c.getName().isEmpty())) {
-            // a face-up card an effect changed (version 6, point 4, O-196), or one with no name and so no row
-            // of the card table, such as a copy of a face-down creature
+        } else if (!fd && !hidden && ownWords(c)) {
             faceDown(sb, c);
         }
         if (!hidden) {
@@ -310,9 +309,12 @@ final class V2Snap {
         Card attachedTo = c.getAttachedTo();
         if (attachedTo != null) {
             sb.append(",\"att\":").append(attachedTo.getId());
+        } else if (c.getPlayerAttachedTo() != null) {
+            sb.append(",\"attp\":").append(players.indexOf(c.getPlayerAttachedTo()));
         }
         if (!hidden) {
             choices(sb, c, players, know);
+            V2Marks.write(sb, c, z, fd, players, know);
         }
         String atkRef = atk.get(c.getId());
         if (atkRef != null) {
@@ -356,6 +358,84 @@ final class V2Snap {
         list(sb, "ty", types(c.getType()));
         list(sb, "col", colours(c.getColor()));
         list(sb, "kw", keywords(c.getKeywords()));
+    }
+
+    /**
+     * Whether a face-up card is written with its own `ty`, `col` and `kw` (interface version 7, point 1). A reader has
+     * a row for a card's printed front face and for nothing else, so whatever is not that face says what it is: a
+     * token, a copy, a card with another face up, a card with a set of characteristics laid over it (a mutated
+     * permanent, a prototyped spell), one with no name, and one an effect has changed.
+     */
+    static boolean ownWords(Card c) {
+        return c.isToken() || c.isTokenCard() || c.isEmblem() || V2Know.copyOrClone(c)
+                || c.getCurrentStateName() != forge.card.CardStateName.Original || V2Know.otherState(c)
+                || c.getName().isEmpty() || changed(c);
+    }
+
+    /** The floating mana with a restriction or a rider (interface version 7, point 9), alike units together, in the
+     *  order of the pool's keys and then of the text. */
+    private static void tiedMana(StringBuilder sb, Player p) {
+        Map<String, Integer> alike = new java.util.TreeMap<>();     // the key's place, then the text
+        for (forge.game.mana.Mana m : p.getManaPool()) {
+            String r = tie(m.getManaAbility());
+            if (!r.isEmpty()) {
+                alike.merge(manaKey(m.getColor()) + r, 1, Integer::sum);
+            }
+        }
+        if (alike.isEmpty()) {
+            return;
+        }
+        sb.append(",\"manar\":[");
+        int i = 0;
+        for (Map.Entry<String, Integer> e : alike.entrySet()) {
+            sb.append(i++ > 0 ? "," : "").append("{\"m\":\"").append(MANA_KEYS[e.getKey().charAt(0) - '0'])
+                    .append("\",\"n\":").append(e.getValue()).append(",\"r\":").append(Obs.q(e.getKey().substring(1)))
+                    .append('}');
+        }
+        sb.append(']');
+    }
+
+    /** What a unit of mana is tied to, as the engine writes it: where it may be spent, then what spending it does.
+     *  Empty for mana that is tied to nothing. */
+    private static String tie(forge.game.spellability.AbilityManaPart mp) {
+        if (mp == null) {
+            return "";
+        }
+        List<String> out = new ArrayList<>();
+        for (String s : new String[] {mp.getManaRestrictions(), mp.getExtraManaRestriction()}) {
+            if (s != null && !s.isEmpty()) {
+                out.add(s);
+            }
+        }
+        if (mp.isCannotCounterPaidWith()) {
+            out.add("AddsNoCounter");
+        }
+        if (mp.getKeywords() != null && !mp.getKeywords().isEmpty()) {
+            out.add("AddsKeywords:" + mp.getKeywords());
+        }
+        if (mp.addsCounters(null)) {
+            out.add("AddsCounters");
+        }
+        if (mp.getTriggersWhenSpent()) {
+            out.add("TriggersWhenSpent");
+        }
+        if (mp.isPersistentMana()) {
+            out.add("PersistentMana");
+        }
+        if (mp.isCombatMana()) {
+            out.add("CombatMana");
+        }
+        return V2Know.ENGINE_ID.matcher(String.join("|", out)).replaceAll("");
+    }
+
+    /** The place of a colour of mana among the pool's keys; colourless where it is none of them. */
+    static int manaKey(byte colour) {
+        for (int i = 0; i < forge.card.mana.ManaAtom.MANATYPES.length; i++) {
+            if (forge.card.mana.ManaAtom.MANATYPES[i] == colour) {
+                return i;
+            }
+        }
+        return MANA_KEYS.length - 1;
     }
 
     /**

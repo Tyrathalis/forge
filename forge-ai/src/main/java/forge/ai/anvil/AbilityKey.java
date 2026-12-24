@@ -128,10 +128,9 @@ public final class AbilityKey {
         } catch (Exception ignored) {
         }
         int link = 0;
-        final boolean modal = unchosen && sa.getApi() == forge.game.ability.ApiType.Charm;
         for (SpellAbility s = sa; s != null && link < 24; s = s.getSubAbility(), link++) {
-            if (modal && s != sa && s.hasSVar("CharmOrder")) {
-                continue;
+            if (unchosen && s != sa && s.hasSVar("CharmOrder")) {
+                break;      // the engine chains the chosen modes, each with its own parts, at the end
             }
             sb.append(link == 0 ? "A:" : "  A:");
             if (s.getApi() != null) {

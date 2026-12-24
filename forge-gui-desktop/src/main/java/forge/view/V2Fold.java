@@ -18,6 +18,10 @@ import forge.game.player.Player;
  * draws), of the heuristics' memory, of the id counters and of the static counters. It reads and changes nothing.
  */
 final class V2Fold {
+    /** Writes the static counters by name: which are read grows with the classes an undo has walked, so two arms are
+     *  compared on the names both hold. */
+    private static final boolean RAW = Boolean.getBoolean("anvil.v2.fold.raw");
+
     private static final String DIR = System.getProperty("anvil.v2.fold");
     private static PrintWriter out;
     private static Game game;
@@ -69,6 +73,7 @@ final class V2Fold {
         out.println(d.get(0) + " | " + Integer.toHexString(d.hashCode()) + " "
                 + Integer.toHexString(memory.toString().hashCode()) + " "
                 + Integer.toHexString(ForkUndoMeasure.PerGame.idCounters().hashCode()) + " "
-                + Integer.toHexString(AnvilUndo.staticsText().hashCode()));
+                + (RAW ? AnvilUndo.staticsText().replace(' ', ';')
+                        : Integer.toHexString(AnvilUndo.staticsText().hashCode())));
     }
 }

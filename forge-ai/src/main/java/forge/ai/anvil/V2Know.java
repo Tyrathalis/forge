@@ -47,9 +47,49 @@ final class V2Know {
     };
     private static final int TOP = 0, BOTTOM = 1, MIDDLE = 2;
 
+    /** A part of a held event that is written once the tracker has caught up with the moment of the event. */
+    interface Late {
+        void write(StringBuilder sb, V2Know k);
+    }
+
+    /** A card a held event names, with the name it showed when the event was posted (null: the tracker had not met
+     *  it) and with more fields inside the reference's braces. */
+    static final class Ref implements Late {
+        final int id;
+        final String name;
+        final Object more;      // a String or a Late, each beginning with a comma; null: none
+
+        Ref(int id, String name, Object more) {
+            this.id = id;
+            this.name = name;
+            this.more = more;
+        }
+
+        String more(V2Know k) {
+            if (!(more instanceof Late)) {
+                return (String) more;
+            }
+            final StringBuilder sb = new StringBuilder();
+            ((Late) more).write(sb, k);
+            return sb.toString();
+        }
+
+        @Override
+        public void write(StringBuilder sb, V2Know k) {
+            k.ref(sb, id, name, more(k));
+        }
+
+        /** What a member of a collection with no order of its own is put in order by (V2Bus). */
+        @Override
+        public String toString() {
+            return id + String.valueOf(more);
+        }
+    }
+
     static final class K {
         final int id;
-        String name;
+        String name;           // its name when it was first met: what its owner's deck calls it
+        String now;            // the name it shows now, or showed when it was last in a zone (nameOf)
         int owner = -1;
         boolean deck;          // a card of its owner's deck (never a token or a copy)
         boolean seen;          // it has stood in a walked zone
@@ -63,9 +103,17 @@ final class V2Know {
         int ctrl = -1;
         boolean fd;
         Card card;
+        long stamp = -1;       // the engine's time stamp of the object it was then: a new one at each change of zone
         // where resolve has brought it
         ZoneType rzone;
         int rzowner = -1;
+        /** The public zone it left for no zone at all: a token that ceased to exist, a card between two zones. The
+         *  seats that knew it still do, since nothing hid it. Null while it stands in a zone. */
+        ZoneType goneFrom;
+        boolean away;           // and a frame has shown the game without it since: what comes back is a new object
+        /** What the seats knew of it as it left a public zone for a library; null before it ever did. */
+        Past past;
+        boolean pastMove;       // `past` is of its last move, and its library has not been shuffled since
 
         K(int id, int seats) {
             this.id = id;
@@ -73,9 +121,37 @@ final class V2Know {
         }
     }
 
+    /**
+     * A public object that was put into a library (interface version 7, point 3): what the seats knew of it as it
+     * left. The library hides the card from then on, but which card was put there was seen by all. It is read for
+     * the events of that move, and for a cause that names that very object by the engine's time stamp, and never for
+     * the card as it is after. A reference written from it always carries `sg`, so that a reader does not take the
+     * object that left for the hidden card it has become. It is never changed once made.
+     */
+    private static final class Past {
+        String name;
+        int tracked;
+        int knows;
+        int[] sg;
+        long left;      // the stamp of the object that left
+        long put;       // and of the card it was in the library
+    }
+
+    /** The cards a seat has chosen out of a library that the resolving ability puts back in a known place after a
+     *  shuffle (interface version 7, point 3). */
+    private static final class Placing {
+        int seat;
+        Set<Integer> ids;
+        SpellAbility by;
+    }
+
     private static final class Item {
         // a move
         K k;
+        String fromName;            // the name it showed in the place it left
+        String toName;              // and in the place it came to; null: it came to none
+        long fromStamp, toStamp;    // the engine's stamps of the object that left and of the one that arrived
+        int placer = -1;            // the seat that chose this card for the place it took in the library
         ZoneType fromZone, toZone;
         int fromOwner, toOwner;
         boolean fromFd;
@@ -85,6 +161,7 @@ final class V2Know {
         int arranger = -1;          // the seat that chose the place, if one did
         // cards of one library that changed places among themselves
         List<K> window;
+        K placed;                   // the one card of the window that moved, where `placer` chose it
         // a shuffle
         int shuffled = -1;
         // a showing
@@ -101,6 +178,8 @@ final class V2Know {
     private final int all;
     private final Map<Integer, K> cards = new HashMap<>();
     private final List<Item> queue = new ArrayList<>();
+    /** The names of the cards whose moves the held zone events are of, as each arrived. */
+    private final Map<Integer, String> arrived = new HashMap<>();
     private final List<List<Integer>> libMirror = new ArrayList<>();
     /** [seat][owner]: name to the most copies the seat has had placed at one time. */
     private final List<List<Map<String, Integer>>> most = new ArrayList<>();
@@ -108,6 +187,7 @@ final class V2Know {
     private final int[] deckSize;
     private boolean deckRead;
     private int arranger = -1;
+    private Placing placing;
     /** Counted for the end record. */
     int lostShuffle, lostHand, lostLibrary, lostArranged, lostMixed, limbo, moves;
 
@@ -137,11 +217,18 @@ final class V2Know {
         int[] deckSize;
         boolean deckRead;
         int arranger;
+        Placing placing;        // never changed once it is set
     }
 
     private static K copy(K k) {
         K c = new K(k.id, k.sg.length);
         c.name = k.name;
+        c.now = k.now;
+        c.stamp = k.stamp;
+        c.goneFrom = k.goneFrom;
+        c.away = k.away;
+        c.past = k.past;
+        c.pastMove = k.pastMove;
         c.owner = k.owner;
         c.deck = k.deck;
         c.seen = k.seen;
@@ -194,6 +281,7 @@ final class V2Know {
         sv.deckSize = deckSize.clone();
         sv.deckRead = deckRead;
         sv.arranger = arranger;
+        sv.placing = placing;
         return sv;
     }
 
@@ -205,6 +293,7 @@ final class V2Know {
         System.arraycopy(sv.deckSize, 0, deckSize, 0, deckSize.length);
         deckRead = sv.deckRead;
         arranger = sv.arranger;
+        placing = sv.placing;   // a recorded seat's replay marks the game while an ability resolves
     }
 
     int seatOf(Player p) {
@@ -278,24 +367,40 @@ final class V2Know {
         return all;
     }
 
-    /** A card's name. The engine names an effect, an adventure and the like after its source with the
-     *  source's engine id in brackets ("Siphon Insight (177)'s Effect"), and a static effect after the id of the
-     *  ability that made it ("Static Effect #5548", GameAction), which counts every ability the process has made
-     *  and so differs between two launches of one game; no name written holds either. */
+    /**
+     * A card's name, the one name every record gives it (interface version 7, point 1): the name of the face that is
+     * up. A transformed card, an adventure on the stack and a Room with one door open show their face's name; a copy
+     * shows the copied one. The engine names an effect, an adventure and the like after its source with the
+     * source's engine id in brackets ("Siphon Insight (177)'s Effect"), and a static effect after the id of the
+     * ability that made it ("Static Effect #5548", GameAction), which counts every ability the process has made
+     * and so differs between two launches of one game; no name written holds either.
+     *
+     * <p>A face-down card's is its own, which only a seat that knows the card is given. A Room with no door open has
+     * no name by rule, and its card is still in plain sight: it is given its card's.
+     */
     static String nameOf(Card c) {
-        // a copy of a face-down object copies its face-down characteristics and has no name (rule 708.2b; the
-        // copy's paper card is the original's, which the copy does not show): interface version 6, point 4
-        if (copyOrClone(c) && c.getName().isEmpty()) {
-            return "";
-        }
-        // a face-up copy or clone is what it copies, or what an effect has since named it (Witness Protection on a
-        // copy of a face-down card): its paper card is the card it was made from, which can be hidden (Neon's
-        // review of the build, N1 and N3)
+        final forge.card.CardStateName face = c.getCurrentStateName();
+        final String n;
         if (copyOrClone(c)) {
-            return ENGINE_ID.matcher(c.getName()).replaceAll("");
+            // what it copies, or what an effect has since named it (Witness Protection on a copy of a face-down
+            // card): its paper card is the card it was made from, which can be hidden (Neon's review of the build of
+            // version 6, N1 and N3). A copy of a face-down object copies its face-down characteristics and has no
+            // name (rule 708.2b): interface version 6, point 4
+            n = c.getName();
+        } else if (!c.isFaceDown() && face != forge.card.CardStateName.EmptyRoom
+                && (face != forge.card.CardStateName.Original || otherState(c))) {
+            n = c.getCurrentState().getName();
+        } else {
+            n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
         }
-        String n = c.getPaperCard() != null ? c.getPaperCard().getName() : c.getName();
-        return n == null ? null : ENGINE_ID.matcher(n).replaceAll("");
+        // the pattern is matched only where it can match: the tracker reads every card's name at every event
+        return n == null || n.indexOf('(') < 0 && n.indexOf('#') < 0 ? n : ENGINE_ID.matcher(n).replaceAll("");
+    }
+
+    /** Whether a card's present characteristics are not the ones it was printed with but a set an effect laid over
+     *  them: a mutated permanent's, a prototyped spell's. Not of a face-down card. */
+    static boolean otherState(Card c) {
+        return c.getCurrentState() != c.getOriginalState(c.getCurrentStateName());
     }
 
     /** A face-up copy of a spell or a permanent, or a card that copies another (Clone). */
@@ -358,12 +463,12 @@ final class V2Know {
                 continue;
             }
             if (loc == null) {
-                found.add(move(k, null, -1, libs, random));
+                found.add(move(k, null, null, -1, libs, random));
             } else if (k.zone != loc[0] || k.zowner != (Integer) loc[1]) {
                 if (k.zone == null && k.seen && k.deck) {
                     limbo++;
                 }
-                found.add(move(k, (ZoneType) loc[0], (Integer) loc[1], libs, random));
+                found.add(move(k, (Card) loc[3], (ZoneType) loc[0], (Integer) loc[1], libs, random));
             }
         }
         for (Map.Entry<Integer, Object[]> e : now.entrySet()) {
@@ -371,9 +476,10 @@ final class V2Know {
                 Card c = (Card) e.getValue()[3];
                 K k = new K(c.getId(), n);
                 k.name = nameOf(c);
+                k.now = k.name;
                 k.owner = seatOf(c.getOwner());
                 cards.put(k.id, k);
-                found.add(move(k, (ZoneType) e.getValue()[0], (Integer) e.getValue()[1], libs, random));
+                found.add(move(k, c, (ZoneType) e.getValue()[0], (Integer) e.getValue()[1], libs, random));
             }
         }
         found.sort((a, b) -> a.k.id - b.k.id);
@@ -405,6 +511,13 @@ final class V2Know {
             }
             it.arranger = arranger;
             it.random = random;
+            for (K k : it.window) {
+                if (placer(k.id, random) >= 0 && lifted(a, b, k.id)) {
+                    it.placed = k;
+                    it.placer = placing.seat;
+                    break;
+                }
+            }
             queue.add(it);
         }
         // the mirror takes the game's state
@@ -421,6 +534,8 @@ final class V2Know {
                 k.zowner = (Integer) loc[1];
                 k.index = (Integer) loc[2];
                 k.card = (Card) loc[3];
+                k.now = nameOf(k.card);
+                k.stamp = k.card.getGameTimestamp();
                 k.seen = true;
                 // a play effect turns a face-down exiled card face up while its controller decides, and down again
                 // if it is not played (PlayEffect): the moment discloses it to no seat (interface version 6, point 4)
@@ -439,13 +554,79 @@ final class V2Know {
         }
     }
 
-    private Item move(K k, ZoneType to, int toOwner, List<List<Integer>> libs, boolean random) {
+    /** The engine puts these cards, which a seat chose out of a library, back into it once it has been shuffled. */
+    void placing(int seat, Iterable<Card> chosen) {
+        final SpellAbility by = resolving();
+        final Placing p = new Placing();
+        p.seat = seat;
+        p.by = by;
+        p.ids = new HashSet<>();
+        if (placing != null && placing.by == by && placing.seat == seat) {
+            p.ids.addAll(placing.ids);      // the engine asks for several cards one at a time
+        }
+        placing = null;
+        for (Card c : chosen) {
+            if (c != null) {
+                p.ids.add(c.getId());
+            }
+        }
+        if (by != null && !p.ids.isEmpty()) {
+            placing = p;
+        }
+    }
+
+    /** The engine has moved a card within its library. Where a seat chose it for that place, it knows where it is, also
+     *  where the shuffle had happened to leave the card there and no order changed. */
+    void placed(int id) {
+        final K k = cards.get(id);
+        final int seat = k == null || k.zone != ZoneType.Library ? -1 : placer(id, randomOrder());
+        if (seat >= 0) {
+            final Item it = new Item();
+            it.window = List.of();
+            it.placed = k;
+            it.placer = seat;
+            queue.add(it);
+        }
+    }
+
+    /** The ability that is resolving; null where none is. */
+    private SpellAbility resolving() {
+        try {
+            return g.getStack().isResolving() ? g.getStack().peekAbility() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The seat that chose this card for the place the resolving ability puts it in, -1 where none did. Of several
+     *  cards the seat knows the places only if it was asked their order. */
+    private int placer(int id, boolean random) {
+        if (placing == null || random || !placing.ids.contains(id) || placing.by != resolving()) {
+            return -1;
+        }
+        return placing.ids.size() == 1 || arranger == placing.seat ? placing.seat : -1;
+    }
+
+    /** Whether one library order is the other with the one card moved, and nothing else. */
+    private static boolean lifted(List<Integer> a, List<Integer> b, int id) {
+        final List<Integer> x = new ArrayList<>(a);
+        final List<Integer> y = new ArrayList<>(b);
+        x.remove((Integer) id);
+        y.remove((Integer) id);
+        return x.equals(y);
+    }
+
+    private Item move(K k, Card there, ZoneType to, int toOwner, List<List<Integer>> libs, boolean random) {
         Item it = new Item();
         it.mixed = mixedNow;
         it.k = k;
         it.fromZone = k.zone;
         it.fromOwner = k.zowner;
         it.fromFd = k.fd;
+        it.fromName = k.now;
+        it.toName = there == null ? null : nameOf(there);
+        it.fromStamp = k.stamp;
+        it.toStamp = there == null ? -1 : there.getGameTimestamp();
         it.toZone = to;
         it.toOwner = toOwner;
         it.random = random;
@@ -459,6 +640,7 @@ final class V2Know {
         if (to == ZoneType.Library) {
             List<Integer> nowLib = libs.get(toOwner);
             it.inClass = edge(nowLib, nowLib.indexOf(k.id), libMirror.get(toOwner));
+            it.placer = placer(k.id, random);
         }
         return it;
     }
@@ -637,10 +819,12 @@ final class V2Know {
                     V2Frame.writeEvent(z.ev, this);
                 }
                 zoneEvents.clear();
+                arrived.clear();
                 V2Frame.writeEvent(it.ev, this);
             } else if (it.shuffled >= 0) {
                 for (K k : cards.values()) {
                     if (k.rzone == ZoneType.Library && k.rzowner == it.shuffled) {
+                        k.pastMove = false;
                         for (int s = 0; s < n; s++) {
                             if (lose(k, s)) {
                                 lostShuffle++;
@@ -652,6 +836,10 @@ final class V2Know {
                 shown(it);
             } else if (it.window != null) {
                 for (int s = 0; s < n; s++) {
+                    if (s == it.placer) {
+                        know(it.placed, s);     // it chose the card, and the effect says where it went
+                        continue;               // the others kept their order
+                    }
                     if (s == it.arranger && !it.random) {
                         continue;       // it chose the places
                     }
@@ -676,9 +864,15 @@ final class V2Know {
         for (Item z : zoneEvents) {
             V2Frame.writeEvent(z.ev, this);
         }
+        arrived.clear();
         queue.clear();
         poll();
         count();
+    }
+
+    private static void know(K k, int s) {
+        k.tracked |= 1 << s;
+        k.knows |= 1 << s;
     }
 
     private boolean lose(K k, int s) {
@@ -721,7 +915,32 @@ final class V2Know {
 
     private void moved(Item it, boolean fdThere, int ctrlThere) {
         K k = it.k;
-        ZoneType a = it.fromZone, b = it.toZone;
+        if (it.toName != null) {
+            arrived.put(k.id, it.toName);
+        }
+        if (it.fromZone == null && k.away) {
+            for (int s = 0; s < n; s++) {
+                lose(k, s);         // the monarch's effect: gone, and put in the command zone again later
+            }
+            k.goneFrom = null;
+        }
+        k.away = false;
+        // a card that stood in no zone for a moment comes from the public zone it left
+        ZoneType a = it.fromZone == null ? k.goneFrom : it.fromZone, b = it.toZone;
+        k.goneFrom = b == null && pub(a) ? a : null;
+        if (pub(a) && b == ZoneType.Library) {
+            Past p = new Past();
+            p.name = it.fromName;
+            p.tracked = k.tracked;
+            p.knows = k.knows;
+            p.sg = k.sg.clone();
+            p.left = it.fromStamp;
+            p.put = it.toStamp;
+            k.past = p;
+            k.pastMove = true;
+        } else {
+            k.pastMove = false;
+        }
         for (int s = 0; s < n; s++) {
             int bit = 1 << s;
             boolean t = (k.tracked & bit) != 0;
@@ -748,7 +967,9 @@ final class V2Know {
             }
             // what it does to the card itself
             if (b == null) {
-                lose(k, s);
+                if (!pub(a)) {
+                    lose(k, s);
+                }   // else a token that ceased to exist: the seat saw which one it was
             } else if (pub(b)) {
                 // cards shuffled face down before they enter keep no link to what they were (point 4)
                 boolean link = t && (pub(a) || face) && !(it.mixed && fdThere);
@@ -775,7 +996,9 @@ final class V2Know {
             } else {    // into a library
                 boolean chose = a == ZoneType.Hand ? s == it.fromOwner : a != ZoneType.Library || s == it.arranger;
                 boolean keeps = t && kn && chose && !it.random && it.inClass != MIDDLE;
-                if (!keeps) {
+                if (s == it.placer) {
+                    know(k, s);
+                } else if (!keeps) {
                     lose(k, s);
                 }
             }
@@ -828,7 +1051,7 @@ final class V2Know {
             sb.append(",\"see\":[]");
         } else {
             int see = (k.tracked & k.knows) | viewers;
-            sb.append(",\"n\":").append(Obs.q(k.name));
+            sb.append(",\"n\":").append(Obs.q(k.now));
             if (see != all) {
                 seatsField(sb, "see", see);
             }
@@ -908,13 +1131,18 @@ final class V2Know {
      *  point at the card knows it, `see` when not every seat can point at it,
      *  and sg when not zero. `more` is appended inside the braces. */
     void ref(StringBuilder sb, int id, String more) {
+        ref(sb, id, null, more);
+    }
+
+    /** The same with the name the card showed when it was referred to; null: the one it shows now. */
+    void ref(StringBuilder sb, int id, String name, String more) {
         K k = cards.get(id);
         sb.append("{\"e\":").append(id);
         if (k == null) {
             sb.append(",\"see\":[]");
         } else {
             if (k.tracked != 0 && k.knows == k.tracked) {
-                sb.append(",\"n\":").append(Obs.q(k.name));
+                sb.append(",\"n\":").append(Obs.q(name == null ? k.now : name));
             }
             if (k.tracked != all) {
                 seatsField(sb, "see", k.tracked);
@@ -925,6 +1153,57 @@ final class V2Know {
             sb.append(more);
         }
         sb.append('}');
+    }
+
+    /** A reference in the event of a move, or to an object a trigger was caused by. Where the object was public and
+     *  has since been put into a library, it is written as it was known when it left ({@link Past}): `stamp` is the
+     *  object's, or -1 for the move's own event. */
+    void refPast(StringBuilder sb, int id, long stamp, String name, String more) {
+        K k = cards.get(id);
+        Past p = k == null ? null : k.past;
+        boolean that = p != null && (stamp < 0 ? k.pastMove : stamp == p.left || stamp == p.put);
+        if (!that || (p.tracked & ~k.tracked) == 0 && (p.knows & ~k.knows) == 0) {
+            ref(sb, id, name, more);
+            return;
+        }
+        sb.append("{\"e\":").append(id);
+        if (p.tracked != 0 && p.knows == p.tracked) {
+            sb.append(",\"n\":").append(Obs.q(p.name));
+        }
+        if (p.tracked != all) {
+            seatsField(sb, "see", p.tracked);
+        }
+        sb.append(",\"sg\":").append(java.util.Arrays.toString(p.sg).replace(" ", ""));
+        if (more != null) {
+            sb.append(more);
+        }
+        sb.append('}');
+    }
+
+    /** The frame shows the game as it stands: a card that is in no zone now is seen to be gone. */
+    void observed() {
+        for (K k : cards.values()) {
+            if (k.zone == null && k.goneFrom != null) {
+                k.away = true;
+            }
+        }
+    }
+
+    /** Whether the card stands in a zone the frame shows. */
+    boolean stands(int id) {
+        K k = cards.get(id);
+        return k != null && k.zone != null;
+    }
+
+    /** The name the card of a held zone event had when it arrived; null: no move of it was seen. */
+    String arrived(int id) {
+        return arrived.get(id);
+    }
+
+    /** The name a card shows as the game stands; null for one the tracker has not met. */
+    String now(int id) {
+        K k = cards.get(id);
+        return k == null ? null : k.now;
     }
 
     void sg(StringBuilder sb, K k) {

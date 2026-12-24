@@ -416,7 +416,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.mulliganKeepHand(firstPlayer, cardsToReturn);
         }
-        return asks.mulliganKeepHand(() -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
+        return asks.mulliganKeepHand(firstPlayer, () -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
     }
 
     @Override
@@ -425,7 +425,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
-        final boolean yes = asks.confirmAction(sa, mode,
+        final boolean yes = asks.confirmAction(sa, mode, cardToShow,
                 () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
         if (yes && sa != null && sa.getApi() == ApiType.Play && V2Tape.on(getGame()) == null) {
             playAgreed = sa;
@@ -463,7 +463,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.confirmReplacementEffect(replacementEffect, effectSA, affected, question);
         }
-        return asks.confirmReplacementEffect(effectSA,
+        return asks.confirmReplacementEffect(effectSA, affected,
                 () -> super.confirmReplacementEffect(replacementEffect, effectSA, affected, question));
     }
 
@@ -478,7 +478,7 @@ public class V2Recorder extends CensusPlayerController {
                     : "cannot_pay:payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)");
             return stock.getAsBoolean();        // no choice, and no ask (interface version 7, point 7)
         }
-        final BooleanSupplier written = () -> asks.payCostToPreventEffect(sa, stock);
+        final BooleanSupplier written = () -> asks.payCostToPreventEffect(sa, allPayers, stock);
         return !roads() ? written.getAsBoolean() : effect("unless", sa, written, written,
                 c -> c.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
     }
@@ -544,7 +544,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseNumber(sa, title, options, relatedPlayer);
         }
-        return asks.chooseNumber(sa, options, () -> super.chooseNumber(sa, title, options, relatedPlayer));
+        return asks.chooseNumber(sa, options, relatedPlayer, () -> super.chooseNumber(sa, title, options, relatedPlayer));
     }
 
     @Override
@@ -570,7 +570,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
         }
-        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional,
+        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional, targetedPlayer,
                 () -> super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer,
                         params));
     }
@@ -582,7 +582,7 @@ public class V2Recorder extends CensusPlayerController {
             return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                     isOptional, decider);
         }
-        return asks.chooseSingleCardForZoneChange(sa, fetchList, delayedReveal, isOptional,
+        return asks.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, isOptional,
                 () -> super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                         isOptional, decider));
     }
@@ -686,7 +686,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
         }
-        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa,
+        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, targetedPlayer,
                 () -> super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params));
     }
 
@@ -706,7 +706,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal);
         }
-        return asks.chooseCardsToDiscardFrom(sa, validCards, min, max, delayedReveal,
+        return asks.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal,
                 () -> super.chooseCardsToDiscardFrom(p, sa, validCards, min, max, delayedReveal));
     }
 
@@ -762,7 +762,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseKeywordForPump(options, sa, prompt, tgtCard);
         }
-        return asks.chooseKeywordForPump(options, sa, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
+        return asks.chooseKeywordForPump(options, sa, tgtCard, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
     // the asks of points 5 and 8, which the recorded seat writes as v2's seat asks them (Neon's review of the
@@ -887,7 +887,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.orderMoveToZoneList(cards, destinationZone, source);
         }
-        return asks.orderMoveToZoneList(cards, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
+        return asks.orderMoveToZoneList(cards, destinationZone, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
     }
 
     @Override
