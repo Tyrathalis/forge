@@ -1274,6 +1274,179 @@ public class V2ViewTest extends V2SeatFixture {
         hasNot(dec, "\"detained\"");
     }
 
+    @Test
+    public void anEffectIsLinkedToWhatItIsAbout() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", oppOf(game));
+        ready("Hill Giant", oppOf(game));
+        final Card dodge = addCardToZone("Artful Dodge", p, ZoneType.Hand);
+        addCard("Island", p);
+        final Script script = new Script().play(dodge);
+        script.on("chooseTargetsFor", null, a -> picks(a, e(bear)));
+        play(game, p, script);
+        final Card effect = effect(p);
+        has(entity(V2Frame.snapshot(game), effect), "\"link\":[{\"e\":" + bear.getId() + ",\"n\":\"Grizzly Bears\"}]");
+        // a card it remembers that is in a hand now is not named by it
+        game.getAction().moveToHand(bear, null);
+        for (final Card c : p.getCardsIn(ZoneType.Command)) {
+            hasNot(entity(V2Frame.snapshot(game), c), "\"link\"");
+        }
+    }
+
+    private static Card effect(final Player p) {
+        for (final Card c : p.getCardsIn(ZoneType.Command)) {
+            if (c.isImmutable()) {
+                return c;
+            }
+        }
+        throw new AssertionError(state(p.getGame()));
+    }
+
+    @Test
+    public void anEffectIsLinkedToThePlayerItIsAimedAt() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card spell = addCardToZone("Exhaustion", p, ZoneType.Hand);
+        addCards("Island", 3, p);
+        final Script script = new Script().play(spell);
+        final String dec = play(game, p, script);
+        has(entity(dec, effect(p)), "\"link\":[{\"pi\":0}]");
+    }
+
+    @Test
+    public void aReplacementsCardIsShownToTheSeatThatIsAsked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Player opp = oppOf(game);
+        ready("Opposition Agent", opp);
+        fillLibrary(p, 5);
+        final Card vents = addCardToZone("Steam Vents", p, ZoneType.Library);
+        final Card tarn = addCard("Scalding Tarn", p);
+        play(game, p, new Script().play(tarn));
+        final List<Dec> l = decs("chooseSingleReplacementEffect", null);
+        AssertJUnit.assertFalse(dumpDecs(), l.isEmpty());
+        V2Frame.flush();
+        String ask = "";
+        for (final String r : records("dec")) {
+            ask = r.contains("chooseSingleReplacementEffect") ? r : ask;
+        }
+        has(ask, "\"e\":" + vents.getId());
+        final String c = entity(ask.substring(ask.indexOf(",\"obs\":")), vents);
+        AssertJUnit.assertTrue(c, !c.contains("\"vis\"") || Pattern.compile("\"vis\":\\[(0,)?1\\]").matcher(c).find());
+    }
+
+    @Test
+    public void whatAPlayerCastAndDrewThisTurnIsShown() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final int me = game.getRegisteredPlayers().indexOf(p);
+        fillLibrary(p, 5);
+        final Card c = addCardToZone("Divination", p, ZoneType.Hand);
+        addCards("Island", 3, p);
+        sit(game, p, new Script().play(c));
+        frame(game);
+        for (final String key : new String[] {"\"cast\"", "\"drawn\""}) {
+            hasNot(field(V2Frame.snapshot(game), "players"), key);
+        }
+        round(game);
+        resolve(game);
+        final String dec = V2Frame.snapshot(game);
+        has(player(dec, me), "\"cast\":1,\"drawn\":2");
+        hasNot(player(dec, 1 - me), "\"cast\"");
+        hasNot(player(dec, 1 - me), "\"drawn\"");
+    }
+
+    @Test
+    public void aCopyAShieldAndAKickAreMarked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", oppOf(game));
+        final Card clone = addCardToZone("Clone", p, ZoneType.Hand);
+        final Card bones = ready("Drudge Skeletons", p);
+        final Card lancer = addCardToZone("Benalish Lancer", p, ZoneType.Hand);
+        addCards("Island", 4, p);
+        addCards("Plains", 6, p);
+        addCards("Swamp", 2, p);
+        final Script script = new Script().play(clone).play(lancer, "Kicker").play(bones).play(bones);
+        script.on("confirm", null, a -> List.of(1));
+        script.on("choose", null, a -> has(a.opts, e(bear)) ? picks(a, e(bear)) : null);
+        play(game, p, script);
+        for (int i = 0; i < 4; i++) {
+            round(game);
+            resolve(game);
+        }
+        final String dec = V2Frame.snapshot(game);
+        AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Battlefield, zone(game, lancer));
+        has(entity(dec, clone), "\"cp\":1");
+        hasNot(entity(dec, bear), "\"cp\"");
+        has(entity(dec, bones), "\"shield\":2");
+        hasNot(entity(dec, bear), "\"shield\"");
+        has(entity(dec, lancer), "\"st\":[\"kicked\"]");
+        // a card that lies face down does not say that it was kicked
+        game.getCardState(lancer).turnFaceDown(true);
+        hasNot(entity(V2Frame.snapshot(game), lancer), "\"st\"");
+    }
+
+    @Test
+    public void anAbilityWhoseUsesAreSpentIsNamed() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card walla = ready("Basking Rootwalla", p);
+        final Card other = ready("Basking Rootwalla", p);
+        final Card ajani = addCard("Ajani Goldmane", p);
+        ajani.setCounters(forge.game.card.CounterEnumType.LOYALTY, 4);
+        final Card duelist = ready("Dusk Legion Duelist", p);
+        final Card growth = addCardToZone("Battlegrowth", p, ZoneType.Hand);
+        fillLibrary(p, 5);
+        addCards("Forest", 3, p);
+        final Script script = new Script().play(walla).play(ajani, "gain 2 life").play(growth);
+        script.on("chooseTargetsFor", null, a -> has(a.opts, e(duelist)) ? picks(a, e(duelist)) : null);
+        play(game, p, script);
+        for (int i = 0; i < 4; i++) {
+            round(game);
+            resolve(game);
+        }
+        final String dec = V2Frame.snapshot(game);
+        final String key = V2Opt.key(game, walla.getSpellAbilities().stream().filter(s -> s.isActivatedAbility())
+                .findFirst().get());
+        AssertJUnit.assertEquals("[\"" + key + "\"]", field(entity(dec, walla), "used"));
+        hasNot(entity(dec, other), "\"used\"");
+        AssertJUnit.assertEquals("three loyalty abilities: " + entity(dec, ajani), 3,
+                field(entity(dec, ajani), "used").split(",").length);
+        // the trigger's key is the one its ability had on the stack
+        final String drew = field(entity(dec, duelist), "used").replaceAll("[\\[\\]\"]", "");
+        boolean cast = false;
+        for (final String l : records("ev")) {
+            cast |= l.contains("\"kind\":\"SpellAbilityCast\"") && l.contains(drew);
+        }
+        AssertJUnit.assertTrue(drew + " was put on the stack", cast);
+        game.getCardState(walla).turnFaceDown(true);
+        hasNot(entity(V2Frame.snapshot(game), walla), "\"used\"");
+        playUntilNextTurn(game);
+        hasNot(V2Frame.snapshot(game), "\"used\"");
+    }
+
+    @Test
+    public void whatBindsAPermanentAndIsNoKeywordIsShown() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card bear = ready("Grizzly Bears", oppOf(game));
+        final Card giant = ready("Hill Giant", oppOf(game));
+        final Card hook = addCardToZone("Kor Hookmaster", p, ZoneType.Hand);
+        addCards("Plains", 3, p);
+        final Script script = new Script().play(hook);
+        script.on("chooseTargetsFor", null, a -> picks(a, e(bear)));
+        play(game, p, script);
+        resolve(game);
+        final String dec = V2Frame.snapshot(game);
+        has(entity(dec, bear), "\"kw\":[\"This card doesn't untap during your next untap step.\"]");
+        hasNot(entity(dec, giant), "\"kw\"");
+        giant.addHiddenExtrinsicKeywords(5L, 0, List.of("CARDNAME can't block."));
+        has(entity(V2Frame.snapshot(game), giant), "\"ty\":[\"Creature\",\"Giant\"],\"col\":[\"R\"],"
+                + "\"kw\":[\"CARDNAME can't block.\"]");
+    }
+
     // ------------------------------------------------------------------
     // point 11: the other callbacks
 

@@ -989,7 +989,14 @@ final class V2Asks {
 
     /** One replacement effect or static ability. Options alike in everything the frame holds are one option. */
     <T extends CardTraitBase> T trait(String cb, String tag, List<T> options0, Supplier<T> stock0) {
-        String obs = obs();
+        // an option names its card, which can be on its way out of a library that another seat searches
+        List<Card> hosts = new ArrayList<>();
+        for (T t : options0) {
+            if (t.getHostCard() != null && !hosts.contains(t.getHostCard())) {
+                hosts.add(t.getHostCard());
+            }
+        }
+        String obs = obs(hosts, null);
         List<T> options = new ArrayList<>(options0);
         Once<T> stock = first(stock0);
         V2Ask a = new V2Ask(cb, "one");
@@ -1184,6 +1191,9 @@ final class V2Asks {
     boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, Card cardToShow, BooleanSupplier stock) {
         V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
         a.q = mode == null ? null : String.valueOf(mode);
+        if (cardToShow != null) {
+            a.obs = obs(List.of(cardToShow), null);     // the engine shows the seat this card with the question
+        }
         return yesNo(given(a, cardToShow), stock);
     }
 
@@ -1206,7 +1216,11 @@ final class V2Asks {
     }
 
     boolean playSaFromPlayEffect(SpellAbility tgtSA, BooleanSupplier stock) {
-        return yesNo(about(V2Ask.yesNo("playSaFromPlayEffect(SpellAbility)"), tgtSA), stock);
+        final V2Ask a = about(V2Ask.yesNo("playSaFromPlayEffect(SpellAbility)"), tgtSA);
+        if (a.host != null) {
+            a.obs = obs(List.of(a.host), null);         // the seat is to play this card
+        }
+        return yesNo(a, stock);
     }
 
     /** `params`: the overload that takes a map of parameters. */
@@ -1430,7 +1444,7 @@ final class V2Asks {
     /** The cards of a hand an effect has its player reveal. */
     CardCollectionView chooseCardsToRevealFromHand(int min, int max, CardCollectionView valid,
             Supplier<CardCollectionView> stock) {
-        String obs = obs();
+        String obs = obs(valid, null);
         int most = Math.min(max, valid.size());
         return cards("chooseCardsToRevealFromHand(int,int,CardCollectionView)", obs, V2Asks.<Card>list(valid),
                 Math.min(min, most), most, null, stock, CardCollection::new);
@@ -1800,7 +1814,7 @@ final class V2Asks {
         Once<CardCollectionView> once = new Once<>(stock);
         List<Card> r = order("orderMoveToZoneList(CardCollectionView,ZoneType,SpellAbility)", null, obs,
                 V2Asks.<Card>list(cards), source, once, destination);
-        V2Frame.arranger(g(), seat(me()));
+        V2Frame.ordered(g(), seat(me()), cards);
         return once.taken() ? once.get() : new CardCollection(r);
     }
 
@@ -1960,7 +1974,7 @@ final class V2Asks {
      *  fewer (interface version 7, point 8). */
     Object vote(SpellAbility sa, List<Object> options, boolean optional, Supplier<Object> stock0) {
         String cb = "vote(SpellAbility,String,List,ListMultimap,Player,boolean)";
-        String obs = obs();
+        String obs = obs(options, null);
         Once<Object> stock = first(stock0);
         V2Ask a = about(new V2Ask(cb, "one"), sa);
         a.obs = obs;

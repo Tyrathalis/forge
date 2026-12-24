@@ -114,6 +114,12 @@ final class V2Snap {
             if (p.getLandsPlayedThisTurn() > 0) {
                 sb.append(",\"lands\":").append(p.getLandsPlayedThisTurn());
             }
+            if (p.getSpellsCastThisTurn() > 0) {
+                sb.append(",\"cast\":").append(p.getSpellsCastThisTurn());
+            }
+            if (p.getNumDrawnThisTurn() > 0) {
+                sb.append(",\"drawn\":").append(p.getNumDrawnThisTurn());
+            }
             limits(sb, p, ph);
             sb.append(",\"hand\":").append(p.getCardsIn(ZoneType.Hand).size())
                     .append(",\"lib\":").append(p.getCardsIn(ZoneType.Library).size());
@@ -361,7 +367,14 @@ final class V2Snap {
         // all three, an empty list included: a card that lost every colour or keyword says so (O-196)
         list(sb, "ty", types(c.getType()));
         list(sb, "col", colours(c.getColor()));
-        list(sb, "kw", keywords(c.getKeywords()));
+        List<String> kw = keywords(c.getKeywords());
+        // and what the engine keeps apart from them, since it is no keyword by rule and binds play as one does
+        // ("CARDNAME can't block.", "This card doesn't untap during your next untap step.")
+        for (String s : c.getHiddenExtrinsicKeywords()) {
+            kw.add(V2Know.ENGINE_ID.matcher(s.startsWith("HIDDEN ") ? s.substring(7) : s).replaceAll(""));
+        }
+        java.util.Collections.sort(kw);
+        list(sb, "kw", kw);
     }
 
     /**
@@ -468,6 +481,9 @@ final class V2Snap {
      */
     static boolean changed(Card c) {
         forge.game.card.CardState st = c.getCurrentState();
+        if (c.getHiddenExtrinsicKeywords().iterator().hasNext()) {
+            return true;
+        }
         if (!types(c.getType()).equals(types(c.getOriginalType()))) {
             return true;
         }

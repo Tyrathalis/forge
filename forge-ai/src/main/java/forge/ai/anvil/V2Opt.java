@@ -196,7 +196,8 @@ final class V2Opt {
         StringBuilder occ = new StringBuilder();
         try {
             StaticAbility mp = sa.getMayPlay();
-            if (mp != null && mp.getHostCard() != null) {
+            // not where the seat cannot point at it: it has gone into a library since it gave the permission
+            if (mp != null && mp.getHostCard() != null && V2Frame.pointable(g, p, mp.getHostCard().getId())) {
                 occ.append(",\"perm\":{\"e\":").append(mp.getHostCard().getId()).append('}');
             }
             List<Object> how = new ArrayList<>();
