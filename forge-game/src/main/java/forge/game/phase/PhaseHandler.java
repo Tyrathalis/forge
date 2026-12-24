@@ -1497,6 +1497,18 @@ public class PhaseHandler implements IHasForgeLog {
         this.combat = combat;
     }
 
+    /** The extra turns a player is to take, whoever takes one before or between them. It changes nothing. */
+    public int countExtraTurns(final Player p) {
+        int count = 0;
+        // the first element is the normal turn the order goes back to
+        for (int i = 1; i < extraTurns.size(); i++) {
+            if (extraTurns.get(i).getPlayer().equals(p)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /**
      * returns the continuous extra turn count
      * @param p

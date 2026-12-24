@@ -1101,6 +1101,160 @@ public class V2ViewTest extends V2SeatFixture {
     }
 
     // ------------------------------------------------------------------
+    // the limits and turns of a player, and the choices made as a permanent entered
+
+    /** A seat's own fields in an observation. */
+    private static String player(final String dec, final int seat) {
+        final String all = field(dec, "players");
+        int depth = 0;
+        int at = 0;
+        int from = -1;
+        for (int i = 0; i < all.length(); i++) {
+            final char ch = all.charAt(i);
+            if (ch == '{' && depth++ == 0) {
+                from = i;
+            } else if (ch == '}' && --depth == 0 && at++ == seat) {
+                return all.substring(from, i + 1);
+            }
+        }
+        throw new AssertionError(all);
+    }
+
+    @Test
+    public void aPlayersLimitsAreShownWhereTheyAreNotTheRulesOwn() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final int me = game.getRegisteredPlayers().indexOf(p);
+        String dec = play(game, p, new Script());
+        for (final String key : new String[] {"\"landmax\"", "\"handmax\"", "\"xturns\"", "\"xt\""}) {
+            hasNot(dec, key);
+        }
+        addCard("Exploration", p);
+        addCard("Reliquary Tower", p);
+        addCard("Gnat Miser", p);           // each opponent's maximum hand size is reduced by one
+        game.getAction().checkStateEffects(true);
+        dec = V2Frame.snapshot(game);
+        has(player(dec, me), "\"landmax\":2,\"handmax\":-1");
+        hasNot(player(dec, 1 - me), "\"landmax\"");
+        has(player(dec, 1 - me), "\"handmax\":6");
+        addCard("Fastbond", p);
+        game.getAction().checkStateEffects(true);
+        has(player(V2Frame.snapshot(game), me), "\"landmax\":-1,\"handmax\":-1");
+    }
+
+    @Test
+    public void anExtraTurnIsOwedAndThenIsThePresentOne() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final int me = game.getRegisteredPlayers().indexOf(p);
+        fillLibrary(p, 5);
+        fillLibrary(oppOf(game), 5);
+        final Card warp = addCardToZone("Time Warp", p, ZoneType.Hand);
+        addCards("Island", 5, p);
+        final Script script = new Script().play(warp);
+        script.on("chooseTargetsFor", null, a -> picks(a, "\"pi\":" + me));
+        String dec = play(game, p, script);
+        has(player(dec, me), "\"xturns\":1");
+        hasNot(player(dec, 1 - me), "\"xturns\"");
+        hasNot(field(dec, "glob"), "\"xt\"");
+        // one owed to the other seat after it stands before it in the order, and both are owed
+        game.getPhaseHandler().addExtraTurn(oppOf(game));
+        dec = V2Frame.snapshot(game);
+        has(player(dec, me), "\"xturns\":1");
+        has(player(dec, 1 - me), "\"xturns\":1");
+        playUntilNextTurn(game);
+        dec = V2Frame.snapshot(game);
+        has(field(dec, "glob"), "\"ap\":" + (1 - me) + ",\"xt\":1");
+        hasNot(player(dec, 1 - me), "\"xturns\"");
+        has(player(dec, me), "\"xturns\":1");
+        playUntilNextTurn(game);
+        dec = V2Frame.snapshot(game);
+        has(field(dec, "glob"), "\"ap\":" + me + ",\"xt\":1");
+        hasNot(dec, "\"xturns\"");
+        playUntilNextTurn(game);
+        hasNot(field(V2Frame.snapshot(game), "glob"), "\"xt\"");
+    }
+
+    @Test
+    public void theModeChosenAsACardEnteredIsShown() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card siege = addCardToZone("Outpost Siege", p, ZoneType.Hand);
+        addCards("Mountain", 4, p);
+        final Card bear = ready("Grizzly Bears", p);
+        final String dec = play(game, p, new Script().play(siege));
+        AssertJUnit.assertEquals(state(game), ZoneType.Battlefield, zone(game, siege));
+        final Card now = game.getCardState(siege);
+        AssertJUnit.assertTrue(now.getChosenMode(), List.of("Khans", "Dragons").contains(now.getChosenMode()));
+        has(entity(dec, siege), "\"cho\":{\"mode\":[\"" + now.getChosenMode() + "\"]}");
+        hasNot(entity(dec, bear), "\"cho\"");
+        // not of a card that lies face down, whose mode would say which it is
+        now.turnFaceDown(true);
+        hasNot(entity(V2Frame.snapshot(game), siege), "\"cho\"");
+        now.turnFaceUp(null);
+        has(entity(V2Frame.snapshot(game), siege), "\"mode\"");
+        // nor one the script chooses in secret, which the engine keeps in the same place
+        now.setSVar("Hidden", "DB$ GenericChoice | Choices$ A,B | SetChosenMode$ True | Secretly$ True");
+        hasNot(entity(V2Frame.snapshot(game), siege), "\"mode\"");
+    }
+
+    @Test
+    public void oddOrEvenIsShown() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card gollum = addCardToZone("Gollum, Riddle Master", p, ZoneType.Hand);
+        addCards("Swamp", 2, p);
+        play(game, p, new Script().play(gollum));
+        final Card now = game.getCardState(gollum);
+        AssertJUnit.assertNotNull(state(game), now.getChosenEvenOdd());
+        now.setChosenEvenOdd(forge.game.EvenOdd.Odd);
+        has(entity(V2Frame.snapshot(game), gollum), "\"cho\":{\"parity\":\"odd\"}");
+        now.setChosenEvenOdd(forge.game.EvenOdd.Even);
+        has(entity(V2Frame.snapshot(game), gollum), "\"cho\":{\"parity\":\"even\"}");
+    }
+
+    @Test
+    public void aBattleNamesTheSeatThatProtectsIt() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card battle = addCardToZone("Invasion of Zendikar", p, ZoneType.Hand);
+        addCards("Forest", 4, p);
+        final String dec = play(game, p, new Script().play(battle));
+        AssertJUnit.assertEquals(state(game), ZoneType.Battlefield, zone(game, battle));
+        has(entity(dec, battle), "\"prot\":" + game.getRegisteredPlayers().indexOf(oppOf(game)));
+    }
+
+    @Test
+    public void exertedAndDetainedCreaturesAreMarked() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 5);
+        fillLibrary(oppOf(game), 5);
+        final Card bear = ready("Grizzly Bears", oppOf(game));
+        final Card giant = ready("Hill Giant", p);
+        final Card arrester = addCardToZone("Azorius Arrester", p, ZoneType.Hand);
+        addCards("Plains", 2, p);
+        final Script script = new Script().play(arrester);
+        script.on("chooseTargetsFor", null, a -> picks(a, e(bear)));
+        play(game, p, script);
+        resolve(game);              // the trigger of its entering
+        AssertJUnit.assertTrue(state(game) + script.dump(), game.getCardState(bear).isDetained());
+        String dec = V2Frame.snapshot(game);
+        has(entity(dec, bear), "\"st\":[\"detained\"]");
+        hasNot(entity(dec, giant), "\"st\"");
+        giant.exert();
+        has(entity(V2Frame.snapshot(game), giant), "\"st\":[\"exerted\"]");
+        // still so in the other seat's turn, and over once its own untap step has passed it over
+        playUntilNextTurn(game);
+        has(entity(V2Frame.snapshot(game), giant), "\"st\":[\"exerted\"]");
+        playUntilNextTurn(game);
+        playUntilPhase(game, forge.game.phase.PhaseType.MAIN1);
+        dec = V2Frame.snapshot(game);
+        hasNot(dec, "\"exerted\"");
+        hasNot(dec, "\"detained\"");
+    }
+
+    // ------------------------------------------------------------------
     // point 11: the other callbacks
 
     private String about(final String cb) {
