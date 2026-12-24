@@ -1143,6 +1143,26 @@ public class V2ViewTest extends V2SeatFixture {
     }
 
     @Test
+    public void theLandPlaysOfATurnCountThoseMade() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final int me = game.getRegisteredPlayers().indexOf(p);
+        addCard("Exploration", p);
+        final Card forest = addCardToZone("Forest", p, ZoneType.Hand);
+        final String dec = play(game, p, new Script().play(forest));
+        AssertJUnit.assertEquals(state(game), ZoneType.Battlefield, zone(game, forest));
+        has(player(dec, me), "\"lands\":1,\"landmax\":2");
+        // none at all is written, as is a hand of none
+        p.addMaxLandPlays(-7L, -2);
+        p.setMaxHandSize(0);
+        has(player(V2Frame.snapshot(game), me), "\"lands\":1,\"landmax\":0,\"handmax\":0");
+        // and the rules' own one and seven are not
+        p.addMaxLandPlays(-7L, -1);
+        p.setMaxHandSize(7);
+        hasNot(player(V2Frame.snapshot(game), me), "max");
+    }
+
+    @Test
     public void anExtraTurnIsOwedAndThenIsThePresentOne() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
