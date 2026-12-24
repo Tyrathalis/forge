@@ -87,6 +87,19 @@ final class V2Asks {
         return V2Frame.snapshot(g());
     }
 
+    /** Notes the objects a callback was given that the ask does not otherwise name (interface version 7, point 11);
+     *  a null among them is left out. */
+    static V2Ask given(V2Ask a, Object... objects) {
+        List<Object> l = new ArrayList<>();
+        for (Object o : objects) {
+            if (o != null) {
+                l.add(o);
+            }
+        }
+        a.about = l;
+        return a;
+    }
+
     V2Ask about(V2Ask a, SpellAbility sa) {
         if (sa != null) {
             SpellAbility u = V2Opt.unwrap(sa);
@@ -603,11 +616,17 @@ final class V2Asks {
      *  `canYes` is false the payment cannot be made: the seat has no decision, nothing is asked and the answer
      *  is no. */
     boolean decide(String cb, SpellAbility sa, String need, boolean canYes, BooleanSupplier stock) {
+        return decide(cb, sa, null, need, canYes, stock);
+    }
+
+    /** The same about a subject: the creature whose attack or block is paid for. */
+    boolean decide(String cb, SpellAbility sa, String subj, String need, boolean canYes, BooleanSupplier stock) {
         if (!canYes && !stockAnswers() && !lost()) {
             count("cannot_pay:" + cb);
             return false;
         }
         V2Ask a = about(V2Ask.yesNo(cb), sa);
+        a.subj = subj;
         a.need = need;
         return yesNo(a, stock);
     }
@@ -743,9 +762,9 @@ final class V2Asks {
 
     /** The same as a step of a callback that is several asks, about a subject and judged whole or not. */
     <T> T one(String cb, String step, String subj, boolean whole, String obs, List<T> options,
-            boolean optional, SpellAbility sa, Supplier<T> stock0) {
+            boolean optional, SpellAbility sa, Supplier<T> stock0, Object... given) {
         Once<T> stock = first(stock0);
-        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        V2Ask a = given(about(new V2Ask(cb, "one"), sa), given);
         a.step = step;
         a.subj = subj;
         a.whole = whole;
@@ -774,10 +793,12 @@ final class V2Asks {
 
     /** The same, with what a payment's set pays toward (`need`, a payment ask's list of identities). */
     <T> List<T> set(String cb, String step, String obs, List<T> options, int min, int max, SpellAbility sa,
-            String subj, boolean whole, String need, Supplier<? extends Iterable<? extends T>> stock0) {
+            String subj, boolean whole, String need, Supplier<? extends Iterable<? extends T>> stock0,
+            Object... given) {
         Once<Iterable<? extends T>> stock = first(stock0);
         V2Ask a = about(V2Ask.set(cb, Math.max(0, Math.min(min, options.size())),
                 Math.max(0, Math.min(max, options.size()))), sa);
+        given(a, given);
         a.need = need;
         a.obs = obs;
         a.step = step;
@@ -794,9 +815,9 @@ final class V2Asks {
 
     /** All of a list of cards or players, in an order. */
     <T> List<T> order(String cb, String step, String obs, List<T> options, SpellAbility sa,
-            Supplier<? extends Iterable<? extends T>> stock0) {
+            Supplier<? extends Iterable<? extends T>> stock0, Object... given) {
         Once<Iterable<? extends T>> stock = first(stock0);
-        V2Ask a = about(new V2Ask(cb, "order"), sa);
+        V2Ask a = given(about(new V2Ask(cb, "order"), sa), given);
         a.obs = obs;
         a.step = step;
         if (!entities(a, options)) {
@@ -953,10 +974,10 @@ final class V2Asks {
     }
 
     /** One of a vocabulary the engine publishes: a counter type, a card type. Options of one name are one. */
-    <T> T symbol(String cb, String sp, Collection<T> options, SpellAbility sa, Supplier<T> stock0) {
+    <T> T symbol(String cb, String sp, Collection<T> options, SpellAbility sa, Supplier<T> stock0, Object... given) {
         String obs = obs();
         Once<T> stock = first(stock0);
-        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        V2Ask a = given(about(new V2Ask(cb, "one"), sa), given);
         a.obs = obs;
         List<String> names = new ArrayList<>();
         List<T> firsts = new ArrayList<>();
@@ -1050,23 +1071,24 @@ final class V2Asks {
     // it returns is the stock answer itself where that was taken, and the answerer's picks as the engine's
     // objects otherwise.
 
-    boolean mulliganKeepHand(BooleanSupplier stock) {
-        return yesNo(V2Ask.yesNo("mulliganKeepHand(Player,int)"), stock);
+    boolean mulliganKeepHand(Player firstPlayer, BooleanSupplier stock) {
+        return yesNo(given(V2Ask.yesNo("mulliganKeepHand(Player,int)"), firstPlayer), stock);
     }
 
-    boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, BooleanSupplier stock) {
+    boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, Card cardToShow, BooleanSupplier stock) {
         V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
         a.q = mode == null ? null : String.valueOf(mode);
-        return yesNo(a, stock);
+        return yesNo(given(a, cardToShow), stock);
     }
 
     boolean confirmTrigger(WrappedAbility wrapper, BooleanSupplier stock) {
         return yesNo(about(V2Ask.yesNo("confirmTrigger(WrappedAbility)"), wrapper), stock);
     }
 
-    boolean confirmReplacementEffect(SpellAbility effectSA, BooleanSupplier stock) {
-        return yesNo(about(V2Ask.yesNo("confirmReplacementEffect(ReplacementEffect,SpellAbility,GameEntity,String)"),
-                effectSA), stock);
+    boolean confirmReplacementEffect(SpellAbility effectSA, GameEntity affected, BooleanSupplier stock) {
+        return yesNo(given(about(V2Ask.yesNo(
+                "confirmReplacementEffect(ReplacementEffect,SpellAbility,GameEntity,String)"), effectSA), affected),
+                stock);
     }
 
     boolean payCostToPreventEffect(SpellAbility sa, BooleanSupplier stock) {
@@ -1129,21 +1151,33 @@ final class V2Asks {
     }
 
     <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> optionList, DelayedReveal delayedReveal,
-            SpellAbility sa, boolean isOptional, Supplier<T> stock) {
+            SpellAbility sa, boolean isOptional, Player targetedPlayer, Supplier<T> stock) {
         String obs = obs(optionList, delayedReveal);
         Once<T> once = new Once<>(stock);
         if (stockAnswers()) {
             once.get();     // the options are read once the heuristic has answered, as they were recorded
         }
         return one("chooseSingleEntityForEffect(FCollectionView,DelayedReveal,SpellAbility,String,boolean,Player,Map)",
-                obs, new ArrayList<T>(optionList), isOptional, sa, once);
+                null, null, false, obs, new ArrayList<T>(optionList), isOptional, sa, once, targetedPlayer);
     }
 
-    Card chooseSingleCardForZoneChange(SpellAbility sa, CardCollection fetchList, DelayedReveal delayedReveal,
-            boolean isOptional, Supplier<Card> stock) {
+    Card chooseSingleCardForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
+            CardCollection fetchList, DelayedReveal delayedReveal, boolean isOptional, Supplier<Card> stock) {
         String obs = obs(fetchList, delayedReveal);
-        return one("chooseSingleCardForZoneChange(ZoneType,List,SpellAbility,CardCollection,DelayedReveal,String,"
-                + "boolean,Player)", obs, V2Asks.<Card>list(fetchList), isOptional, sa, stock);
+        Card c = one("chooseSingleCardForZoneChange(ZoneType,List,SpellAbility,CardCollection,DelayedReveal,String,"
+                + "boolean,Player)", null, null, false, obs, V2Asks.<Card>list(fetchList), isOptional, sa, stock,
+                destination);
+        chosenFor(destination, origin, c == null ? List.of() : List.of(c));
+        return c;
+    }
+
+    /** The seat chose these cards for a zone: where they go from a library back into it, the effect shuffles and then
+     *  puts them in a known place, and the seat still knows where they are (interface version 7, point 3). */
+    void chosenFor(ZoneType destination, List<ZoneType> origin, Iterable<Card> chosen) {
+        if (judge == null && destination == ZoneType.Library && origin != null && origin.contains(ZoneType.Library)
+                && chosen != null) {
+            V2Frame.placing(g(), seat(me()), chosen);
+        }
     }
 
     private SpellAbility oneAbility(String cb, List<SpellAbility> options, SpellAbility sa,
@@ -1214,11 +1248,12 @@ final class V2Asks {
     }
 
     <T extends GameEntity> List<T> chooseEntitiesForEffect(FCollectionView<T> optionList, int min, int max,
-            DelayedReveal delayedReveal, SpellAbility sa, Supplier<List<T>> stock) {
+            DelayedReveal delayedReveal, SpellAbility sa, Player targetedPlayer, Supplier<List<T>> stock) {
         String obs = obs(optionList, delayedReveal);
         Once<List<T>> once = new Once<>(stock);
         List<T> picked = set("chooseEntitiesForEffect(FCollectionView,int,int,DelayedReveal,SpellAbility,String,Player,"
-                + "Map)", null, obs, new ArrayList<T>(optionList), min, max, sa, null, false, once);
+                + "Map)", null, obs, new ArrayList<T>(optionList), min, max, sa, null, false, null, once,
+                targetedPlayer);
         return once.taken() ? once.get() : picked;
     }
 
@@ -1454,9 +1489,9 @@ final class V2Asks {
     }
 
     /** The keyword an effect gives, of those it offers. */
-    String chooseKeywordForPump(List<String> options, SpellAbility sa, Supplier<String> stock) {
+    String chooseKeywordForPump(List<String> options, SpellAbility sa, Card tgtCard, Supplier<String> stock) {
         return symbol("chooseKeywordForPump(List,SpellAbility,String,Card)", "keyword", new ArrayList<>(options), sa,
-                stock);
+                stock, tgtCard);
     }
 
     CardCollection chooseCardsToDiscardFrom(SpellAbility sa, CardCollection validCards, int min, int max,
@@ -1550,12 +1585,12 @@ final class V2Asks {
         return once.taken() ? once.get() : r;
     }
 
-    CardCollectionView orderMoveToZoneList(CardCollectionView cards, SpellAbility source,
+    CardCollectionView orderMoveToZoneList(CardCollectionView cards, ZoneType destination, SpellAbility source,
             Supplier<CardCollectionView> stock) {
         String obs = obs(cards, null);
         Once<CardCollectionView> once = new Once<>(stock);
         List<Card> r = order("orderMoveToZoneList(CardCollectionView,ZoneType,SpellAbility)", null, obs,
-                V2Asks.<Card>list(cards), source, once);
+                V2Asks.<Card>list(cards), source, once, destination);
         V2Frame.arranger(g(), seat(me()));
         return once.taken() ? once.get() : new CardCollection(r);
     }

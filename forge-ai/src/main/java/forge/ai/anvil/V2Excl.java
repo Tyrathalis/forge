@@ -87,7 +87,7 @@ final class V2Excl {
         // ask for another, whatever order the cards were picked in (O-181).
         return a.cb + "|" + a.step + "|" + a.form + "|"
                 + (a.form.equals("number") ? a.lo + ".." + a.hi : a.opts.size() + ":" + a.min + ".." + a.max)
-                + "|" + a.q + "|" + a.subj + "|" + (a.host == null ? "" : a.host.getId()) + "|" + a.ak;
+                + "|" + a.q + "|" + a.subj + "|" + (a.host == null ? "" : a.host.getId()) + "|" + a.ak + a.aboutKey();
     }
 
     /** An attempt begins: its path is empty. */

@@ -238,7 +238,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.mulliganKeepHand(firstPlayer, cardsToReturn);
         }
-        return asks.mulliganKeepHand(() -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
+        return asks.mulliganKeepHand(firstPlayer, () -> super.mulliganKeepHand(firstPlayer, cardsToReturn));
     }
 
     @Override
@@ -247,7 +247,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
-        return asks.confirmAction(sa, mode, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+        return asks.confirmAction(sa, mode, cardToShow, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
     }
 
     @Override
@@ -264,7 +264,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.confirmReplacementEffect(replacementEffect, effectSA, affected, question);
         }
-        return asks.confirmReplacementEffect(effectSA,
+        return asks.confirmReplacementEffect(effectSA, affected,
                 () -> super.confirmReplacementEffect(replacementEffect, effectSA, affected, question));
     }
 
@@ -355,7 +355,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer, params);
         }
-        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional,
+        return asks.chooseSingleEntityForEffect(optionList, delayedReveal, sa, isOptional, targetedPlayer,
                 () -> super.chooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, targetedPlayer,
                         params));
     }
@@ -367,7 +367,7 @@ public class V2Recorder extends CensusPlayerController {
             return super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                     isOptional, decider);
         }
-        return asks.chooseSingleCardForZoneChange(sa, fetchList, delayedReveal, isOptional,
+        return asks.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, isOptional,
                 () -> super.chooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal, selectPrompt,
                         isOptional, decider));
     }
@@ -471,7 +471,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params);
         }
-        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa,
+        return asks.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, targetedPlayer,
                 () -> super.chooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, targetedPlayer, params));
     }
 
@@ -547,7 +547,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseKeywordForPump(options, sa, prompt, tgtCard);
         }
-        return asks.chooseKeywordForPump(options, sa, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
+        return asks.chooseKeywordForPump(options, sa, tgtCard, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
     // the asks of points 5 and 8, which the recorded seat writes as v2's seat asks them (Neon's review of the
@@ -672,7 +672,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.orderMoveToZoneList(cards, destinationZone, source);
         }
-        return asks.orderMoveToZoneList(cards, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
+        return asks.orderMoveToZoneList(cards, destinationZone, source, () -> super.orderMoveToZoneList(cards, destinationZone, source));
     }
 
     @Override
