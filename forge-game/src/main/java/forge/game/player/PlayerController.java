@@ -89,6 +89,11 @@ public abstract class PlayerController {
         return false;
     }
 
+    /** Whether an effect that moves several chosen cards asks for them one at a time. */
+    public boolean choosesCardsOneAtATime() {
+        return isAI();
+    }
+
     public Game getGame() { return gameView.getGame(); }
     public Match getMatch() { return gameView.getMatch(); }
     public Player getPlayer() { return player; }

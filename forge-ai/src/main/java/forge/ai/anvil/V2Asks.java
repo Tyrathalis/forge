@@ -1188,7 +1188,18 @@ final class V2Asks {
         return yesNo(given(V2Ask.yesNo("mulliganKeepHand(Player,int)"), firstPlayer), stock);
     }
 
+    /** The search whose last ask for a card the seat answered with none, and that ask. */
+    private SpellAbility declined;
+    private long declinedAt;
+
     boolean confirmAction(SpellAbility sa, PlayerActionConfirmMode mode, Card cardToShow, BooleanSupplier stock) {
+        if (mode == PlayerActionConfirmMode.ChangeZoneGeneral && sa != null && declined == sa
+                && declinedAt == V2Frame.lastAsk(g())) {
+            // The engine asks whether a declined search is really over, and on a no asks for the card again without
+            // end. The seat has just answered that it takes none, so nothing is asked. The heuristic always says yes.
+            declined = null;
+            return true;
+        }
         V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
         a.q = mode == null ? null : String.valueOf(mode);
         if (cardToShow != null) {
@@ -1310,6 +1321,8 @@ final class V2Asks {
                 + "boolean,Player)", null, null, false, obs, V2Asks.<Card>list(fetchList), isOptional, sa, stock,
                 destination);
         chosenFor(destination, origin, c == null ? List.of() : List.of(c));
+        declined = c == null ? sa : null;
+        declinedAt = V2Frame.lastAsk(g());
         return c;
     }
 

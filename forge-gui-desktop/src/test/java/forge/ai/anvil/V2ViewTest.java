@@ -993,7 +993,6 @@ public class V2ViewTest extends V2SeatFixture {
         addCards("Swamp", 4, p);
         final Script script = new Script().play(dreams);
         script.on("announceRequirements", null, a -> List.of(2));
-        script.on("chooseCardsForZoneChange", null, a -> picks(a, e(a1), e(a2)));
         script.on("chooseSingleCardForZoneChange", null, a -> has(a.opts, e(a1)) ? picks(a, e(a1)) : picks(a, e(a2)));
         script.on("orderMoveToZoneList", null, a -> picks(a, e(a2), e(a1)));
         final String dec = play(game, p, script);
@@ -1039,10 +1038,11 @@ public class V2ViewTest extends V2SeatFixture {
         addCards("Forest", 2, p);
         addCard("Plains", p);
         final Script script = new Script().play(dawn);
-        script.on("chooseCardsForZoneChange", null, a -> picks(a, e(a1), e(a2)));
         script.on("chooseSingleCardForZoneChange", null, a -> has(a.opts, e(a1)) ? picks(a, e(a1))
                 : has(a.opts, e(a2)) ? picks(a, e(a2)) : null);
         final String dec = play(game, p, script);
+        // three are allowed and two are there: the third ask is answered with none, and that ends the search
+        AssertJUnit.assertEquals(script.dump(), 0, script.of("confirmAction", null).size());
         for (final Card c : new Card[] {a1, a2}) {
             has(entity(dec, c), "\"vis\":[1],\"top\":" + p.getCardsIn(ZoneType.Library).indexOf(c));
         }

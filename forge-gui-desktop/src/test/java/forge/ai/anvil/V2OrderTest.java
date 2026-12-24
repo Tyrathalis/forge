@@ -483,8 +483,8 @@ public class V2OrderTest extends V2SeatFixture {
             final Card c = addCardToZone("Brainstorm", seatOf(game), ZoneType.Hand);
             addCards("Island", 1, seatOf(game));
             final Script script = new Script().play(c);
-            script.on("chooseSingleCardForZoneChange", null, a -> List.of(t == 0 ? 0 : a.opts.size() - 1));
-            script.on("chooseCardsForZoneChange", null, a -> t == 0 ? List.of(0, 1) : List.of(1, 0));
+            // the same two cards, the first two of the hand, in one order and in the other
+            script.on("chooseSingleCardForZoneChange", null, a -> List.of(a.opts.size() == 3 ? t : 0));
             script.on("orderMoveToZoneList", null, a -> turn(a, t));
             return script;
         }, game -> library(seatOf(game)), true, false);

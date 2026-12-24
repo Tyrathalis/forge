@@ -1081,7 +1081,7 @@ public class V2Recorder extends CensusPlayerController {
      *  (interface version 7, point 8). A new override of one here takes it off the list. */
     private static final java.util.Set<String> LEFT_OUT = java.util.Set.of(
             "addKeywordCost", "announceRequirements", "chooseCardToKeepStickers",
-            "chooseCardsForEffectMultiple", "chooseCardsForZoneChange", "chooseContraptionsToCrank",
+            "chooseCardsForEffectMultiple", "chooseContraptionsToCrank",
             "chooseDiceToReroll", "chooseFlipResult", "chooseNewTargetsFor",
             "choosePDRollToIgnore", "choosePermanentsToDestroy", "choosePlayerToAssistPayment",
             "chooseRollSwapValue", "chooseRollToIgnore", "chooseRollToModify",

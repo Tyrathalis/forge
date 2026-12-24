@@ -50,12 +50,17 @@ public class V2FaultRoadsTest extends V2SeatFixture {
         sb.append("hand ").append(hand0).append("->").append(p.getCardsIn(ZoneType.Hand).size()).append(", library ")
                 .append(lib0).append("->").append(p.getCardsIn(ZoneType.Library).size()).append("; asks:");
         for (final Dec d : decs()) {
-            if (d.cb.startsWith("chooseCardsForZoneChange") || d.cb.startsWith("chooseSingleCardForZoneChange")) {
+            if (d.cb.contains("ForZoneChange") || d.cb.startsWith("confirmAction")) {
                 sb.append("\n    ").append(d.name()).append(" form=").append(d.form).append(" min=").append(d.min)
                         .append(" max=").append(d.max).append(" ret=").append(ret(d.s));
             }
         }
         return game;
+    }
+
+    /** The asks of a line of {@link #brainstorm}, without what was answered. */
+    private static String asks(final StringBuilder said) {
+        return said.substring(said.indexOf("; asks:")).replaceAll(" ret=.*", "");
     }
 
     @Test
@@ -69,9 +74,12 @@ public class V2FaultRoadsTest extends V2SeatFixture {
         g = brainstorm(true, null, rec);
         say("N2 recorded heuristic seat: " + rec);
         closeFrame();
+        final String asked = asks(served);
+        AssertJUnit.assertEquals("a put-back of two is two asks", 3, asked.split("\n").length);
+        AssertJUnit.assertEquals("the served seat is asked what a recorded seat writes", asks(rec), asked);
         final StringBuilder faulted = new StringBuilder();
         final Script s2 = new Script();
-        s2.on("chooseCardsForZoneChange", null, a -> FAULT);
+        s2.on("chooseSingleCardForZoneChange", null, a -> FAULT);
         g = brainstorm(false, s2, faulted);
         final Map<String, Integer> n = counters(g);
         say("N2 v2 seat, the ask faulted: " + faulted + "\n  counters " + n);
