@@ -24,6 +24,19 @@ final class V2Ask {
     Card host;
     String ak;
     String subj;
+    /** The objects the callback is given and the ask does not otherwise name, in the callback's order (interface
+     *  version 7, point 11): cards, players and a destination zone. V2Frame writes them. */
+    List<Object> about = List.of();
+
+    /** `about` by the frame's ids, for a comparison of two asks; empty where there is none. */
+    String aboutKey() {
+        final StringBuilder sb = new StringBuilder();
+        for (Object o : about) {
+            sb.append('|').append(o instanceof forge.game.GameEntity
+                    ? o.getClass().getSimpleName() + ((forge.game.GameEntity) o).getId() : o);
+        }
+        return sb.toString();
+    }
     /** The observation taken before the engine moved on; null: taken when written. */
     String obs;
     /** Set when written: the ask had one legal answer or was a pass-only priority ask. */

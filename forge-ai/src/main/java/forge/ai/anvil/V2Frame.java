@@ -26,7 +26,7 @@ import forge.game.player.RegisteredPlayer;
 import forge.item.PaperCard;
 
 /**
- * The frame writer of the v2 interface, at interface version 6 (Anvil's
+ * The frame writer of the v2 interface, at interface version 7 (Anvil's
  * docs/design/v2-interface.md and anvil/v2/contract/store.schema.json). It
  * writes what those files describe: the asks of a seat the model plays
  * (V2Controller) and of a seat the stock heuristic plays (V2Recorder), the
@@ -44,8 +44,8 @@ import forge.item.PaperCard;
  * the hidden-card tracker up to the moment and writes the events it held.
  */
 public final class V2Frame {
-    public static final int SCHEMA_VERSION = 6;
-    public static final int INTERFACE_VERSION = 6;
+    public static final int SCHEMA_VERSION = 7;
+    public static final int INTERFACE_VERSION = 7;
     private static final int ZSTD_LEVEL = 3;
     /** The SHA-256 of Anvil's anvil/v2/contract/callbacks.yaml as this fork was built with it: the wire's hello
      *  carries it, and a server built with another catalogue ends the session (wire.proto, WorkerHello). */
@@ -87,9 +87,9 @@ public final class V2Frame {
         String kind;
         int act = -1;
         int see = -1;                         // the seats that know it happened; -1: all
-        /** String: JSON text. Integer: a card id, written as a reference when
-         *  the tracker has caught up. Object[]{Integer, String}: the same with
-         *  more fields inside the reference's braces. */
+        /** String: JSON text. V2Know.Late: a part written when the tracker has
+         *  caught up, a card's reference (V2Know.Ref) or an ability's key.
+         *  Integer: a card of a showing, or one the fork itself names. */
         final List<Object> f = new ArrayList<>();
     }
 
@@ -117,6 +117,8 @@ public final class V2Frame {
     private static int nextAct;
     /** The next invocation of a seat's callback (interface version 5, point 1). */
     private static int nextCall;
+    /** The seat that plays first, once the engine has settled it; -1 before. */
+    private static int first;
     private static boolean[] knowsList;
     private static int[] attempts;
     private static final ArrayDeque<Action> actions = new ArrayDeque<>();
@@ -188,6 +190,7 @@ public final class V2Frame {
         shut = false;
         nextAct = 1;
         nextCall = 0;
+        first = -1;
         loopCb = null;
         loopStreak = 0;
         nAsks = 0;
@@ -403,7 +406,7 @@ public final class V2Frame {
         }
         StringBuilder sb = new StringBuilder(8192);
         try {
-            V2Snap.write(sb, game, know, knowsList);
+            V2Snap.write(sb, game, know, knowsList, first);
             return sb.toString();
         } catch (RuntimeException e) {
             counts.merge("obs_error", 1, Integer::sum);
@@ -467,6 +470,7 @@ public final class V2Frame {
         if (a.subj != null) {
             sb.append(",\"subj\":").append(a.subj);
         }
+        about(sb, a, seat);
         if (a.whole) {
             sb.append(",\"cond\":{\"whole\":true}");
         }
@@ -541,6 +545,31 @@ public final class V2Frame {
         write(sb);
         a.forced = forced || passOnly || stopped;
         return s;
+    }
+
+    /** What the callback is given and the ask does not otherwise name (interface version 7, point 11): a card, a
+     *  player, a destination zone, in the callback's order. */
+    private static void about(StringBuilder sb, V2Ask a, int seat) {
+        int n = 0;
+        for (Object o : a.about) {
+            StringBuilder one = new StringBuilder();
+            if (o instanceof Card) {
+                if (a.host != null && a.host.getId() == ((Card) o).getId() && know.has(seat, a.host.getId())) {
+                    continue;           // the ask's host names it
+                }
+                know.ref(one, ((Card) o).getId(), null);
+            } else if (o instanceof Player) {
+                one.append("{\"pi\":").append(know.seatOf((Player) o)).append('}');
+            } else if (o instanceof forge.game.zone.ZoneType) {
+                one.append("{\"sy\":").append(Obs.q(o.toString().toLowerCase())).append(",\"sp\":\"zone\"}");
+            } else {
+                continue;
+            }
+            sb.append(n++ == 0 ? ",\"about\":[" : ",").append(one);
+        }
+        if (n > 0) {
+            sb.append(']');
+        }
     }
 
     /** picks: option indices in pick order; null with num for a number ask. */
@@ -695,7 +724,7 @@ public final class V2Frame {
         pe.f.add("\"value\":" + Obs.q(value == null ? "" : (value.length() > 120 ? value.substring(0, 120) : value)));
         // `value` is the engine's printed text, for people. What a reader is given is `val`: the
         // symbols or the number the text is, when it is nothing else.
-        String val = structured(value);
+        String val = V2Value.of(g, value);
         if (val == null) {
             counts.merge("value_text_only", 1, Integer::sum);
         } else {
@@ -703,26 +732,6 @@ public final class V2Frame {
         }
         pe.f.add("}");
         know.event(pe);
-    }
-
-    private static final java.util.regex.Pattern SYMBOLS = java.util.regex.Pattern.compile("(\\{[A-Za-z0-9/]+\\})+");
-
-    private static String structured(String value) {
-        if (value == null) {
-            return null;
-        }
-        String v = value.trim();
-        if (v.matches("-?\\d{1,9}")) {
-            return "[{\"num\":" + Integer.parseInt(v) + "}]";
-        }
-        if (SYMBOLS.matcher(v).matches()) {
-            StringBuilder sb = new StringBuilder("[");
-            for (String sy : v.substring(1, v.length() - 1).split("\\}\\{")) {
-                sb.append(sb.length() > 1 ? "," : "").append("{\"sy\":").append(Obs.q(sy)).append('}');
-            }
-            return sb.append(']').toString();
-        }
-        return null;
     }
 
     /** Closes the open action: it stood (`commit`), or it was undone whole (`undo`), which says that the game and
@@ -903,6 +912,64 @@ public final class V2Frame {
         }
     }
 
+    /** The seat the engine has settled as the first to play. */
+    static synchronized void first(Game g, int seat) {
+        if (on(g)) {
+            first = seat;
+        }
+    }
+
+    /** A seat chose these cards out of a library, and the resolving ability puts them back into one. */
+    static synchronized void placing(Game g, int seat, Iterable<Card> chosen) {
+        if (on(g) && seat >= 0) {
+            know.placing(seat, chosen);
+        }
+    }
+
+    /** The engine has moved a card within its library. */
+    static synchronized void placed(Game g, int id) {
+        if (on(g)) {
+            try {
+                know.detect();
+                know.placed(id);
+            } catch (RuntimeException e) {
+                counts.merge("tracker_error:" + e.getClass().getSimpleName(), 1, Integer::sum);
+            }
+        }
+    }
+
+    /** A card named by a held event: written when the tracker has caught up, under the name it shows now. */
+    static synchronized Object late(Game g, int id, Object more) {
+        return new V2Know.Ref(id, on(g) ? know.now(id) : null, more);
+    }
+
+    /** An object that caused a trigger. Its reference is the card's, or, where the object has since been put into a
+     *  library, the one it had when it left (V2Know.refPast). */
+    static synchronized V2Know.Late lateObject(Game g, Card c) {
+        final int id = c.getId();
+        final long stamp = c.getGameTimestamp();
+        final String name = on(g) ? know.now(id) : null;
+        return (sb, k) -> {
+            if (k == null) {
+                sb.append("{\"e\":").append(id).append('}');
+            } else {
+                k.refPast(sb, id, stamp, name, null);
+            }
+        };
+    }
+
+    /** Writes parts now, as an event writes them when the tracker has caught up. */
+    static synchronized void write(Game g, StringBuilder sb, Iterable<Object> parts) {
+        final V2Know k = on(g) ? know : null;
+        for (Object o : parts) {
+            if (o instanceof V2Know.Late) {
+                ((V2Know.Late) o).write(sb, k);
+            } else {
+                sb.append((String) o);
+            }
+        }
+    }
+
     /** A card reference as it stands now, for an ask's fields. */
     static synchronized void ref(Game g, StringBuilder sb, int id, String more) {
         if (on(g)) {
@@ -927,13 +994,19 @@ public final class V2Frame {
             V2Know.seatsField(sb, "see", pe.see);
         }
         sb.append(",\"f\":");
+        // a zone's own event is posted while the card is in no zone, and takes the name it shows once it has arrived
+        final boolean zone = "Zone".equals(pe.kind);
+        final boolean moves = zone || "CardChangeZone".equals(pe.kind);
         for (Object o : pe.f) {
             if (o instanceof Integer && "Shown".equals(pe.kind) && pe.see >= 0) {
                 k.refShown(sb, (Integer) o, pe.see);
             } else if (o instanceof Integer) {
                 k.ref(sb, (Integer) o, null);
-            } else if (o instanceof Object[]) {
-                k.ref(sb, (Integer) ((Object[]) o)[0], (String) ((Object[]) o)[1]);
+            } else if (o instanceof V2Know.Ref && moves) {
+                V2Know.Ref r = (V2Know.Ref) o;
+                k.refPast(sb, r.id, -1, zone ? null : r.name, r.more(k));
+            } else if (o instanceof V2Know.Late) {
+                ((V2Know.Late) o).write(sb, k);
             } else {
                 sb.append((String) o);
             }
@@ -972,28 +1045,77 @@ public final class V2Frame {
      * object is public and its face is not, so the reference stays and only the key is held back.
      */
     static synchronized String akField(Game g, Card host, String k) {
-        final String plain = "\"ak\":\"" + k + "\"";
-        if (k == null || host == null || know == null || !on(g)) {
-            return plain;
+        final StringBuilder sb = new StringBuilder(80);
+        key(g, host, k, sb, know);
+        return sb.toString();
+    }
+
+    /** The same as a held event writes it, a comma before it: whether the card is face down is read now, and the seats
+     *  that know it when the tracker has caught up. */
+    static synchronized Object lateKey(Game g, Card host, String k) {
+        if (!hidden(g, host)) {
+            return ",\"ak\":\"" + k + "\"";
         }
-        V2Know.K kk = know.of(host.getId());
-        // a nameless face-up copy of a face-down object (Lithoform Engine's) has the hidden card's abilities: its
-        // controller knows them, and the key is held back from the others (Neon's review of the build, N2)
-        final boolean hiddenCopy = V2Know.copyOrClone(host) && host.getName().isEmpty();
-        if (!host.isFaceDown() && !hiddenCopy && (kk == null || !kk.fd)) {
-            return plain;
+        final boolean copy = hiddenCopy(host);
+        final int own = copy ? controllerBit(host) : 0;
+        return new V2Know.Late() {
+            @Override
+            public void write(StringBuilder sb, V2Know kn) {
+                sb.append(',');
+                hiddenKey(g, host, k, sb, copy ? own : knowers(kn, host));
+            }
+
+            @Override
+            public String toString() {
+                return ",\"ak\":\"" + k + "\"";
+            }
+        };
+    }
+
+    private static void key(Game g, Card host, String k, StringBuilder sb, V2Know kn) {
+        if (k == null || !hidden(g, host)) {
+            sb.append("\"ak\":\"").append(k).append('"');
+        } else {
+            hiddenKey(g, host, k, sb, hiddenCopy(host) ? controllerBit(host) : knowers(kn, host));
         }
-        int knows = hiddenCopy ? controllerBit(host) : kk == null ? 0 : kk.knows;
-        if (knows == know.all()) {
-            return plain;
+    }
+
+    private static int knowers(V2Know kn, Card host) {
+        final V2Know.K kk = kn.of(host.getId());
+        return kk == null ? 0 : kk.knows;
+    }
+
+    /** A nameless face-up copy of a face-down object (Lithoform Engine's) has the hidden card's abilities: its
+     *  controller knows them, and the key is held back from the others (Neon's review of the build of version 6). */
+    private static boolean hiddenCopy(Card host) {
+        return V2Know.copyOrClone(host) && host.getName().isEmpty();
+    }
+
+    /** Whether an ability's card is one whose face is not public: face down, or a copy of such an object. */
+    static synchronized boolean hidden(Game g, Card host) {
+        if (host == null || !on(g)) {
+            return false;
         }
-        String fd = AbilityKey.key(FACE_DOWN_CANON);
+        final V2Know.K kk = know.of(host.getId());
+        return host.isFaceDown() || hiddenCopy(host) || kk != null && kk.fd;
+    }
+
+    /** The key of a face-down card's ability for every seat. */
+    static synchronized String faceDownKey(Game g) {
+        final String fd = AbilityKey.key(FACE_DOWN_CANON);
         noteAbility(g, fd, "?", "face_down", FACE_DOWN_CANON);
+        return fd;
+    }
+
+    private static void hiddenKey(Game g, Card host, String k, StringBuilder sb, int knows) {
+        if (know != null && knows == know.all()) {
+            sb.append("\"ak\":\"").append(k).append('"');
+            return;
+        }
         counts.merge("face_key", 1, Integer::sum);
-        StringBuilder sb = new StringBuilder(80);
-        sb.append("\"ak\":\"").append(fd).append("\",\"face\":{\"ak\":\"").append(k).append('"');
+        sb.append("\"ak\":\"").append(faceDownKey(g)).append("\",\"face\":{\"ak\":\"").append(k).append('"');
         V2Know.seatsField(sb, "see", knows);
-        return sb.append('}').toString();
+        sb.append('}');
     }
 
     private static int controllerBit(Card host) {

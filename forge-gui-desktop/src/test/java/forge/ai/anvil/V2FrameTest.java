@@ -112,7 +112,7 @@ public class V2FrameTest extends AITest {
         AssertJUnit.assertFalse("off unless the property is set", V2Frame.plainTaps());
         Lines l = open(game);
         String rec = l.lines.get(0);
-        AssertJUnit.assertTrue(rec, rec.startsWith("{\"k\":\"game\",\"sv\":6,\"iv\":6,"));
+        AssertJUnit.assertTrue(rec, rec.startsWith("{\"k\":\"game\",\"sv\":7,\"iv\":7,"));
         AssertJUnit.assertTrue(rec, rec.contains(",\"asks\":{\"plain_taps\":false,\"cost_order\":false}"));
         AssertJUnit.assertFalse(V2Frame.plainTaps());
         // the setting holds for the game it was read for
