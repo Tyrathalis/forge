@@ -115,6 +115,66 @@ public class V2RoadTest extends V2SeatFixture {
         }
     }
 
+    /** The first ask of `callback` as the frame holds it, its picture of the board with it. */
+    private String asked(final String callback) {
+        for (final String l : records("dec")) {
+            if (l.contains("\"cb\":\"" + callback)) {
+                return l;
+            }
+        }
+        throw new AssertionError("no ask of " + callback);
+    }
+
+    /** The heuristic keeps on the ability how often it will pay a multikicker, which the picture of the stack shows:
+     *  the ask reads the same whatever it chose. */
+    @Test
+    public void theKickerAskDoesNotShowHowOftenItWillBePaid() {
+        String before = null;
+        for (int n = 1; n <= 2; n++) {
+            forge.util.MyRandom.setRandom(new java.util.Random(20261219L));
+            final Game game = main();
+            final Player p = seatOf(game);
+            addCards("Island", 6, p);
+            final Card c = addCardToZone("Everflowing Chalice", p, ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            final V2Recorder rec = record(game, p);
+            final SpellAbility sa = c.getFirstSpellAbility();
+            sa.setActivatingPlayer(p);
+            sa.setOptionalKeywordAmount(c.getKeywords(forge.game.keyword.Keyword.MULTIKICKER).iterator().next(), n);
+            rec.playChosenSpellAbility(sa);
+            AssertJUnit.assertEquals(1, marks("replay").size());
+            final String ask = asked("chooseNumberForKeywordCost(").replaceAll("\"[st]\":\\d+", "");
+            AssertJUnit.assertFalse(ask, ask.contains("Multikicker\""));
+            AssertJUnit.assertTrue(before == null || before.equals(ask));
+            before = ask;
+        }
+    }
+
+    /** The X the heuristic settled on is not on the ability while the seat is asked for it. */
+    @Test
+    public void theXAskDoesNotShowTheXChosen() {
+        for (final String cast : new String[] {"Stroke of Genius", "Genesis Wave"}) {
+            final Game game = main();
+            final Player p = seatOf(game);
+            addCards("Island", 5, p);
+            addCards("Forest", 4, p);
+            final Card c = addCardToZone(cast, p, ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            final V2Recorder rec = record(game, p);
+            final SpellAbility sa = c.getFirstSpellAbility();
+            sa.setActivatingPlayer(p);
+            sa.setXManaCostPaid(3);
+            if (sa.usesTargeting()) {
+                sa.resetTargets();
+                sa.getTargets().add(p);
+            }
+            rec.playChosenSpellAbility(sa);
+            AssertJUnit.assertEquals(cast, 1, marks("replay").size());
+            final String ask = asked("announceRequirements(");
+            AssertJUnit.assertFalse(ask, ask.contains("\"x\":3"));
+        }
+    }
+
     // ------------------------------------------------------------------
     // the comparison
 

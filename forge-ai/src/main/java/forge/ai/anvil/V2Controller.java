@@ -546,6 +546,7 @@ public class V2Controller extends V2Base {
         Census.entered(getGame(), getPlayer(), "chooseSpellAbilityToPlay");
         Game g = getGame();
         Player p = getPlayer();
+        stockPicked = false;
         if (g.isGameOver()) {
             return null;
         }
@@ -645,6 +646,7 @@ public class V2Controller extends V2Base {
                 a.by = "fault";
                 a.why = answerer.fault() == null ? "invalid_reply" : answerer.fault();
                 pick = stockPriority(g, p, opts, a.why);
+                stockPicked = true;
                 // the heuristic draws from the game's random stream, which an undo does not put back: the window
                 // is stamped after it, so a refusal that follows keeps the window's exclusions (Neon's review of
                 // the build, N11)
@@ -709,6 +711,9 @@ public class V2Controller extends V2Base {
         }
     }
 
+    /** The heuristic chose the option to be played, for a fault of the answerer. */
+    private boolean stockPicked;
+
     private boolean playChosen(SpellAbility sa) {
         Census.entered(getGame(), getPlayer(), "playChosenSpellAbility", "sa", Census.str(sa));
         Game g = getGame();
@@ -721,7 +726,9 @@ public class V2Controller extends V2Base {
             return false;
         }
         streak++;
-        unaimed(sa);        // where the heuristic answered for a fault
+        if (stockPicked) {
+            undecided(sa, null);
+        }
         if (sa.isLandAbility()) {
             // a land play asks nothing and cannot be refused once the play test passes: no mark
             V2Frame.openAction(g, p, true);
@@ -1440,16 +1447,19 @@ public class V2Controller extends V2Base {
     /**
      * The seat plays the heuristic's action with the answers `tape` holds (interface version 7, points 5 to 7). The
      * caller has marked the game and undoes the play. `opt` is the option the heuristic chose at priority; null for a
-     * play that is no option, which `play` makes.
+     * play that is no option, which `play` makes. `x` is the X the option's ability held before the heuristic
+     * weighed it.
      */
-    boolean replay(V2Tape tape, V2Opt.Built opt, java.util.function.Predicate<V2Controller> play) {
+    boolean replay(V2Tape tape, V2Opt.Built opt, Integer x, java.util.function.Predicate<V2Controller> play) {
         asks.tape = tape;
         open = opt;
         opening = opt == null ? 2 : 0;
         last = null;
         calls = 0;
         injected = true;        // the undo point's proof injects nothing into it
-        unaimed(opt == null ? null : opt.way.base);
+        if (opt != null) {
+            undecided(opt.way.base, x);
+        }
         try {
             return opt == null ? play.test(this) : PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base);
         } finally {
@@ -1459,9 +1469,19 @@ public class V2Controller extends V2Base {
         }
     }
 
-    /** Takes the heuristic's targets off an ability: it aims one as it weighs it, and an ask that counts what can
-     *  still be targeted (X targets) would show how many it chose. */
-    private static void unaimed(SpellAbility base) {
+    /**
+     * Takes off an ability what the heuristic decided as it weighed it and keeps there until it plays it: its
+     * targets, its modes, X (which goes back to `x`, what it was before) and how often a keyword's cost is paid. An
+     * ask that counts what can still be targeted would show how many it chose (X targets), and any other that
+     * reads the ability could show the rest.
+     */
+    private static void undecided(SpellAbility base, Integer x) {
+        if (base.getApi() == forge.game.ability.ApiType.Charm) {
+            base.setSubAbility(null);       // as the engine does before it asks for the modes
+            base.setChosenList(null);
+        }
+        base.setXManaCostPaid(x);
+        base.clearOptionalKeywordAmount();
         for (SpellAbility n = base; n != null; n = n.getSubAbility()) {
             if (n.usesTargeting()) {
                 n.resetTargets();

@@ -65,6 +65,8 @@ final class V2Replay {
         /** The option it plays, or null and `model` the model's road. */
         V2Opt.Built opt;
         Predicate<V2Controller> model;
+        /** The X the option's ability held before the heuristic weighed it. */
+        Integer x;
         /** For a play of combat, the declaration the two roads are compared by beside the rest. */
         Combat combat;
         /** Null, or why the play cannot be replayed at all. */
@@ -161,7 +163,7 @@ final class V2Replay {
                         p.dangerouslySetController(c);
                         tape.replay();
                         c.agreed(play.agreed, play.agreedAt);
-                        came = c.replay(tape, play.opt, play.model);
+                        came = c.replay(tape, play.opt, play.x, play.model);
                         if (tape.broken() != null) {
                             why = tape.broken();
                         } else if (came != said) {
@@ -337,8 +339,12 @@ final class V2Replay {
     private static String[] settled(Game g, Play play) {
         V2Frame.mute(g, true);
         try {
-            g.getTriggerHandler().resetActiveTriggers();
-            g.getTriggerHandler().runWaitingTriggers();
+            // a trigger gathered can start others waiting (a static one that acts as it is gathered), which the
+            // model's road has gathered with it
+            for (int i = 0; i == 0 || i < 10 && g.getTriggerHandler().getWaitingTriggerCount() > 0; i++) {
+                g.getTriggerHandler().resetActiveTriggers();
+                g.getTriggerHandler().runWaitingTriggers();
+            }
             final String[] parts = digest(g, play);
             parts[0] = g.getStack() + "\n" + parts[0];
             return parts;

@@ -94,6 +94,8 @@ public class V2Recorder extends CensusPlayerController {
     /** The option of the last pick at priority, and the place of its ask. */
     private V2Opt.Built picked;
     private long pickedAt = -1;
+    /** The X each option's ability held as it was listed, before the heuristic weighed it, where it held one. */
+    private final Map<SpellAbility, Integer> listedX = new java.util.IdentityHashMap<>();
 
     private void count(String key) {
         V2Frame.count(getGame(), key);
@@ -128,6 +130,12 @@ public class V2Recorder extends CensusPlayerController {
         }
         String obs = obs();
         List<V2Opt.Built> opts = quietListing(getGame());
+        listedX.clear();
+        for (V2Opt.Built b : opts) {
+            if (b.way != null && b.way.base.getXManaCostPaid() != null) {
+                listedX.put(b.way.base, b.way.base.getXManaCostPaid());
+            }
+        }
         List<SpellAbility> chosen;
         V2Probe.enterAll();     // the heuristic's own deliberation asks nothing, on whichever thread it runs
         try {
@@ -265,6 +273,7 @@ public class V2Recorder extends CensusPlayerController {
         play.kind = sa.isLandAbility() ? "land" : "action";
         play.from = pickedAt;
         play.opt = picked;
+        play.x = picked == null || picked.way == null ? null : listedX.get(picked.way.base);
         play.why = picked == null || picked.way == null || picked.shut != null ? "unlisted" : null;
         play.also = play.why == null ? new Object[] {sa, picked.way.base} : new Object[] {sa};
         play.stock = () -> super.playChosenSpellAbility(sa) && (failedBefore || !getAi().hasFailedToCast(sa));
