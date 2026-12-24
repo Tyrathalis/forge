@@ -335,6 +335,7 @@ public final class V2Tape {
      */
     List<Integer> answer(V2Ask a, Function<Object, List<Integer>> encode) {
         final int n = a.answers();
+        final String earlier = broken;
         List<Integer> picks;
         try {
             picks = read(a, encode);
@@ -342,7 +343,7 @@ public final class V2Tape {
             if (n != 1) {
                 throw e;
             }
-            broken = null;          // one legal answer stands without a note
+            broken = earlier;       // one legal answer stands without a note
             picks = null;
         } catch (ClassCastException e) {
             picks = null;

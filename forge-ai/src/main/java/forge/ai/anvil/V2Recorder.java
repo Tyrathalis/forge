@@ -94,6 +94,8 @@ public class V2Recorder extends CensusPlayerController {
     /** The option of the last pick at priority, and the place of its ask. */
     private V2Opt.Built picked;
     private long pickedAt = -1;
+    /** The X each option's ability held as it was listed, before the heuristic weighed it, where it held one. */
+    private final Map<SpellAbility, Integer> listedX = new java.util.IdentityHashMap<>();
 
     private void count(String key) {
         V2Frame.count(getGame(), key);
@@ -128,6 +130,12 @@ public class V2Recorder extends CensusPlayerController {
         }
         String obs = obs();
         List<V2Opt.Built> opts = quietListing(getGame());
+        listedX.clear();
+        for (V2Opt.Built b : opts) {
+            if (b.way != null && b.way.base.getXManaCostPaid() != null) {
+                listedX.put(b.way.base, b.way.base.getXManaCostPaid());
+            }
+        }
         List<SpellAbility> chosen;
         V2Probe.enterAll();     // the heuristic's own deliberation asks nothing, on whichever thread it runs
         try {
@@ -265,6 +273,7 @@ public class V2Recorder extends CensusPlayerController {
         play.kind = sa.isLandAbility() ? "land" : "action";
         play.from = pickedAt;
         play.opt = picked;
+        play.x = picked == null || picked.way == null ? null : listedX.get(picked.way.base);
         play.why = picked == null || picked.way == null || picked.shut != null ? "unlisted" : null;
         play.also = play.why == null ? new Object[] {sa, picked.way.base} : new Object[] {sa};
         play.stock = () -> super.playChosenSpellAbility(sa) && (failedBefore || !getAi().hasFailedToCast(sa));
@@ -401,14 +410,20 @@ public class V2Recorder extends CensusPlayerController {
 
     @Override
     public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
-        if (!roads()) {
-            return super.payCombatCost(card, cost, sa, prompt);
-        }
         final BooleanSupplier stock = () -> super.payCombatCost(card, cost, sa, prompt);
-        return effect("combat_cost", sa, stock, () -> {
-            count("unwritten:payCombatCost");
+        if (!live()) {
             return stock.getAsBoolean();
-        }, c -> c.payCombatCost(card, cost, sa, prompt), card, cost);
+        }
+        if (cost.isOnlyManaCost() && cost.getTotalMana().isZero()) {
+            return stock.getAsBoolean();        // nothing to pay, and no ask
+        }
+        if (!V2Controller.payable(getGame(), getPlayer(), cost, sa, new boolean[1])) {
+            count("cannot_pay:payCombatCost(Card,Cost,SpellAbility,String)");
+            return stock.getAsBoolean();
+        }
+        final BooleanSupplier written = () -> asks.payCombatCost(card, sa, stock);
+        return !roads() ? written.getAsBoolean() : effect("combat_cost", sa, written, written,
+                c -> c.payCombatCost(card, cost, sa, prompt), card, cost);
     }
 
     // ------------------------------------------------------------------
@@ -496,7 +511,10 @@ public class V2Recorder extends CensusPlayerController {
             return written.getAsBoolean();
         }
         try {
-            return effect("effect_cast", tgtSA, written, written, c -> c.playSaFromPlayEffect(tgtSA));
+            return effect("effect_cast", tgtSA, written, written, c -> {
+                V2Controller.unaimed(tgtSA);        // the heuristic may have aimed it while it weighed it
+                return c.playSaFromPlayEffect(tgtSA);
+            });
         } finally {
             playAgreed = null;
         }

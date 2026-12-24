@@ -1215,6 +1215,16 @@ final class V2Asks {
         }
     }
 
+    /** The cost of a creature's attack or block; the recorded seat's yes pays inside the answer, as above. */
+    boolean payCombatCost(Card card, SpellAbility sa, BooleanSupplier stock) {
+        final String cb = "payCombatCost(Card,Cost,SpellAbility,String)";
+        try (Call call = call(cb)) {
+            final V2Ask a = about(V2Ask.yesNo(cb), sa);
+            a.subj = card == null ? null : "{\"e\":" + card.getId() + "}";
+            return yesNo(a, stock);
+        }
+    }
+
     boolean playSaFromPlayEffect(SpellAbility tgtSA, BooleanSupplier stock) {
         final V2Ask a = about(V2Ask.yesNo("playSaFromPlayEffect(SpellAbility)"), tgtSA);
         if (a.host != null) {
@@ -2079,17 +2089,32 @@ final class V2Asks {
         return false;
     }
 
-    /** The attackers a creature may be given to block, with the blocks of `combat` so far. */
+    /** The attackers a creature may be given to block, with the blocks of `combat` so far. An attacker that must be
+     *  blocked closes the others to a creature only where no other creature can meet that requirement; where one
+     *  can, the whole block is judged once it is declared (the review of 12-23). */
     private List<Card> mayBlock(Card b, Combat combat) {
         List<Card> may = new ArrayList<>();
         if (CombatUtil.canBlock(b, combat)) {
+            final boolean own = mustItself(b, combat);
             for (Card a : combat.getAttackers()) {
-                if (CombatUtil.canBlock(a, b, combat)) {
+                if (CombatUtil.canBlock(a, b, combat) || !own && !combat.isBlocking(b, a)
+                        && CombatUtil.canBeBlocked(a, combat, b.getController()) && CombatUtil.canBlock(a, b)) {
                     may.add(a);
                 }
             }
         }
         return byId(may);
+    }
+
+    /** Whether a requirement to block is this creature's own: it must block an attacker, or all of its kind must. */
+    private static boolean mustItself(Card b, Combat combat) {
+        for (Card a : combat.getAttackers()) {
+            if (b.getMustBlockCards().contains(a) || a.hasStartOfKeyword("All creatures able to block CARDNAME do so.")
+                    || a.getKeywords().stream().anyMatch(k -> k.getOriginal().startsWith("MustBeBlockedByAll"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int mostBlocked(Card b, List<Card> may) {

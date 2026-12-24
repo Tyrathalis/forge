@@ -714,7 +714,9 @@ public final class GameMemento {
             return Kind.COLLECTION;
         }
         if (isMemoizingSupplier(c)) { return Kind.OBJECT; }
-        if (c.isAnonymousClass() || c.isSynthetic() || n.contains("$$")) { return Kind.LEAF; } // closures
+        // Anvil: a closure (an anonymous class, a lambda) is walked as any other object. An anonymous class can be a
+        // spell or an ability with state of its own (a face-down cast, foretell, plot, suspend), and either can be
+        // all that holds an object it captured. The fields that hold what is captured are final: walked, not stored.
         for (String s : SKIP) { if (n.startsWith(s)) { return Kind.LEAF; } }
         for (String p : WALK) { if (n.startsWith(p)) { return Kind.OBJECT; } }
         return Kind.LEAF;

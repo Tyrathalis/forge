@@ -3,6 +3,7 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -13,6 +14,7 @@ import forge.game.Game;
 import forge.game.GameEndReason;
 import forge.game.GameEntity;
 import forge.game.GameObject;
+import forge.game.ability.AbilityKey;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.combat.Combat;
@@ -20,6 +22,7 @@ import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.zone.MagicStack;
 import forge.game.zone.ZoneType;
 
 /**
@@ -65,6 +68,8 @@ final class V2Replay {
         /** The option it plays, or null and `model` the model's road. */
         V2Opt.Built opt;
         Predicate<V2Controller> model;
+        /** The X the option's ability held before the heuristic weighed it. */
+        Integer x;
         /** For a play of combat, the declaration the two roads are compared by beside the rest. */
         Combat combat;
         /** Null, or why the play cannot be replayed at all. */
@@ -86,6 +91,15 @@ final class V2Replay {
             // whose mark names every ask of it
             return (play.written == null ? play.stock : play.written).getAsBoolean();
         }
+        AnvilUndo.enter();
+        try {
+            return roads(seat, g, p, play);
+        } finally {
+            AnvilUndo.leave();
+        }
+    }
+
+    private static boolean roads(V2Recorder seat, Game g, Player p, Play play) {
         final long t0 = System.nanoTime();
         String why = play.why;
         V2Frame.Held held = null;
@@ -110,9 +124,9 @@ final class V2Replay {
                         why = "not_played";
                     } else {
                         play.note.accept(tape);
-                        noted = digest(g, play);
                         why = tape.broken();
                     }
+                    noted = digest(g, play);
                 } catch (RuntimeException e) {
                     why = said(e);
                 } finally {
@@ -152,7 +166,7 @@ final class V2Replay {
                         p.dangerouslySetController(c);
                         tape.replay();
                         c.agreed(play.agreed, play.agreedAt);
-                        came = c.replay(tape, play.opt, play.model);
+                        came = c.replay(tape, play.opt, play.x, play.model);
                         if (tape.broken() != null) {
                             why = tape.broken();
                         } else if (came != said) {
@@ -198,14 +212,22 @@ final class V2Replay {
             recording = false;
             V2Frame.mute(g, false);
         }
-        if (stood) {
-            final String apart = unlike(noted, digest(g, play));
+        play.why = why;
+        if (noted != null) {
+            // whether the replay stood or failed, the last road is the first one played again
+            final String because = detail;
+            final String apart = ok != said ? "unlike:answer" : unlike(noted, digest(g, play));
             if (apart != null) {
                 // the heuristic's road went another way than it did when it was noted: an undo left something behind
                 V2Frame.count(g, "replay_diverged");
-                System.err.println("[v2-replay] DIVERGED " + play.kind + " " + apart + detail);
+                System.err.println("[v2-replay] DIVERGED " + play.kind + " " + (stood ? "" : "after " + why + " ")
+                        + apart + detail);
+                detail = "";
                 return voided(g);
             }
+            detail = because;
+        }
+        if (stood) {
             V2Frame.commit(g, held);
             V2Frame.count(g, "replay:" + play.kind);
         } else {
@@ -219,7 +241,6 @@ final class V2Replay {
             }
         }
         detail = "";
-        play.why = why;
         if (V2Frame.lastAsk(g) >= first) {
             V2Frame.replayed(g, p, first, why);
         }
@@ -321,8 +342,12 @@ final class V2Replay {
     private static String[] settled(Game g, Play play) {
         V2Frame.mute(g, true);
         try {
-            g.getTriggerHandler().resetActiveTriggers();
-            g.getTriggerHandler().runWaitingTriggers();
+            // a trigger gathered can start others waiting (a static one that acts as it is gathered), which the
+            // model's road has gathered with it
+            for (int i = 0; i == 0 || i < 10 && g.getTriggerHandler().getWaitingTriggerCount() > 0; i++) {
+                g.getTriggerHandler().resetActiveTriggers();
+                g.getTriggerHandler().runWaitingTriggers();
+            }
             final String[] parts = digest(g, play);
             parts[0] = g.getStack() + "\n" + parts[0];
             return parts;
@@ -403,24 +428,122 @@ final class V2Replay {
         if (c.isCreature()) {
             sb.append(' ').append(c.getNetPower()).append('/').append(c.getNetToughness());
         }
+        chosen(sb, c);
         sb.append('\n');
     }
 
+    /** What a card has chosen or been given a choice of. */
+    private static void chosen(StringBuilder sb, Card c) {
+        if (c.hasChosenType()) {
+            sb.append(" type ").append(c.getChosenType());
+        }
+        if (c.hasChosenType2()) {
+            sb.append(" type2 ").append(c.getChosenType2());
+        }
+        if (c.hasChosenColor()) {
+            sb.append(" color ").append(sorted(c.getChosenColors()));
+        }
+        if (c.hasNamedCard()) {
+            sb.append(" name ").append(c.getNamedCards());
+        }
+        if (c.hasChosenNumber()) {
+            sb.append(" number ").append(c.getChosenNumber());
+        }
+        if (c.hasChosenPlayer()) {
+            sb.append(" player ").append(c.getChosenPlayer().getId());
+        }
+        if (c.hasChosenCard()) {
+            sb.append(" card");
+            for (Card k : c.getChosenCards()) {
+                sb.append(' ').append(k.getId());
+            }
+        }
+        if (c.getChosenDirection() != null) {
+            sb.append(" direction ").append(c.getChosenDirection());
+        }
+        if (c.getChosenEvenOdd() != null) {
+            sb.append(" parity ").append(c.getChosenEvenOdd());
+        }
+        if (c.getChosenMode() != null && !c.getChosenMode().isEmpty()) {
+            sb.append(" mode ").append(c.getChosenMode());
+        }
+    }
+
+    private static List<String> sorted(Iterable<String> of) {
+        final List<String> out = new ArrayList<>();
+        of.forEach(out::add);
+        Collections.sort(out);
+        return out;
+    }
+
+    /** What a node of an ability says, without the engine's ids, which each road hands out in its own order. */
+    private static String says(SpellAbility n) {
+        final String d = n.getDescription();
+        return d == null ? "" : ID.matcher(d).replaceAll("").replace('\n', ' ');
+    }
+
+    private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile(" ?\\(\\d+\\)");
+
     private static String named(Object o) {
-        // a spell is one target whether the engine holds it as its ability or, as the heuristic aims a few, its card
-        return o instanceof Card ? (((Card) o).isInZone(ZoneType.Stack) ? "s" : "c") + ((Card) o).getId() : o instanceof Player ? "p" + ((Player) o).getId()
-                : o instanceof SpellAbility ? "s" + ((SpellAbility) o).getHostCard().getId() : String.valueOf(o);
+        if (o instanceof Card c) {
+            // a spell is one target whether the engine holds it as its ability or, as the heuristic aims a few, its card
+            return (c.isInZone(ZoneType.Stack) ? "s" : "c") + c.getId();
+        }
+        if (o instanceof Player p) {
+            return "p" + p.getId();
+        }
+        if (o instanceof SpellAbility sa) {
+            // an ability is told from another of its card by its place on the stack, counted from the bottom
+            return sa.isSpell() ? "s" + sa.getHostCard().getId() : "a" + sa.getHostCard().getId() + " " + place(sa);
+        }
+        return String.valueOf(o);
+    }
+
+    private static int place(SpellAbility sa) {
+        final MagicStack stack = sa.getHostCard().getGame().getStack();
+        int i = stack.size();
+        for (SpellAbilityStackInstance si : stack) {
+            i--;
+            if (V2Opt.unwrap(si.getSpellAbility()) == V2Opt.unwrap(sa)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The cards and players a trigger is about, which tell two occurrences of it apart. */
+    private static String about(SpellAbility root) {
+        final List<String> out = new ArrayList<>();
+        for (Map.Entry<AbilityKey, Object> e : root.getTriggeringObjects().entrySet()) {
+            final Object v = e.getValue();
+            if (v instanceof Card || v instanceof Player) {
+                out.add(e.getKey() + "=" + ((GameEntity) v).getId());
+            } else if (v instanceof Iterable<?> many) {
+                final List<String> ids = new ArrayList<>();
+                for (Object o : many) {
+                    if (o instanceof Card || o instanceof Player) {
+                        ids.add(String.valueOf(((GameEntity) o).getId()));
+                    }
+                }
+                Collections.sort(ids);
+                out.add(e.getKey() + "=" + ids);
+            }
+        }
+        Collections.sort(out);
+        return out.isEmpty() ? "" : " about " + out;
     }
 
     private static void entry(StringBuilder stack, StringBuilder mana, SpellAbility top) {
         final SpellAbility root = V2Opt.unwrap(top);
         stack.append("entry ").append(root.getHostCard().getId()).append(' ').append(root.getOptionalCosts())
-                .append(' ').append(root.getAlternativeCost()).append(' ').append(root.getActivatingPlayer().getId());
+                .append(' ').append(root.getAlternativeCost()).append(' ').append(root.getActivatingPlayer().getId())
+                .append(about(root));
         for (SpellAbility n = root; n != null; n = n.getSubAbility()) {
             stack.append(" [").append(n.getApi()).append(" x").append(n.getXManaCostPaid());
             if (n.getApi() == null) {
                 stack.append(V2Opt.trunc(String.valueOf(n)));
             }
+            stack.append(' ').append(says(n));
             if (n.usesTargeting()) {
                 final List<String> at = new ArrayList<>();
                 for (GameObject o : n.getTargets()) {
