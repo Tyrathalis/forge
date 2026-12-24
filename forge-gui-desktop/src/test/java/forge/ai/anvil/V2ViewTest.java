@@ -309,6 +309,136 @@ public class V2ViewTest extends V2SeatFixture {
         }
     }
 
+    /** Every entry of the card's in the observations, in their order and without repeats. */
+    private java.util.Set<String> entries(final Card c) {
+        final java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (final String d : records("dec")) {
+            final int at = d.indexOf(",\"stack\":[");
+            final int from = at < 0 ? -1 : d.indexOf("{\"e\":" + c.getId() + ",\"c\":", at);
+            if (from >= 0) {
+                out.add(entity(d.substring(from), c));
+            }
+        }
+        return out;
+    }
+
+    /** The other seat counters the seat's Divination unless it pays, which it does. */
+    private void unless(final String counter, final int islands, final int x, final String own) {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Player opp = oppOf(game);
+        fillLibrary(p, 5);
+        fillLibrary(opp, 5);
+        final Card draw = addCardToZone("Divination", p, ZoneType.Hand);
+        addCards("Island", 3, p);
+        addCards("Swamp", 3, p);
+        addCards("Mountain", 3, p);     // a choice at every step: a forced ask holds no observation
+        final Card leak = addCardToZone(counter, opp, ZoneType.Hand);
+        addCards("Island", islands, opp);
+        final Script other = new Script().play(leak);
+        other.on("announceRequirements", null, a -> List.of(x));
+        sit(game, opp, other);
+        final Script script = new Script().play(draw);
+        script.on("payManaCost", "source", a -> a.opts.stream().anyMatch(o -> o.contains("{B}")) && a.host == draw
+                ? List.of(find(a.opts, "\\{U\\}")) : null);
+        script.on("payManaCost", null, a -> a.form.equals("yes_no") ? List.of(1) : null);
+        script.on("payCostToPreventEffect", null, a -> List.of(1));
+        play(game, p, script);
+        int asked = 0;
+        for (final String d : records("dec")) {
+            asked += d.contains(",\"obs\":") && d.contains("\"cb\":\"payManaCost") && d.contains("\"host\":" + leak.getId() + ",")
+                    && d.contains("\"p\":1") ? 1 : 0;
+        }
+        AssertJUnit.assertTrue("the running payment is asked about " + asked + dumpDecs(), asked > 1);
+        final java.util.Set<String> seen = entries(leak);
+        AssertJUnit.assertEquals(seen.toString(), 1, seen.size());
+        has(seen.iterator().next(), own);
+        sameInTheEvent(leak, seen.iterator().next());
+        closeFrame();
+    }
+
+    @Test
+    public void aPaymentAsASpellResolvesIsNotTheSpellsOwn() {
+        unless("Mana Leak", 2, 0, "\"paid\":{\"U\":2}");
+    }
+
+    @Test
+    public void norIsItsX() {
+        unless("Condescend", 4, 3, "\"x\":3,\"paid\":{\"U\":4}");
+        // the engine puts the X that is paid now over the spell's
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 5);
+        final Card leak = addCardToZone("Divination", p, ZoneType.Hand);
+        addCards("Island", 3, p);
+        sit(game, p, new Script().play(leak));
+        frame(game);
+        round(game);
+        hasNot(entity(field(V2Frame.snapshot(game), "stack"), leak), "\"x\"");
+        game.getStack().peekAbility().setXManaCostPaid(5);
+        hasNot(entity(field(V2Frame.snapshot(game), "stack"), leak), "\"x\"");
+    }
+
+    @Test
+    public void aCopyHasTheXAndNoPayment() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Card blaze = addCardToZone("Blaze", p, ZoneType.Hand);
+        final Card fork = addCardToZone("Fork", p, ZoneType.Hand);
+        addCards("Mountain", 5, p);
+        final Script script = new Script().play(blaze).play(fork);
+        script.on("announceRequirements", null, a -> List.of(2));
+        script.on("chooseTargetsFor", null, a -> has(a.opts, "\"pi\":0") ? picks(a, "\"pi\":0") : null);
+        play(game, p, script);
+        final java.util.Set<String> of = entries(blaze);
+        AssertJUnit.assertEquals(of.toString(), 1, of.size());
+        has(of.iterator().next(), "\"x\":2,\"paid\":{\"R\":3}");
+        String copy = null;
+        for (final String l : records("ev")) {
+            copy = l.contains("\"kind\":\"SpellAbilityCast\"") && l.contains("\"n\":\"Blaze\"")
+                    && !l.contains("\"e\":" + blaze.getId() + ",") ? l : copy;
+        }
+        AssertJUnit.assertNotNull(records("ev").toString(), copy);
+        has(copy, "\"x\":2");
+        hasNot(copy, "\"paid\"");
+    }
+
+    @Test
+    public void anXChangedOnTheStackIsTheNewOne() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        addCard("Unbound Flourishing", p);
+        final Card snake = addCardToZone("Stonecoil Serpent", p, ZoneType.Hand);
+        addCards("Forest", 2, p);
+        final Script script = new Script().play(snake);
+        script.on("announceRequirements", null, a -> List.of(2));
+        play(game, p, script);
+        final List<String> of = new java.util.ArrayList<>(entries(snake));
+        has(of.get(0), "\"x\":2,\"paid\":{\"G\":2}");
+        has(of.get(of.size() - 1), "\"x\":4,\"paid\":{\"G\":2}");
+    }
+
+    @Test
+    public void aSpellTargetThatHasLeftTheStackIsNamedByItsCard() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Player opp = oppOf(game);
+        fillLibrary(p, 5);
+        final Card draw = addCardToZone("Divination", p, ZoneType.Hand);
+        addCards("Island", 3, p);
+        final Card leak = addCardToZone("Mana Leak", opp, ZoneType.Hand);
+        final Card counter = addCardToZone("Counterspell", opp, ZoneType.Hand);
+        addCards("Island", 4, opp);
+        final Script other = new Script().play(leak).play(counter);
+        other.on("chooseTargetsFor", null, a -> has(a.opts, e(draw)) ? picks(a, e(draw)) : null);
+        sit(game, opp, other);
+        final Script script = new Script().play(draw);
+        play(game, p, script);
+        final List<String> of = new java.util.ArrayList<>(entries(leak));
+        has(of.get(0), "\"tgt\":[{\"e\":" + draw.getId() + ",\"ns\":\"stack\",\"at\":0}]");
+        has(of.get(of.size() - 1), "\"tgt\":[{\"e\":" + draw.getId() + ",\"n\":\"Divination\"}]");
+    }
+
     @Test
     public void aMultikickerIsNamedOnceForEachTime() {
         final Game game = initAndCreateGame();

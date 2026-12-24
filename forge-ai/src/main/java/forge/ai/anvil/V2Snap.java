@@ -207,7 +207,7 @@ final class V2Snap {
                 }
                 if (sa != null) {
                     List<Object> parts = new ArrayList<>();
-                    V2Stack.parts(g, parts, sa);
+                    V2Stack.parts(g, parts, sa, false);
                     V2Frame.write(g, sb, parts);
                 }
                 sb.append('}');

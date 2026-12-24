@@ -26,6 +26,7 @@ import forge.game.event.GameEventCardChangeZone;
 import forge.game.event.GameEventGameStarted;
 import forge.game.event.GameEventShuffle;
 import forge.game.event.GameEventSpellAbilityCast;
+import forge.game.event.GameEventSpellResolved;
 import forge.game.event.GameEventZone;
 import forge.game.player.Player;
 import forge.game.player.PlayerView;
@@ -98,6 +99,9 @@ final class V2Bus {
         if (ev instanceof GameEventSpellAbilityCast) {
             shownOnStack((GameEventSpellAbilityCast) ev);
         }
+        if (ev instanceof GameEventSpellResolved) {
+            V2Stack.resolved(g, find(((GameEventSpellResolved) ev).spell()));
+        }
         if (ev instanceof GameEventCardChangeZone) {
             GameEventCardChangeZone cz = (GameEventCardChangeZone) ev;
             if (cz.card() != null && cz.from() != null && cz.to() != null && cz.from().zoneType() == ZoneType.Library
@@ -132,7 +136,7 @@ final class V2Bus {
                 // what was cast, by the stack entry's own writer (interface version 7, point 2)
                 SpellAbility sa = find(((GameEventSpellAbilityCast) ev).sa());
                 if (sa != null) {
-                    V2Stack.parts(g, pe.f, sa);
+                    V2Stack.parts(g, pe.f, sa, true);
                 }
             }
         } catch (ReflectiveOperationException | RuntimeException e) {

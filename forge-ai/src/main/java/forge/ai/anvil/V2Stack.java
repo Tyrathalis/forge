@@ -2,6 +2,8 @@ package forge.ai.anvil;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import forge.game.Game;
 import forge.game.card.Card;
@@ -10,6 +12,7 @@ import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.zone.ZoneType;
 
 /**
  * What stands on the stack, as the table saw it announced (Anvil's docs/design/v2-interface.md, interface version 7,
@@ -22,11 +25,53 @@ import forge.game.spellability.SpellAbilityStackInstance;
  * table, under that same key.
  */
 final class V2Stack {
+    /** What was paid for each entry and its X, as it was put on the stack: the fields' text. While an ability
+     *  resolves the engine takes a payment ("unless its controller pays", ward) on the ability itself, over what was
+     *  paid for it and at times over its X, so the ability cannot be read then. An entry the engine has dropped goes
+     *  with it, and one an undo puts back is the same object. */
+    private static final Map<SpellAbilityStackInstance, String[]> HELD = new WeakHashMap<>();
+
     private V2Stack() {
     }
 
-    /** Adds the fields to `out`, each after a comma. It only reads. */
-    static void parts(Game g, List<Object> out, SpellAbility sa0) {
+    /** An ability has resolved, and can have changed the X of another (Unbound Flourishing): the engine's X of every
+     *  entry but its own is taken again. */
+    static void resolved(Game g, SpellAbility done) {
+        for (SpellAbilityStackInstance si : g.getStack()) {
+            final String[] h = HELD.get(si);
+            if (h != null && si.getSpellAbility() != null && si.getSpellAbility() != done) {
+                h[0] = x(V2Opt.unwrap(si.getSpellAbility()));
+            }
+        }
+    }
+
+    /** The entry's own X and payment. `cast`: it has just been put on the stack. */
+    private static String[] held(Game g, List<SpellAbilityStackInstance> stack, SpellAbility sa0, boolean cast) {
+        final SpellAbility sa = V2Opt.unwrap(sa0);
+        for (int i = 0; i < stack.size(); i++) {
+            final SpellAbilityStackInstance si = stack.get(i);
+            if (si.getSpellAbility() != sa0) {
+                continue;
+            }
+            String[] h = cast ? null : HELD.get(si);
+            if (h == null) {
+                h = new String[] {x(sa), paid(sa)};
+                if (!cast && i == 0 && g.getStack().isResolving()) {
+                    V2Frame.count(g, "stack_payment_unheld");       // first read as it resolves: it can be the other
+                }
+                HELD.put(si, h);
+            }
+            return h;
+        }
+        return new String[] {x(sa), paid(sa)};
+    }
+
+    private static String x(SpellAbility sa) {
+        return sa.getXManaCostPaid() == null ? "" : ",\"x\":" + sa.getXManaCostPaid();
+    }
+
+    /** Adds the fields to `out`, each after a comma. It only reads the game. `cast`: for the event of the cast. */
+    static void parts(Game g, List<Object> out, SpellAbility sa0, boolean cast) {
         final SpellAbility sa = V2Opt.unwrap(sa0);
         final boolean hidden = V2Frame.hidden(g, sa.getHostCard());
         final String faceDown = hidden ? V2Frame.faceDownKey(g) : null;
@@ -35,6 +80,7 @@ final class V2Stack {
         for (SpellAbilityStackInstance si : g.getStack()) {
             stack.add(si);
         }
+        final String[] held = held(g, stack, sa0, cast);
         out.add(",\"nodes\":[");
         int links = 0;
         for (SpellAbility s = sa; s != null && links < 64; s = rootAlone ? null : s.getSubAbility(), links++) {
@@ -52,10 +98,8 @@ final class V2Stack {
         if (hidden) {
             return;
         }
-        if (sa.getXManaCostPaid() != null) {
-            out.add(",\"x\":" + sa.getXManaCostPaid());
-        }
-        paid(out, sa);
+        out.add(held[0]);
+        out.add(held[1]);
         final List<Object> occ = new ArrayList<>();
         V2Opt.occurrence(g, occ, sa0, times(sa));
         if (!occ.isEmpty()) {
@@ -84,11 +128,20 @@ final class V2Stack {
                 // a spell or an ability on the stack: its host and its place from the bottom
                 final int at = V2Snap.stackPlace(stack, (SpellAbility) t);
                 if (at < 0) {
-                    V2Frame.count(g, "stack_target_gone");      // it has left the stack: nothing to name
-                    continue;
+                    // it has left the stack: a spell is named by its card where that lies in the open. An ability is
+                    // not: its card was never the target. Nor is a copy, which has ceased to be, or a hidden card
+                    final Card was = ((SpellAbility) t).isSpell() ? ((SpellAbility) t).getHostCard() : null;
+                    final Card is = was == null || was.isCopiedSpell() ? null : g.getCardState(was, null);
+                    if (is == null || !(is.isInPlay() || is.isInZone(ZoneType.Graveyard) || is.isInZone(ZoneType.Exile)
+                            || is.isInZone(ZoneType.Command))) {
+                        V2Frame.count(g, "stack_target_gone");
+                        continue;
+                    }
+                    ref = V2Frame.late(g, is.getId(), null);
+                } else {
+                    ref = "{\"e\":" + V2Snap.stackHost(stack.get(stack.size() - 1 - at)) + ",\"ns\":\"stack\",\"at\":"
+                            + at + "}";
                 }
-                ref = "{\"e\":" + V2Snap.stackHost(stack.get(stack.size() - 1 - at)) + ",\"ns\":\"stack\",\"at\":" + at
-                        + "}";
             } else {
                 continue;
             }
@@ -106,7 +159,7 @@ final class V2Stack {
     }
 
     /** The mana spent on it, by the keys of a player's pool. */
-    private static void paid(List<Object> out, SpellAbility sa) {
+    private static String paid(SpellAbility sa) {
         final int[] n = new int[V2Snap.MANA_KEYS.length];
         for (Mana m : sa.getPayingMana()) {
             n[V2Snap.manaKey(m.getColor())]++;
@@ -117,9 +170,7 @@ final class V2Stack {
                 sb.append(sb.length() == 0 ? "" : ",").append('"').append(V2Snap.MANA_KEYS[i]).append("\":").append(n[i]);
             }
         }
-        if (sb.length() > 0) {
-            out.add(",\"paid\":{" + sb + "}");
-        }
+        return sb.length() == 0 ? "" : ",\"paid\":{" + sb + "}";
     }
 
     /** The optional costs the engine holds as a keyword's amount, each by its name once for each time it was paid
