@@ -314,11 +314,12 @@ public class V2Recorder extends CensusPlayerController {
 
     /** A callback of a resolution in which the seat plays or pays, with its asks written from a replay. */
     private boolean effect(String kind, SpellAbility sa, BooleanSupplier stock, BooleanSupplier written,
-            Predicate<V2Controller> model) {
+            Predicate<V2Controller> model, Object... given) {
         final V2Replay.Play play = new V2Replay.Play();
         play.kind = kind;
         play.answers = true;
-        play.also = new Object[] {sa, sa.getRootAbility()};
+        // whatever the engine handed over: it may be held by nothing of the game, and a road may change it
+        play.also = new Object[] {sa, sa.getRootAbility(), given};
         play.stock = stock;
         play.written = written;
         play.model = model;
@@ -357,7 +358,9 @@ public class V2Recorder extends CensusPlayerController {
         }
         final V2Replay.Play play = new V2Replay.Play();
         play.kind = "triggers";
-        play.also = activePlayerSAs.toArray();
+        // the list itself too: an effect that copies spells hands over a list of its own, which nothing of the game
+        // holds, and the heuristic empties it as it puts it in order
+        play.also = new Object[] {activePlayerSAs, activePlayerSAs.toArray()};
         play.stock = () -> {
             super.orderAndPlaySimultaneousSa(activePlayerSAs);
             return true;
@@ -377,7 +380,7 @@ public class V2Recorder extends CensusPlayerController {
         }
         final BooleanSupplier stock = () -> super.playTrigger(host, wrapperAbility, isMandatory);
         return effect("static_trigger", wrapperAbility, stock, stock,
-                c -> c.playTrigger(host, wrapperAbility, isMandatory));
+                c -> c.playTrigger(host, wrapperAbility, isMandatory), host);
     }
 
     @Override
@@ -405,7 +408,7 @@ public class V2Recorder extends CensusPlayerController {
         return effect("combat_cost", sa, stock, () -> {
             count("unwritten:payCombatCost");
             return stock.getAsBoolean();
-        }, c -> c.payCombatCost(card, cost, sa, prompt));
+        }, c -> c.payCombatCost(card, cost, sa, prompt), card, cost);
     }
 
     // ------------------------------------------------------------------
@@ -480,7 +483,7 @@ public class V2Recorder extends CensusPlayerController {
         }
         final BooleanSupplier written = () -> asks.payCostToPreventEffect(sa, allPayers, stock);
         return !roads() ? written.getAsBoolean() : effect("unless", sa, written, written,
-                c -> c.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+                c -> c.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers), cost, allPayers);
     }
 
     @Override

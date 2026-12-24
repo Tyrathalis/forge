@@ -19,6 +19,7 @@ import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
+import forge.game.card.CardFactory;
 import forge.game.combat.Combat;
 import forge.game.cost.Cost;
 import forge.game.phase.PhaseType;
@@ -305,5 +306,105 @@ public class V2ReplayTest extends AITest {
         final String name = rec.chooseCardName(sa, faces, "");
         AssertJUnit.assertNotNull(name);
         AssertJUnit.assertEquals(lines.toString(), 1, of("\"k\":\"ret\"", "\"reads_hidden\":true").size());
+    }
+
+    /** A Flagbearer among several targets is a step of its own, and the heuristic's targets answer both steps. */
+    @Test
+    public void aFlagbearersStepIsAnsweredFromTheTargets() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        addCards("Mountain", 5, s[1]);
+        final Card bear = addCard("Grizzly Bears", s[0]);
+        addCard("Shivan Dragon", s[0]);
+        final Card guard = addCard("Coalition Honor Guard", s[0]);
+        final Card bolt = addCardToZone("Jagged Lightning", s[1], ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        final SpellAbility sa = aimed(bolt, guard);
+        sa.getTargets().add(bear);
+        rec.playChosenSpellAbility(sa);
+        AssertJUnit.assertEquals(marks(), 1, of("\"m\":\"replay\"").size());
+        AssertJUnit.assertEquals(marks(), 2, of("\"cb\":\"chooseTargetsFor(").size());
+    }
+
+    /** What a filter land makes is a choice of the served seat, answered with what the heuristic made. */
+    @Test
+    public void aFilterLandsColoursAreTheHeuristics() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        addCard("Island", s[1]);
+        addCard("Mystic Gate", s[1]);
+        addCard("Plains", s[1]);
+        final Card aven = addCardToZone("Aven Interrupter", s[1], ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        final SpellAbility sa = aven.getFirstSpellAbility();
+        sa.setActivatingPlayer(s[1]);
+        rec.playChosenSpellAbility(sa);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        AssertJUnit.assertEquals(marks(), 1, of("\"m\":\"replay\"").size());
+    }
+
+    /** To forage is asked as a Food or none, and then as three cards of the graveyard. */
+    @Test
+    public void aForageIsAnsweredFromWhatPaidIt() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        addCards("Forest", 2, s[1]);
+        final Card camellia = addCard("Camellia, the Seedmiser", s[1]);
+        addCard("Golden Egg", s[1]);
+        for (int i = 0; i < 4; i++) {
+            addCardToZone("Grizzly Bears", s[1], ZoneType.Graveyard);
+        }
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        SpellAbility forage = null;
+        for (final SpellAbility sa : camellia.getSpellAbilities()) {
+            forage = sa.isActivatedAbility() ? sa : forage;
+        }
+        forage.setActivatingPlayer(s[1]);
+        rec.playChosenSpellAbility(forage);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        AssertJUnit.assertEquals(marks(), 1, of("\"m\":\"replay\"").size());
+        AssertJUnit.assertFalse(marks(), of("\"step\":\"CostForage.food\"").isEmpty());
+    }
+
+    /** Storm's copies, put on the stack together: what is recorded leaves both of them on it. */
+    @Test
+    public void copiesGoOnTheStackAsTheyDoUnrecorded() throws IOException {
+        final int[] held = new int[2];
+        for (int recorded = 0; recorded < 2; recorded++) {
+            final Player[] s = new Player[2];
+            final Game game = board(s);
+            addCards("Mountain", 8, s[1]);
+            final Card eruption = addCardToZone("Elemental Eruption", s[1], ZoneType.Hand);
+            game.getAction().checkStateEffects(true);
+            final V2Recorder rec = seat(game, s[1]);
+            final SpellAbility sa = eruption.getFirstSpellAbility();
+            sa.setActivatingPlayer(s[1]);
+            rec.playChosenSpellAbility(sa);
+            final SpellAbility cast = game.getStack().peekAbility();
+            // a list of the effect's own, as CopySpellAbilityEffect hands over
+            final List<SpellAbility> copies = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                final SpellAbility copy = CardFactory.copySpellAbilityAndPossiblyHost(cast, cast, s[1]);
+                copy.setMayChooseNewTargets(true);
+                copies.add(copy);
+            }
+            if (recorded == 1) {
+                open(game);
+            }
+            rec.orderAndPlaySimultaneousSa(copies);
+            held[recorded] = game.getStack().size();
+        }
+        AssertJUnit.assertEquals(marks(), held[0], held[1]);
+        AssertJUnit.assertEquals(marks(), 1, of("\"m\":\"replay\"").size());
+    }
+
+    private String marks() {
+        return of("\"k\":\"mark\"").toString() + of("\"k\":\"dec\"").size();
     }
 }
