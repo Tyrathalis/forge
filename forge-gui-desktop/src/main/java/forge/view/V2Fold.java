@@ -75,11 +75,18 @@ final class V2Fold {
         }
     }
 
+    /** A printed name without the engine's ids: an effect and a copy are named with them ("Static Effect #5548",
+     *  "Grizzly Bears (12)"), and they count up over a worker's life, so that two arms of one game would differ. */
+    static String plain(String s) {
+        return s.replaceAll(" ?\\(\\d+\\)| ?#\\d+", "");
+    }
+
     private static void fold(Game g) {
         if (g != game || out == null) {
             return;
         }
-        final List<String> d = ForkFidelityCheck.digest(g, true);
+        final List<String> d = new java.util.ArrayList<>(ForkFidelityCheck.digest(g, true));
+        d.replaceAll(V2Fold::plain);
         if (asks++ == FULL) {
             System.err.println("[v2-fold] ask " + FULL + "\n" + String.join("\n", d));
         }
@@ -89,7 +96,7 @@ final class V2Fold {
                 for (AiCardMemory.MemorySet set : AiCardMemory.MemorySet.values()) {
                     final List<String> held = new java.util.ArrayList<>();
                     for (Object o : AiCardMemory.getMemorySet(p, set)) {
-                        held.add(String.valueOf(o));
+                        held.add(plain(String.valueOf(o)));
                     }
                     java.util.Collections.sort(held);
                     memory.append(set).append(held);
