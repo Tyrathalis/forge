@@ -43,8 +43,8 @@ public interface V2Answerer {
 
     /** The one legal answer of a forced ask (the contract's answers() reads 1). */
     static List<Integer> only(V2Ask a) {
-        if (!a.out.isEmpty()) {
-            return a.firstOpen();       // the one answer the exclusions leave (interface version 6, point 1)
+        if (!a.out.isEmpty() || a.weights != null) {
+            return a.firstOpen();       // the one answer the exclusions or a budget leave
         }
         List<Integer> out = new ArrayList<>();
         if (a.form.equals("number")) {

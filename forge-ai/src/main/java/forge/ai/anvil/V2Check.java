@@ -202,6 +202,8 @@ final class V2Check {
          *  Elf in the graveyard, Temple of the False God at four lands): bit 1 where anything a payment does may
          *  meet the condition, bit 2 where only what raises a count on the battlefield may (registry O-168). */
         int dormant;
+        /** Mana a source is making toward the payment that pays no part of it: it will float beside the pool's. */
+        List<Mana> made = Collections.emptyList();
 
         Board(Game g, Player p) {
             this.g = g;
@@ -454,6 +456,19 @@ final class V2Check {
             }
         }
         return false;
+    }
+
+    /** Whether anything in play changes the mana a source makes or adds to it: a replacement of mana made, of its
+     *  type alone among them, or a trigger on a tap for mana or on mana added. */
+    static boolean manaChanged(Game g) {
+        for (Card c : g.getCardsIn(Arrays.asList(ACTIVE))) {
+            for (ReplacementEffect re : c.getReplacementEffects()) {
+                if (re.getMode() == ReplacementType.ProduceMana && re.zonesCheck(g.getZoneOf(c))) {
+                    return true;
+                }
+            }
+        }
+        return manaWatched(g);
     }
 
     /** Whether a trigger adds mana when `c` is tapped for mana by `p`, by the board's own reading of such
@@ -1291,6 +1306,10 @@ final class V2Check {
             } else {
                 away++;
             }
+        }
+        for (Mana m : b.made) {
+            units.add((m.getColor() & ALL) | (m.isSnow() ? SNOW : 0));
+            reach++;
         }
         for (Source s : b.sources) {
             for (int k = 0; k < s.parts.size() && away < 4096; k++) {

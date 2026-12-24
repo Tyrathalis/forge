@@ -395,6 +395,79 @@ public class V2AuditPowerTest extends V2SeatFixture {
         caught("the planted keyword count", audit(game, p, chalice, null), "judge:open>cut:keyword_count");
     }
 
+    /** Mystic Gate's two mana for Wall of Omens ({1}{W}), its {W/U} paid by the Island: {W}{W} and {W}{U} pay, and
+     *  {U}{U} does not (interface version 7, point 13). */
+    private Card wall(final Game game, final Player p) {
+        addCard("Island", p);
+        addCard("Mystic Gate", p);
+        addCardToZone("Island", p, ZoneType.Library);
+        return addCardToZone("Wall of Omens", p, ZoneType.Hand);
+    }
+
+    @Test
+    public void theRealDivisionOfColoursPasses() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        final Map<String, Integer> n = audit(game, p, wall(game, p), null);
+        passed("Wall of Omens by the Gate", n);
+        AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:open>stood") > 0);
+        AssertJUnit.assertTrue("a division that strands the cost was tried: " + n, at(n, "cut_tried:pay_combo") > 0);
+    }
+
+    /** Random boards of sources of several colours, each cast judged: no division the menu cuts pays. The games the
+     *  audit plays hold too few such payments to judge the cut. */
+    @Test
+    public void noDivisionCutOnARandomBoardPays() {
+        final String[] combos = {"Mystic Gate", "Cascade Bluffs", "Rugged Prairie", "Sunken Ruins", "Graven Cairns",
+                "Twilight Mire", "Fire-Lit Thicket", "Axebane Guardian", "Wizard's Rockets", "Pentad Prism"};
+        final String[] others = {"Island", "Plains", "Mountain", "Swamp", "Forest", "Wastes", "Sulfur Falls",
+                "Shivan Reef", "Arcane Sanctum"};
+        final String[] spells = {"Mantis Rider", "Wall of Omens", "Goblin Electromancer", "Mystic Snake",
+                "Living Twister", "Uurg, Spawn of Turg", "Engineered Explosives", "Prismatic Ending",
+                "Academy Loremaster", "Feather, Radiant Arbiter"};
+        final java.util.Random r = new java.util.Random(20261223);
+        final int boards = Integer.getInteger("anvil.test.combo.boards", 60);
+        int tried = 0;
+        int stood = 0;
+        for (int b = 0; b < boards; b++) {
+            final Game game = initAndCreateGame();
+            final Player p = seatOf(game);
+            final StringBuilder what = new StringBuilder();
+            for (int i = 0; i < 1 + r.nextInt(2); i++) {
+                final String c = combos[r.nextInt(combos.length)];
+                final Card card = ready(c, p);
+                if ("Pentad Prism".equals(c)) {
+                    card.setCounters(forge.game.card.CounterEnumType.CHARGE, 2);
+                }
+                what.append(c).append(", ");
+            }
+            for (int i = 0; i < 1 + r.nextInt(3); i++) {
+                final String c = others[r.nextInt(others.length)];
+                ready(c, p);
+                what.append(c).append(", ");
+            }
+            addCardToZone("Island", p, ZoneType.Library);
+            addCardToZone("Grizzly Bears", seatOf(game).getSingleOpponent(), ZoneType.Battlefield);
+            final String spell = spells[r.nextInt(spells.length)];
+            what.append("to ").append(spell);
+            final Map<String, Integer> n = audit(game, p, addCardToZone(spell, p, ZoneType.Hand), null);
+            passed(what.toString(), n);
+            tried += at(n, "cut_tried:pay_combo");
+            stood += at(n, "judge:open>stood");
+        }
+        say("random boards " + boards + ": cut divisions tried " + tried + ", options that stood " + stood);
+        AssertJUnit.assertTrue("the boards judge the cut", tried > 0);
+    }
+
+    /** The planted cut: the last of the divisions that pay is not offered. */
+    @Test
+    public void aPlantedDivisionOfColoursIsCaught() {
+        V2Judge.PLANT = "combo";
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        caught("the planted division", audit(game, p, wall(game, p), null), "judge:open>cut:pay_combo");
+    }
+
     // ------------------------------------------------------------------
     // the boards the reviews of 12-21 reproduced where the listing closes a payable option (O-197, O-168). Each is
     // caught on the bound as it stood then; each bound is fixed, and its test is turned round: the option is open,

@@ -93,7 +93,7 @@ public final class V2Tape {
         int place;          // the count of targeting nodes above it
         final List<GameObject> targets = new ArrayList<>();
         final Map<GameObject, Integer> divided = new IdentityHashMap<>();
-        boolean used;
+        int given;          // the targets an earlier step took (a Flagbearer first), moved to the front of `targets`
     }
 
     private static volatile V2Tape now;
@@ -553,6 +553,11 @@ public final class V2Tape {
                 }
             }
             if (part == null) {
+                // forage asks for a Food before the graveyard, none of them where the heuristic exiles
+                if (a.step.equals("CostForage.food") && a.min == 0
+                        && parts.stream().anyMatch(e -> !e.used && e.name.equals(named) && same(e.payer, a.sa))) {
+                    return List.of();
+                }
                 return null;
             }
         }
@@ -601,16 +606,30 @@ public final class V2Tape {
             throw failed("unanswered", a.cb);
         }
         final List<Integer> picks = new ArrayList<>();
-        for (GameObject t : e.targets) {
+        final List<GameObject> left = e.targets.subList(e.given, e.targets.size());
+        final List<GameObject> taken = new ArrayList<>();
+        for (GameObject t : left) {
             final int at = a.objs.indexOf(t);
-            if (at < 0) {
+            if (at >= 0 && taken.size() < a.max) {
+                picks.add(at);
+                taken.add(t);
+            } else if (at < 0 && a.max >= left.size()) {
                 throw new Failed("illegal");        // the rules do not let the ability be aimed so
             }
-            picks.add(at);
         }
+        // What this step has no room for is a later step's: one of the Flagbearers is asked for before the rest.
+        // Where none comes, the two roads' stacks are unlike.
         if (!a.takes(picks, null)) {
             throw new Failed("illegal");
         }
+        final List<GameObject> after = new ArrayList<>(left);
+        after.removeAll(taken);
+        final List<GameObject> order = new ArrayList<>(taken);
+        order.addAll(after);
+        for (int i = 0; i < order.size(); i++) {
+            e.targets.set(e.given + i, order.get(i));
+        }
+        e.given += taken.size();
         return picks;
     }
 

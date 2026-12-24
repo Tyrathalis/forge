@@ -215,6 +215,9 @@ final class V2Judge {
         if (a.form.equals("order")) {
             return n <= 6;
         }
+        if (a.weights != null) {
+            return a.total(4097) <= 4096;
+        }
         return !a.rep && n <= 12;       // 2^12 subsets at most
     }
 
@@ -244,6 +247,19 @@ final class V2Judge {
             }
             if (a.form.equals("order")) {
                 return all;
+            }
+            if (a.weights != null) {
+                // one pick at a time, each uniform over the options still open and, where it may end, the stop
+                final List<Integer> out = new ArrayList<>();
+                while (true) {
+                    final V2Ask.Open o = a.open(out);
+                    final int width = o.still.size() + (o.mayEnd ? 1 : 0);
+                    final int at = width == 0 ? 0 : r.nextInt(width);
+                    if (at >= o.still.size()) {
+                        return out;
+                    }
+                    out.add(o.still.get(at));
+                }
             }
             final int top = a.rep ? a.max : Math.min(a.max, n);
             final int k = a.min + r.nextInt(Math.max(1, top - a.min + 1));
@@ -320,6 +336,10 @@ final class V2Judge {
             permute(new ArrayList<>(), new boolean[n], out);
             return out;
         }
+        if (a.weights != null) {
+            budgeted(a, 0, new ArrayList<>(), out);
+            return out;
+        }
         if (a.rep) {
             // a set that may take an option more than once: as many of the first option as of any (a judge of
             // payments meets none)
@@ -335,6 +355,20 @@ final class V2Judge {
             subsets(n, k, 0, new ArrayList<>(), out);
         }
         return out;
+    }
+
+    /** The answers of an ask with a budget, each once and its picks in the options' order. */
+    private static void budgeted(V2Ask a, int from, List<Integer> pre, List<List<Integer>> out) {
+        if (a.takes(pre, null)) {
+            out.add(new ArrayList<>(pre));
+        }
+        for (int i = from; i < a.opts.size() && pre.size() < a.max && out.size() < 4096; i++) {
+            pre.add(i);
+            if (a.within(pre)) {
+                budgeted(a, a.rep ? i : i + 1, pre, out);
+            }
+            pre.remove(pre.size() - 1);
+        }
     }
 
     private static void permute(List<Integer> pre, boolean[] used, List<List<Integer>> out) {

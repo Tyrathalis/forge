@@ -222,6 +222,15 @@ final class V2Pay {
         return out;
     }
 
+    /** Whether mana is spent as though it were of another colour or type, or snow mana as any colour. */
+    private static boolean converted(ManaPool pool) {
+        boolean converted = pool.isSnowForColor();
+        for (final byte color : ManaAtom.MANATYPES) {
+            converted |= pool.getPossibleColorUses(color) != color;
+        }
+        return converted;
+    }
+
     private static List<Opt> options(V2Controller seat, Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa,
             int life, boolean effect, java.util.Set<SpellAbility> shut) {
         final ManaPool pool = p.getManaPool();
@@ -316,10 +325,7 @@ final class V2Pay {
         // The bound reads a part's payers by colour. Mana spent as though it were another colour or type (a card
         // played by an effect that says so, a granted conversion, snow for a colour) is not read by it, so there
         // every source is offered.
-        boolean converted = pool.isSnowForColor();
-        for (final byte color : ManaAtom.MANATYPES) {
-            converted |= pool.getPossibleColorUses(color) != color;
-        }
+        final boolean converted = converted(pool);
         if (converted && !sources.isEmpty()) {
             V2Frame.count(g, "pay_unbound:convert");
         }
@@ -624,7 +630,9 @@ final class V2Pay {
                         if (note[0] != null) {
                             cutWhat = note[0] + " need " + a.need;
                         }
-                        if (cutWhat != null) {
+                        if (note[0] != null && note[0].startsWith("pay_combo")) {
+                            pending.add(new Object[] {cutWhat, null});  // read dead whatever is spent after it
+                        } else if (cutWhat != null) {
                             // the mana that came of the pick, its triggers' among it (Wild Growth on a land)
                             final java.util.Set<Mana> came = manaNow(pool, sa);
                             came.removeAll(had);
@@ -667,6 +675,10 @@ final class V2Pay {
             // is paid. Mana that only floated (a land that is not snow tapped for {S}) took nothing the bound kept
             // from the seat, and what a refused activation took was taken back (registry O-201).
             for (Object[] cutPick : pending) {
+                if (cutPick[1] == null) {
+                    V2Judge.stand((String) cutPick[0]);
+                    continue;
+                }
                 for (Mana m : sa.getPayingMana()) {
                     if (((java.util.Set<?>) cutPick[1]).contains(m)) {
                         V2Judge.stand((String) cutPick[0]);
@@ -741,7 +753,10 @@ final class V2Pay {
         if (cost.isAnyPartPayableWith((byte) ManaAtom.GENERIC, pool)) {
             canUse |= ManaAtom.GENERIC;
         }
-        final ColorSet colors = ColorSet.fromMask(0 == needed ? canUse : needed);
+        // where the spell counts the colours spent on it, a colour that pays a generic part is a choice beside one
+        // the cost asks for (interface version 7, point 13)
+        final boolean counted = countsColours(sa);
+        final ColorSet colors = ColorSet.fromMask(0 == needed || counted ? canUse : needed);
         int produced = 0;
         for (final byte color : ManaAtom.MANATYPES) {
             if (chosen.canProduce(MagicColor.toShortString(color)) && colors.hasAnyColor(color)) {
@@ -785,8 +800,22 @@ final class V2Pay {
             produced = tape.makes(chosen, produced);    // of colours the seat is not asked between, the heuristic's
         }
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
-        if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
-            return "activation_refused";
+        final Making before = seat.making;
+        final Making making = new Making(chosen, cost, sa);
+        if (picksColours(chosen, counted)) {
+            // the engine then asks the seat for the colours in place of taking the needed ones in a fixed order
+            chosen.getManaPart().clearExpressChoice();
+            seat.making = making;
+        }
+        try {
+            if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
+                return "activation_refused";
+            }
+        } finally {
+            seat.making = before;
+        }
+        if (making.cut != null) {
+            note[0] = making.cut;
         }
         if (colourCut != 0 && chosen.getManaPart() != null && chosen.getManaPart().getLastManaProduced() != null) {
             for (Mana m : chosen.getManaPart().getLastManaProduced()) {
@@ -803,6 +832,217 @@ final class V2Pay {
         }
         pool.payManaFromAbility(sa, cost, chosen);
         return null;
+    }
+
+    // ------------------------------------------------------------------
+    // the colours a source makes toward a payment (interface version 7, point 13)
+
+    /** A source whose colours the seat picks as it makes them: what it is and the payment it is activated for. The
+     *  seat holds it while the ability is played (`V2Controller.making`). */
+    static final class Making {
+        final SpellAbility ma;
+        final ManaCostBeingPaid cost;
+        final SpellAbility sa;
+        /** The audit of the cuts: the colours taken were none the live seat would have been offered. */
+        String cut;
+
+        Making(SpellAbility ma, ManaCostBeingPaid cost, SpellAbility sa) {
+            this.ma = ma;
+            this.cost = cost;
+            this.sa = sa;
+        }
+
+        void cut(String what) {
+            V2Judge.tried("pay_combo");
+            cut = "pay_combo:" + what + " of " + ma.getHostCard();
+        }
+    }
+
+    /** What a script says where it reads the colours or kinds of mana spent on its own spell or ability. */
+    private static final java.util.regex.Pattern COUNTS = java.util.regex.Pattern.compile(
+            "\\bConverge\\b|\\bSunburst\\b|\\bAdamant\\b|EachSpentToCast|NoDifferentColors|Mana(Not)?Spent\\$");
+    private static final java.util.regex.Pattern ABILITY_COUNTS = java.util.regex.Pattern.compile(
+            "ManaColorsPaid|ActivationColor|RememberCostMana");
+
+    /** Whether the spell or ability being paid for reads the colours or kinds of the mana spent on it (sunburst,
+     *  converge, adamant, a colour that "was spent to cast this spell"). */
+    static boolean countsColours(SpellAbility sa) {
+        final Card host = sa.getHostCard();
+        if (host == null) {
+            return false;
+        }
+        final java.util.regex.Pattern p = sa.isSpell() ? COUNTS : ABILITY_COUNTS;
+        for (String text : host.getSVars().values()) {
+            if (text != null && p.matcher(text).find()) {
+                return true;
+            }
+        }
+        if (sa.isSpell()) {
+            for (forge.game.keyword.KeywordInterface k : host.getKeywords()) {
+                if (p.matcher(k.getOriginal()).find()) {
+                    return true;
+                }
+            }
+        }
+        final List<forge.game.CardTraitBase> traits = new ArrayList<>();
+        for (SpellAbility a : host.getAllSpellAbilities()) {
+            for (SpellAbility s = a; s != null; s = s.getSubAbility()) {
+                traits.add(s);
+            }
+        }
+        host.getTriggers().forEach(traits::add);
+        host.getReplacementEffects().forEach(traits::add);
+        host.getStaticAbilities().forEach(traits::add);
+        for (forge.game.CardTraitBase t : traits) {
+            for (Map.Entry<String, String> e : t.getMapParams().entrySet()) {
+                if (p.matcher(e.getKey() + "$ " + e.getValue()).find()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether the seat is asked for the colours a source makes: it makes a combination of two colours or more, and
+     *  more than one mana, or its one mana goes on a spell that counts colours. */
+    private static boolean picksColours(SpellAbility ma, boolean counted) {
+        final AbilityManaPart part = ma.getManaPart();
+        if (part == null || !part.isComboMana()) {
+            return false;
+        }
+        final String made = part.getComboColors(ma);
+        return !made.isBlank() && ColorSet.fromNames(made.trim().split(" ")).countColors() > 1
+                && (counted || ma.hasParam("Each") || !"1".equals(ma.getParamOrDefault("Amount", "1")));
+    }
+
+    /** At most this many divisions of a source's mana among its colours are read; past it every one is offered. */
+    private static final int WAYS = 5000;
+
+    /**
+     * The divisions of `amount` mana among `colors` (the count of each, in that order) that leave the rest of the
+     * payment coverable: each is put on the cost as the engine puts it, mana by mana in the colours' order, and what
+     * pays nothing floats and may still pay a source's own cost. The board is read as it stands, the source's own
+     * cost paid. Null where the bound does not say, or finds none: every division is then offered.
+     */
+    static List<int[]> ways(V2Controller seat, Making m, List<Byte> colors, int amount, int each) {
+        final Player p = seat.getPlayer();
+        final Game g = seat.getGame();
+        final ManaPool pool = p.getManaPool();
+        final AbilityManaPart part = m.ma.getManaPart();
+        if (!BOUND || colors.isEmpty() || m.ma.getAllManaParts().size() != 1 || converted(pool)
+                || !part.meetsManaRestrictions(m.sa) || V2Check.manaChanged(g)) {
+            return null;
+        }
+        try {
+            final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+            final List<Mana> made = new ArrayList<>();
+            for (byte color : colors) {
+                made.add(new Mana(color, m.ma.getHostCard(), part, p));
+            }
+            final List<int[]> all = new ArrayList<>();
+            divide(new int[colors.size()], 0, amount, each, all);
+            if (all.size() > WAYS) {
+                V2Frame.count(g, "pay_combo_unread");
+                return null;
+            }
+            final List<int[]> out = new ArrayList<>();
+            final Map<String, Boolean> known = new java.util.HashMap<>();
+            for (int[] way : all) {
+                final ManaCostBeingPaid sim = new ManaCostBeingPaid(m.cost);
+                final List<Mana> floats = new ArrayList<>();
+                for (int i = 0; i < way.length; i++) {
+                    final Mana one = made.get(i);
+                    for (int k = 0; k < way[i]; k++) {
+                        if (m.sa.allowsPayingWithShard(part.getSourceCard(), one.getColor())
+                                && sim.isNeeded(one, pool)) {
+                            sim.payMana(one, pool);
+                        } else {
+                            floats.add(one);
+                        }
+                    }
+                }
+                final List<ManaCostShard> left = sim.getUnpaidShards();
+                final boolean ok = known.computeIfAbsent(left + "|" + floats, k -> {
+                    b.made = floats;
+                    return V2Check.rest(b, m.sa, left, null);
+                });
+                if (ok) {
+                    out.add(way);
+                }
+            }
+            if (V2Judge.plant("combo") && out.size() > 1) {
+                out.remove(out.size() - 1);     // planted: a division that pays is not offered
+            }
+            if (out.isEmpty()) {
+                V2Frame.count(g, "pay_combo_none");
+                return null;
+            }
+            return out;
+        } catch (RuntimeException e) {
+            V2Frame.count(g, "pay_combo_error");
+            return null;
+        }
+    }
+
+    private static void divide(int[] way, int at, int left, int each, List<int[]> out) {
+        if (out.size() > WAYS) {
+            return;
+        }
+        if (at == way.length - 1) {
+            if (left <= each) {
+                way[at] = left;
+                out.add(way.clone());
+            }
+            return;
+        }
+        for (int n = Math.min(each, left); n >= 0; n--) {
+            way[at] = n;
+            divide(way, at + 1, left - n, each, out);
+        }
+    }
+
+    /**
+     * The colours offered to a source that makes one mana, or several of one colour, of `colors`: those that pay a
+     * part of the cost, and of them, `read`, those that leave the rest coverable. The colours themselves where that
+     * leaves none.
+     */
+    static ColorSet menu(V2Controller seat, Making m, ColorSet colors, boolean read) {
+        final ManaPool pool = seat.getPlayer().getManaPool();
+        final List<Byte> pays = new ArrayList<>();
+        byte mask = 0;
+        for (final byte color : MagicColor.WUBRG) {
+            if (colors.hasAnyColor(color) && m.cost.isAnyPartPayableWith(color, pool)) {
+                pays.add(color);
+                mask |= color;
+            }
+        }
+        if (pays.isEmpty()) {
+            return colors;
+        }
+        if (!read) {
+            return ColorSet.fromMask(mask);
+        }
+        final Card host = m.ma.getHostCard();
+        final int each = !m.ma.hasParam("Each") ? 1
+                : forge.game.ability.AbilityUtils.calculateAmount(host, m.ma.getParam("Each"), m.ma);
+        final int amount = !m.ma.hasParam("Amount") ? 1
+                : forge.game.ability.AbilityUtils.calculateAmount(host, m.ma.getParam("Amount"), m.ma);
+        if (amount != 1 || each < 1) {
+            return ColorSet.fromMask(mask);
+        }
+        final List<int[]> ways = ways(seat, m, pays, each, each);
+        if (ways == null) {
+            return ColorSet.fromMask(mask);
+        }
+        byte open = 0;
+        for (int[] way : ways) {
+            for (int i = 0; i < way.length; i++) {
+                if (way[i] == each) {
+                    open |= pays.get(i);
+                }
+            }
+        }
+        return ColorSet.fromMask(open == 0 ? mask : open);
     }
 
     // ------------------------------------------------------------------
@@ -947,11 +1187,22 @@ final class V2Pay {
                             keep |= one;
                         }
                     }
-                    colors = ColorSet.fromMask(keep != 0 ? keep : colors.getColor() & left.getUnpaidColors());
+                    // as colourless it pays a generic part alone, so where none is left, or a later member needs
+                    // it, that is no option (interface version 7, point 15)
+                    final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
+                    final boolean plain = after.payManaViaConvoke((byte) 0) != null
+                            && everyMemberPays(chosen, i + 1, after, false);
+                    final byte unpaid = (byte) (colors.getColor() & left.getUnpaidColors());
+                    if (keep == 0 && !plain) {
+                        keep = unpaid;          // no colour leaves the later members a part: the order's own refusal
+                    }
+                    final boolean asked = Integer.bitCount(unpaid & 0xff) > 1
+                            && Integer.bitCount(keep & 0xff) + (plain ? 1 : 0) > 1;
+                    colors = ColorSet.fromMask(keep);
+                    color = asked ? seat.convokeColor(c, colors, plain) : keep;
+                } else {
+                    color = colors.getColor();
                 }
-                color = colors.isMulticolor()
-                        ? seat.chooseColorAllowColorless("Convoke " + c + " for which color?", c, colors)
-                        : colors.getColor();
             }
             final ManaCostShard shard = left.payManaViaConvoke(color);
             if (shard == null) {

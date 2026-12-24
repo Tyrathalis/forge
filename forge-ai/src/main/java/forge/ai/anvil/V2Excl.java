@@ -87,6 +87,7 @@ final class V2Excl {
         // ask for another, whatever order the cards were picked in (O-181).
         return a.cb + "|" + a.step + "|" + a.form + "|"
                 + (a.form.equals("number") ? a.lo + ".." + a.hi : a.opts.size() + ":" + a.min + ".." + a.max)
+                + (a.weights == null ? "" : ":" + a.budget + java.util.Arrays.toString(a.weights))
                 + "|" + a.q + "|" + a.subj + "|" + (a.host == null ? "" : a.host.getId()) + "|" + a.ak;
     }
 

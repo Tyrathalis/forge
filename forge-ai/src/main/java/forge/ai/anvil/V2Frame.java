@@ -650,8 +650,17 @@ public final class V2Frame {
         if (a.subj != null) {
             sb.append(",\"subj\":").append(a.subj);
         }
-        if (a.whole) {
-            sb.append(",\"cond\":{\"whole\":true}");
+        if (a.whole || a.weights != null) {
+            sb.append(",\"cond\":{");
+            if (a.weights != null) {
+                // the options cost a part of one budget (interface version 7, point 12)
+                sb.append("\"budget\":{\"total\":").append(a.budget).append(",\"w\":")
+                        .append(java.util.Arrays.toString(a.weights).replace(" ", "")).append('}');
+            }
+            if (a.whole) {
+                sb.append(a.weights != null ? "," : "").append("\"whole\":true");
+            }
+            sb.append('}');
         }
         if (a.call < 0) {
             a.call = nextCall++;        // an ask that is the whole of its callback's invocation
