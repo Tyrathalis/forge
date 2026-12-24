@@ -652,13 +652,35 @@ final class V2Opt {
     /** A diagnostic: no mana ability is listed at priority, as at version 4 (-Danvil.v2.skip=mana). */
     private static final boolean NO_MANA = off("mana");
 
+    /** The abilities with those that a permission to play the card gives in the order the permissions were made.
+     *  The engine keeps a card's permissions by the hash of an ability's id. Ids count on from game to game in a
+     *  process, so its order of two permissions differs with what the process played before. */
+    static List<SpellAbility> inOrderGranted(List<SpellAbility> all) {
+        List<SpellAbility> given = new ArrayList<>();
+        for (SpellAbility sa : all) {
+            if (sa != null && sa.getMayPlay() != null) {
+                given.add(sa);
+            }
+        }
+        if (given.size() < 2) {
+            return all;
+        }
+        given.sort(java.util.Comparator.comparingInt(sa -> sa.getMayPlay().getId()));
+        List<SpellAbility> out = new ArrayList<>(all.size());
+        java.util.Iterator<SpellAbility> next = given.iterator();
+        for (SpellAbility sa : all) {
+            out.add(sa != null && sa.getMayPlay() != null ? next.next() : sa);
+        }
+        return out;
+    }
+
     private static List<Built> listing0(Game g, Player p) {
         List<Map.Entry<SpellAbility, Way>> found = new ArrayList<>();
         final List<Card> cards = sources(g, p);
         for (Card c : cards) {
             List<SpellAbility> bases;
             try {
-                bases = c.getAllPossibleAbilities(p, true);
+                bases = inOrderGranted(c.getAllPossibleAbilities(p, true));
             } catch (RuntimeException e) {
                 V2Frame.count(g, "listing_error:" + e.getClass().getSimpleName());
                 continue;
