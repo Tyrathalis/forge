@@ -49,7 +49,7 @@ public final class V2Frame {
     private static final int ZSTD_LEVEL = 3;
     /** The SHA-256 of Anvil's anvil/v2/contract/callbacks.yaml as this fork was built with it: the wire's hello
      *  carries it, and a server built with another catalogue ends the session (wire.proto, WorkerHello). */
-    public static final String CATALOGUE_SHA256 = "39dd58e16e42147e41d743d38b1f52c0e2f941f5d7a92190bf903c1865b20ece";
+    public static final String CATALOGUE_SHA256 = "dd03eb6dbf85921c215f7ae059ace8d6b1b31aaa74dd15471c997a53462c8212";
 
     /** The game record's `asks.plain_taps` (point 11): whether a priority ask lists every mana ability, one whose
      *  whole cost is a tap and whose whole effect is mana among them. Off unless -Danvil.v2.plain_taps=true. The
