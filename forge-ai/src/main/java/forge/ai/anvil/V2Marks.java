@@ -32,6 +32,9 @@ final class V2Marks {
         if (!fd && z == ZoneType.Battlefield && c.isClassCard() && c.getClassLevel() > 0) {
             sb.append(",\"lvl\":").append(c.getClassLevel());
         }
+        if (!fd && c.getProtectingPlayer() != null && players.contains(c.getProtectingPlayer())) {
+            sb.append(",\"prot\":").append(players.indexOf(c.getProtectingPlayer()));
+        }
         final TreeSet<String> st = new TreeSet<>();
         mark(st, "monstrous", c.isMonstrous());
         mark(st, "renowned", c.isRenowned());
@@ -42,6 +45,10 @@ final class V2Marks {
         mark(st, "ringbearer", c.isRingBearer());
         mark(st, "foretold", c.isForetold());
         mark(st, "plotted", c.isPlotted());
+        mark(st, "detained", c.isDetained());
+        for (Player p : players) {
+            mark(st, "exerted", c.isExertedBy(p));      // until that player's next untap step has passed it over
+        }
         if (!fd && z == ZoneType.Battlefield && c.isRoom()) {
             for (String door : c.getUnlockedRoomNames()) {
                 st.add("door:" + door);
@@ -133,6 +140,17 @@ final class V2Marks {
         if (x.isInZone(ZoneType.Exile) || permanent && x.isInZone(ZoneType.Battlefield)) {
             out.put(x.getId(), x);
         }
+    }
+
+    /** Whether a card's mode was chosen in secret: the engine keeps such a mode where it keeps an open one, and the
+     *  script alone says which it is. No card of the pools chooses one so. */
+    static boolean secretMode(Card c) {
+        for (String s : c.getSVars().values()) {
+            if (s.contains("SetChosenMode$") && s.contains("Secretly$")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The scripts of everything a card can do as it stands, for a search in them. */

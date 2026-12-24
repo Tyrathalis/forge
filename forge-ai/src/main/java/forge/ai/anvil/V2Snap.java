@@ -62,6 +62,9 @@ final class V2Snap {
         int ap = players.indexOf(ph.getPlayerTurn());
         if (ap >= 0) {
             sb.append(",\"ap\":").append(ap);
+            if (ph.getPlayerTurn().isExtraTurn()) {
+                sb.append(",\"xt\":1");
+            }
         }
         if (g.getMonarch() != null) {
             sb.append(",\"mono\":").append(players.indexOf(g.getMonarch()));
@@ -111,6 +114,7 @@ final class V2Snap {
             if (p.getLandsPlayedThisTurn() > 0) {
                 sb.append(",\"lands\":").append(p.getLandsPlayedThisTurn());
             }
+            limits(sb, p, ph);
             sb.append(",\"hand\":").append(p.getCardsIn(ZoneType.Hand).size())
                     .append(",\"lib\":").append(p.getCardsIn(ZoneType.Library).size());
             List<Card> commanders = p.getCommanders();
@@ -313,7 +317,7 @@ final class V2Snap {
             sb.append(",\"attp\":").append(players.indexOf(c.getPlayerAttachedTo()));
         }
         if (!hidden) {
-            choices(sb, c, players, know);
+            choices(sb, c, fd, players, know);
             V2Marks.write(sb, c, z, fd, players, know);
         }
         String atkRef = atk.get(c.getId());
@@ -370,6 +374,23 @@ final class V2Snap {
         return c.isToken() || c.isTokenCard() || c.isEmblem() || V2Know.copyOrClone(c)
                 || c.getCurrentStateName() != forge.card.CardStateName.Original || V2Know.otherState(c)
                 || c.getName().isEmpty() || changed(c);
+    }
+
+    /** The limits a player is under where they are not the rules' own, and the extra turns it is owed. Read from the
+     *  view where the player's getter would ask its controller. */
+    private static void limits(StringBuilder sb, Player p, PhaseHandler ph) {
+        int lands = p.getView().hasUnlimitedLandPlay() ? -1 : Math.max(0, p.getMaxLandPlays());
+        if (lands != 1) {
+            sb.append(",\"landmax\":").append(lands);
+        }
+        int hand = p.isUnlimitedHandSize() ? -1 : Math.max(0, p.getMaxHandSize());
+        if (hand != 7) {
+            sb.append(",\"handmax\":").append(hand);
+        }
+        int turns = ph.countExtraTurns(p);
+        if (turns > 0) {
+            sb.append(",\"xturns\":").append(turns);
+        }
     }
 
     /** The floating mana with a restriction or a rider (interface version 7, point 9), alike units together, in the
@@ -523,7 +544,7 @@ final class V2Snap {
 
     /** What was chosen for a card, read from the view (the table's public
      *  knowledge). A chosen card is a reference, never a bare id. */
-    private static void choices(StringBuilder sb, Card c, List<Player> players, V2Know know) {
+    private static void choices(StringBuilder sb, Card c, boolean fd, List<Player> players, V2Know know) {
         CardView v = c.getView();
         if (v == null) {
             return;
@@ -578,6 +599,16 @@ final class V2Snap {
                 ch.append(i > 0 ? "," : "").append(Obs.q(named.get(i)));
             }
             ch.append(']');
+        }
+        // the choices that say which card this is are not written of one that lies face down
+        if (!fd) {
+            String mode = c.getChosenMode();
+            if (mode != null && !mode.isEmpty() && !V2Marks.secretMode(c)) {
+                ch.append(",\"mode\":[").append(Obs.q(mode)).append(']');     // the engine holds the last one chosen
+            }
+            if (c.getChosenEvenOdd() != null) {
+                ch.append(",\"parity\":").append(Obs.q(c.getChosenEvenOdd().name().toLowerCase(java.util.Locale.ROOT)));
+            }
         }
         if (ch.length() > 0) {
             sb.append(",\"cho\":{").append(ch, 1, ch.length()).append('}');
