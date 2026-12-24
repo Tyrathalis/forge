@@ -28,6 +28,7 @@ import forge.ai.simulation.GameCopier;
 import forge.ai.anvil.AnvilLobbyPlayer;
 import com.google.common.collect.Lists;
 import forge.ai.anvil.AnvilOptions;
+import forge.ai.anvil.AnvilUndo;
 import forge.ai.anvil.Census;
 import forge.game.spellability.SpellAbility;
 import forge.ai.anvil.ChoiceDirective;
@@ -1318,9 +1319,10 @@ public final class AnvilRun {
                 }
                 extraS += Integer.getInteger("anvil.v2.audit.clock", 0); // v2's writer audit stalls the game it reads
                 final boolean[] drawClockHit = {false};
+                AnvilUndo.newGame();
                 ScheduledFuture<?> drawClock = watchdogs.schedule(() -> {
                     drawClockHit[0] = true;
-                    game.setGameOver(GameEndReason.Draw);
+                    AnvilUndo.endGame(game, GameEndReason.Draw);     // not inside a play that is undone
                 }, DRAW_CLOCK_S + extraS, TimeUnit.SECONDS);
                 String status;
                 try {

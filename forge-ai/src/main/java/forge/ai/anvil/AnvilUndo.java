@@ -22,6 +22,7 @@ import forge.ai.PlayerControllerAi;
 import forge.ai.AiCache;
 import forge.ai.RunawayLoop;
 import forge.game.Game;
+import forge.game.GameEndReason;
 import forge.game.card.Card;
 import forge.game.card.token.TokenInfo;
 import forge.game.combat.CombatView;
@@ -197,6 +198,51 @@ public final class AnvilUndo {
             return false;
         }
         return true;
+    }
+
+    private static final Object ROADS = new Object();
+    private static int roads;
+    private static Runnable due;
+
+    /** The game thread is about to play what it may undo; {@link #leave} ends it. They nest. */
+    static void enter() {
+        synchronized (ROADS) {
+            roads++;
+        }
+    }
+
+    /** The outermost one gives way to an end that waited for it. */
+    static void leave() {
+        synchronized (ROADS) {
+            if (--roads == 0 && due != null) {
+                final Runnable end = due;
+                due = null;
+                end.run();
+            }
+        }
+    }
+
+    /**
+     * Ends the game from another thread than its own (the box's draw clock). An end that landed inside a play that
+     * is undone would be undone with it, so it waits until none is under way; the game thread then ends the game
+     * itself. A play that never ends is the hard cap's to stop.
+     */
+    public static void endGame(final Game game, final GameEndReason reason) {
+        synchronized (ROADS) {
+            if (roads == 0) {
+                game.setGameOver(reason);
+            } else {
+                due = () -> game.setGameOver(reason);
+            }
+        }
+    }
+
+    /** A new game: nothing of the one before it, which may have ended by a throw, is under way or due. */
+    public static void newGame() {
+        synchronized (ROADS) {
+            roads = 0;
+            due = null;
+        }
     }
 
     /** Marks taken, marks that failed, undos made and undos that were not clean, in this JVM. */

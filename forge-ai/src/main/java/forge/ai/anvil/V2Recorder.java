@@ -401,14 +401,20 @@ public class V2Recorder extends CensusPlayerController {
 
     @Override
     public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
-        if (!roads()) {
-            return super.payCombatCost(card, cost, sa, prompt);
-        }
         final BooleanSupplier stock = () -> super.payCombatCost(card, cost, sa, prompt);
-        return effect("combat_cost", sa, stock, () -> {
-            count("unwritten:payCombatCost");
+        if (!live()) {
             return stock.getAsBoolean();
-        }, c -> c.payCombatCost(card, cost, sa, prompt), card, cost);
+        }
+        if (cost.isOnlyManaCost() && cost.getTotalMana().isZero()) {
+            return stock.getAsBoolean();        // nothing to pay, and no ask
+        }
+        if (!V2Controller.payable(getGame(), getPlayer(), cost, sa, new boolean[1])) {
+            count("cannot_pay:payCombatCost(Card,Cost,SpellAbility,String)");
+            return stock.getAsBoolean();
+        }
+        final BooleanSupplier written = () -> asks.payCombatCost(card, sa, stock);
+        return !roads() ? written.getAsBoolean() : effect("combat_cost", sa, written, written,
+                c -> c.payCombatCost(card, cost, sa, prompt), card, cost);
     }
 
     // ------------------------------------------------------------------

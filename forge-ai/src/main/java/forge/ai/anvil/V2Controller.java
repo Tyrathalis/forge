@@ -701,6 +701,15 @@ public class V2Controller extends V2Base {
 
     @Override
     public boolean playChosenSpellAbility(SpellAbility sa) {
+        AnvilUndo.enter();
+        try {
+            return playChosen(sa);
+        } finally {
+            AnvilUndo.leave();
+        }
+    }
+
+    private boolean playChosen(SpellAbility sa) {
         Census.entered(getGame(), getPlayer(), "playChosenSpellAbility", "sa", Census.str(sa));
         Game g = getGame();
         Player p = getPlayer();
@@ -712,6 +721,7 @@ public class V2Controller extends V2Base {
             return false;
         }
         streak++;
+        unaimed(sa);        // where the heuristic answered for a fault
         if (sa.isLandAbility()) {
             // a land play asks nothing and cannot be refused once the play test passes: no mark
             V2Frame.openAction(g, p, true);
@@ -1071,6 +1081,15 @@ public class V2Controller extends V2Base {
     /** One option played under a mark with the heuristic answering, read, and undone: "stood", or the callback
      *  the refusal followed ("pay", "tgt", "announce", "cost", "none", "other"), or "threw". */
     private String trial(Game g, Player p, V2Opt.Built opt) {
+        AnvilUndo.enter();
+        try {
+            return tried(g, p, opt);
+        } finally {
+            AnvilUndo.leave();
+        }
+    }
+
+    private String tried(Game g, Player p, V2Opt.Built opt) {
         AnvilUndo.Mark mark = AnvilUndo.mark(g, opt.way.base);    // as the play and the judge mark it
         if (mark == null) {
             count("audit_mark_failed");
@@ -1352,6 +1371,15 @@ public class V2Controller extends V2Base {
     /** `free`: every bound off, as the judge plays; off, the play is the seat's as the bounds make it, quiet and put
      *  back all the same (what a fork test reads the bounds' asks by). */
     String judge(V2Opt.Built opt, V2Judge.Pick pick, boolean free) {
+        AnvilUndo.enter();
+        try {
+            return judgeOnce(opt, pick, free);
+        } finally {
+            AnvilUndo.leave();
+        }
+    }
+
+    private String judgeOnce(V2Opt.Built opt, V2Judge.Pick pick, boolean free) {
         final Game g = getGame();
         final Player p = getPlayer();
         // the option's ability is held beside the game: a cast moves its host to the stack's copy of the card, and
@@ -1421,12 +1449,23 @@ public class V2Controller extends V2Base {
         last = null;
         calls = 0;
         injected = true;        // the undo point's proof injects nothing into it
+        unaimed(opt == null ? null : opt.way.base);
         try {
             return opt == null ? play.test(this) : PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base);
         } finally {
             open = null;
             injected = false;
             asks.tape = null;
+        }
+    }
+
+    /** Takes the heuristic's targets off an ability: it aims one as it weighs it, and an ask that counts what can
+     *  still be targeted (X targets) would show how many it chose. */
+    private static void unaimed(SpellAbility base) {
+        for (SpellAbility n = base; n != null; n = n.getSubAbility()) {
+            if (n.usesTargeting()) {
+                n.resetTargets();
+            }
         }
     }
 

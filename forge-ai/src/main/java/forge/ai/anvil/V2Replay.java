@@ -86,6 +86,15 @@ final class V2Replay {
             // whose mark names every ask of it
             return (play.written == null ? play.stock : play.written).getAsBoolean();
         }
+        AnvilUndo.enter();
+        try {
+            return roads(seat, g, p, play);
+        } finally {
+            AnvilUndo.leave();
+        }
+    }
+
+    private static boolean roads(V2Recorder seat, Game g, Player p, Play play) {
         final long t0 = System.nanoTime();
         String why = play.why;
         V2Frame.Held held = null;
@@ -110,9 +119,9 @@ final class V2Replay {
                         why = "not_played";
                     } else {
                         play.note.accept(tape);
-                        noted = digest(g, play);
                         why = tape.broken();
                     }
+                    noted = digest(g, play);
                 } catch (RuntimeException e) {
                     why = said(e);
                 } finally {
@@ -198,14 +207,22 @@ final class V2Replay {
             recording = false;
             V2Frame.mute(g, false);
         }
-        if (stood) {
-            final String apart = unlike(noted, digest(g, play));
+        play.why = why;
+        if (noted != null) {
+            // whether the replay stood or failed, the last road is the first one played again
+            final String because = detail;
+            final String apart = ok != said ? "unlike:answer" : unlike(noted, digest(g, play));
             if (apart != null) {
                 // the heuristic's road went another way than it did when it was noted: an undo left something behind
                 V2Frame.count(g, "replay_diverged");
-                System.err.println("[v2-replay] DIVERGED " + play.kind + " " + apart + detail);
+                System.err.println("[v2-replay] DIVERGED " + play.kind + " " + (stood ? "" : "after " + why + " ")
+                        + apart + detail);
+                detail = "";
                 return voided(g);
             }
+            detail = because;
+        }
+        if (stood) {
             V2Frame.commit(g, held);
             V2Frame.count(g, "replay:" + play.kind);
         } else {
@@ -219,7 +236,6 @@ final class V2Replay {
             }
         }
         detail = "";
-        play.why = why;
         if (V2Frame.lastAsk(g) >= first) {
             V2Frame.replayed(g, p, first, why);
         }
@@ -403,8 +419,61 @@ final class V2Replay {
         if (c.isCreature()) {
             sb.append(' ').append(c.getNetPower()).append('/').append(c.getNetToughness());
         }
+        chosen(sb, c);
         sb.append('\n');
     }
+
+    /** What a card has chosen or been given a choice of. */
+    private static void chosen(StringBuilder sb, Card c) {
+        if (c.hasChosenType()) {
+            sb.append(" type ").append(c.getChosenType());
+        }
+        if (c.hasChosenType2()) {
+            sb.append(" type2 ").append(c.getChosenType2());
+        }
+        if (c.hasChosenColor()) {
+            sb.append(" color ").append(sorted(c.getChosenColors()));
+        }
+        if (c.hasNamedCard()) {
+            sb.append(" name ").append(c.getNamedCards());
+        }
+        if (c.hasChosenNumber()) {
+            sb.append(" number ").append(c.getChosenNumber());
+        }
+        if (c.hasChosenPlayer()) {
+            sb.append(" player ").append(c.getChosenPlayer().getId());
+        }
+        if (c.hasChosenCard()) {
+            sb.append(" card");
+            for (Card k : c.getChosenCards()) {
+                sb.append(' ').append(k.getId());
+            }
+        }
+        if (c.getChosenDirection() != null) {
+            sb.append(" direction ").append(c.getChosenDirection());
+        }
+        if (c.getChosenEvenOdd() != null) {
+            sb.append(" parity ").append(c.getChosenEvenOdd());
+        }
+        if (c.getChosenMode() != null && !c.getChosenMode().isEmpty()) {
+            sb.append(" mode ").append(c.getChosenMode());
+        }
+    }
+
+    private static List<String> sorted(Iterable<String> of) {
+        final List<String> out = new ArrayList<>();
+        of.forEach(out::add);
+        Collections.sort(out);
+        return out;
+    }
+
+    /** What a node of an ability says, without the engine's ids, which each road hands out in its own order. */
+    private static String says(SpellAbility n) {
+        final String d = n.getDescription();
+        return d == null ? "" : ID.matcher(d).replaceAll("").replace('\n', ' ');
+    }
+
+    private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile(" ?\\(\\d+\\)");
 
     private static String named(Object o) {
         // a spell is one target whether the engine holds it as its ability or, as the heuristic aims a few, its card
@@ -421,6 +490,7 @@ final class V2Replay {
             if (n.getApi() == null) {
                 stack.append(V2Opt.trunc(String.valueOf(n)));
             }
+            stack.append(' ').append(says(n));
             if (n.usesTargeting()) {
                 final List<String> at = new ArrayList<>();
                 for (GameObject o : n.getTargets()) {
