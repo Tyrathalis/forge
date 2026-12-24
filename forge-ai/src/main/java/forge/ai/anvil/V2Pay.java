@@ -780,6 +780,10 @@ final class V2Pay {
                 produced = (usable & ManaAtom.COLORLESS) != 0 ? 0 : usable;
             }
         }
+        final V2Tape tape = V2Tape.on(seat.getGame());
+        if (tape != null) {
+            produced = tape.makes(chosen, produced);    // of colours the seat is not asked between, the heuristic's
+        }
         chosen.setManaExpressChoice(ColorSet.fromMask(produced));
         if (!PlaySpellAbility.playSpellAbility(seat, chosen.getActivatingPlayer(), chosen)) {
             return "activation_refused";

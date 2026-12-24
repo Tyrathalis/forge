@@ -4,8 +4,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import org.apache.commons.lang3.tuple.ImmutablePair;
+
+import com.google.common.collect.ListMultimap;
 
 import forge.LobbyPlayer;
 import forge.card.ColorSet;
@@ -14,6 +19,7 @@ import forge.card.mana.ManaCostShard;
 import forge.game.Game;
 import forge.game.GameEntity;
 import forge.game.GameObject;
+import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
@@ -22,6 +28,7 @@ import forge.game.card.CounterType;
 import forge.game.combat.Combat;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPartMana;
+import forge.game.card.sticker.Sticker;
 import forge.game.keyword.KeywordInterface;
 import forge.game.mana.ManaConversionMatrix;
 import forge.game.player.DelayedReveal;
@@ -32,6 +39,7 @@ import forge.game.replacement.ReplacementEffect;
 import forge.game.spellability.AbilitySub;
 import forge.game.spellability.OptionalCostValue;
 import forge.game.spellability.SpellAbility;
+import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.WrappedAbility;
 import forge.game.zone.ZoneType;
@@ -250,9 +258,132 @@ public class V2Recorder extends CensusPlayerController {
         play.why = picked == null || picked.way == null || picked.shut != null ? "unlisted" : null;
         play.also = play.why == null ? new Object[] {sa, picked.way.base} : new Object[] {sa};
         play.stock = () -> super.playChosenSpellAbility(sa) && (failedBefore || !getAi().hasFailedToCast(sa));
-        play.note = t -> t.aimed(sa);
+        play.note = aims(List.of(sa));
         V2Replay.run(this, play);
         return true;        // as the stock seat's own
+    }
+
+    /** Notes the targets of what a play put on the stack, as the stack holds them: the heuristic's own object can
+     *  be put back once it is there. What did not go on the stack is read as it is left. */
+    private Consumer<V2Tape> aims(List<SpellAbility> played) {
+        final List<SpellAbilityStackInstance> before = V2Asks.list(getGame().getStack());
+        return t -> {
+            final List<Card> held = new ArrayList<>();
+            for (SpellAbilityStackInstance si : getGame().getStack()) {
+                if (!before.contains(si)) {
+                    t.aimed(si.getSpellAbility());
+                    held.add(si.getSpellAbility().getHostCard());
+                }
+            }
+            for (SpellAbility sa : played) {
+                if (!held.contains(sa.getHostCard())) {
+                    t.aimed(sa);
+                }
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // plays and payments outside a priority action
+
+    /** Whether the two roads of a play can be run here: the game is recorded, and this is no part of a play that is
+     *  itself noted or replayed. */
+    private boolean roads() {
+        return V2Replay.ON && V2Frame.on(getGame()) && !V2Probe.on() && V2Tape.on(getGame()) == null;
+    }
+
+    /** A callback of a resolution in which the seat plays or pays, with its asks written from a replay. */
+    private boolean effect(String kind, SpellAbility sa, BooleanSupplier stock, BooleanSupplier written,
+            Predicate<V2Controller> model) {
+        final V2Replay.Play play = new V2Replay.Play();
+        play.kind = kind;
+        play.answers = true;
+        play.also = new Object[] {sa, sa.getRootAbility()};
+        play.stock = stock;
+        play.written = written;
+        play.model = model;
+        play.note = aims(List.of(sa));
+        play.agreed = playAgreed;
+        play.agreedAt = playAgreedAt;
+        return V2Replay.run(this, play);
+    }
+
+    /** The play effect the heuristic last said yes to, which the model's seat is not asked again (O-195). */
+    private SpellAbility playAgreed;
+    private long playAgreedAt = -1;
+
+    /** Whether putting an ability on the stack can ask the seat anything beside its place among the others. */
+    private static boolean asksAtStack(SpellAbility sa) {
+        for (SpellAbility n = V2Opt.unwrap(sa); n != null; n = n.getSubAbility()) {
+            if (n.usesTargeting() || n.getApi() == ApiType.Charm || n.isSpell()
+                    || n.getPayCosts() != null && !n.getPayCosts().getCostParts().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        boolean asked = false;
+        for (SpellAbility sa : activePlayerSAs) {
+            asked |= asksAtStack(sa);
+        }
+        if (!asked || !roads()) {
+            super.orderAndPlaySimultaneousSa(activePlayerSAs);
+            return;
+        }
+        final V2Replay.Play play = new V2Replay.Play();
+        play.kind = "triggers";
+        play.also = activePlayerSAs.toArray();
+        play.stock = () -> {
+            super.orderAndPlaySimultaneousSa(activePlayerSAs);
+            return true;
+        };
+        play.note = aims(activePlayerSAs);
+        play.model = c -> {
+            c.orderAndPlaySimultaneousSa(activePlayerSAs);
+            return true;
+        };
+        V2Replay.run(this, play);
+    }
+
+    @Override
+    public boolean playTrigger(Card host, WrappedAbility wrapperAbility, boolean isMandatory) {
+        if (!roads()) {
+            return super.playTrigger(host, wrapperAbility, isMandatory);
+        }
+        final BooleanSupplier stock = () -> super.playTrigger(host, wrapperAbility, isMandatory);
+        return effect("static_trigger", wrapperAbility, stock, stock,
+                c -> c.playTrigger(host, wrapperAbility, isMandatory));
+    }
+
+    @Override
+    public void playSpellAbilityNoStack(SpellAbility effectSA, boolean mayChooseNewTargets) {
+        if (!roads()) {
+            super.playSpellAbilityNoStack(effectSA, mayChooseNewTargets);
+            return;
+        }
+        final BooleanSupplier stock = () -> {
+            super.playSpellAbilityNoStack(effectSA, mayChooseNewTargets);
+            return true;
+        };
+        effect("no_stack", effectSA, stock, stock, c -> {
+            c.playSpellAbilityNoStack(effectSA, mayChooseNewTargets);
+            return true;
+        });
+    }
+
+    @Override
+    public boolean payCombatCost(Card card, Cost cost, SpellAbility sa, String prompt) {
+        if (!roads()) {
+            return super.payCombatCost(card, cost, sa, prompt);
+        }
+        final BooleanSupplier stock = () -> super.payCombatCost(card, cost, sa, prompt);
+        return effect("combat_cost", sa, stock, () -> {
+            count("unwritten:payCombatCost");
+            return stock.getAsBoolean();
+        }, c -> c.payCombatCost(card, cost, sa, prompt));
     }
 
     // ------------------------------------------------------------------
@@ -272,13 +403,25 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.confirmAction(sa, mode, message, options, cardToShow, params);
         }
-        return asks.confirmAction(sa, mode, () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+        final boolean yes = asks.confirmAction(sa, mode,
+                () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
+        if (yes && sa != null && sa.getApi() == ApiType.Play && V2Tape.on(getGame()) == null) {
+            playAgreed = sa;
+            playAgreedAt = V2Frame.lastAsk(getGame());
+        }
+        return yes;
     }
 
     @Override
     public boolean confirmTrigger(WrappedAbility wrapper) {
         if (!live()) {
             return super.confirmTrigger(wrapper);
+        }
+        final SpellAbility wrapped = wrapper.getWrappedAbility();
+        final Cost cost = wrapped == null ? null : wrapped.getPayCosts();
+        if (cost != null && !V2Controller.payable(getGame(), getPlayer(), cost, wrapped, new boolean[1])) {
+            count("cannot_pay:confirmTrigger(WrappedAbility)");
+            return super.confirmTrigger(wrapper);       // a yes would be a no: no choice, and no ask
         }
         return asks.confirmTrigger(wrapper, () -> super.confirmTrigger(wrapper));
     }
@@ -298,7 +441,15 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
         }
-        return asks.payCostToPreventEffect(sa, () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
+        final BooleanSupplier stock = () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
+        if (alreadyPaid || !V2Controller.payable(getGame(), getPlayer(), cost, sa, new boolean[1])) {
+            count(alreadyPaid ? "unless_already_paid"
+                    : "cannot_pay:payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)");
+            return stock.getAsBoolean();        // no choice, and no ask (interface version 7, point 7)
+        }
+        final BooleanSupplier written = () -> asks.payCostToPreventEffect(sa, stock);
+        return !roads() ? written.getAsBoolean() : effect("unless", sa, written, written,
+                c -> c.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers));
     }
 
     @Override
@@ -306,7 +457,15 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.playSaFromPlayEffect(tgtSA);
         }
-        return asks.playSaFromPlayEffect(tgtSA, () -> super.playSaFromPlayEffect(tgtSA));
+        final BooleanSupplier written = () -> asks.playSaFromPlayEffect(tgtSA, () -> super.playSaFromPlayEffect(tgtSA));
+        if (!roads()) {
+            return written.getAsBoolean();
+        }
+        try {
+            return effect("effect_cast", tgtSA, written, written, c -> c.playSaFromPlayEffect(tgtSA));
+        } finally {
+            playAgreed = null;
+        }
     }
 
     @Override
@@ -717,6 +876,33 @@ public class V2Recorder extends CensusPlayerController {
     }
 
     @Override
+    public Object vote(SpellAbility sa, String prompt, List<Object> options, ListMultimap<Object, Player> votes,
+            Player forPlayer, boolean optional) {
+        if (!live()) {
+            return super.vote(sa, prompt, options, votes, forPlayer, optional);
+        }
+        return asks.vote(sa, options, optional, () -> super.vote(sa, prompt, options, votes, forPlayer, optional));
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardUnlessType(int num, CardCollectionView hand, String[] unlessTypes,
+            SpellAbility sa) {
+        if (!live()) {
+            return super.chooseCardsToDiscardUnlessType(num, hand, unlessTypes, sa);
+        }
+        return asks.chooseCardsToDiscardUnlessType(num, hand, unlessTypes, sa,
+                () -> super.chooseCardsToDiscardUnlessType(num, hand, unlessTypes, sa));
+    }
+
+    @Override
+    public List<Card> exertAttackers(List<Card> attackers) {
+        if (!live()) {
+            return super.exertAttackers(attackers);
+        }
+        return asks.exertAttackers(attackers, () -> super.exertAttackers(attackers));
+    }
+
+    @Override
     public void declareAttackers(Player attacker, Combat combat) {
         if (!live()) {
             super.declareAttackers(attacker, combat);
@@ -838,6 +1024,55 @@ public class V2Recorder extends CensusPlayerController {
 
     // ------------------------------------------------------------------
     // counted and not written
+
+    /** The catalogue's asks this seat writes nowhere but in a replay, by name: each call of one is counted
+     *  (interface version 7, point 8). A new override of one here takes it off the list. */
+    private static final java.util.Set<String> LEFT_OUT = java.util.Set.of(
+            "addKeywordCost", "announceRequirements", "chooseCardToKeepStickers",
+            "chooseCardsForEffectMultiple", "chooseCardsForZoneChange", "chooseContraptionsToCrank",
+            "chooseDiceToReroll", "chooseFlipResult", "chooseNewTargetsFor",
+            "choosePDRollToIgnore", "choosePermanentsToDestroy", "choosePlayerToAssistPayment",
+            "chooseRollSwapValue", "chooseRollToIgnore", "chooseRollToModify",
+            "chooseRollToSwap", "chooseSector", "chooseSingleCardState",
+            "chooseSprocket", "chooseStartingHand", "chooseSticker",
+            "chooseStickerNamePosition", "confirmBidAction", "confirmStaticApplication",
+            "divideShield", "enlistAttackers", "helpPayForAssistSpell",
+            "orderAttackers", "orderBlocker", "orderBlockers",
+            "payCostDuringRoll", "specifyManaCombo");
+
+    // four the census does not pass
+
+    @Override
+    public boolean addKeywordCost(SpellAbility sa, Cost cost, KeywordInterface inst, String prompt) {
+        called(getGame(), getPlayer(), "addKeywordCost");
+        return super.addKeywordCost(sa, cost, inst, prompt);
+    }
+
+    @Override
+    public Card chooseCardToKeepStickers(CardCollectionView options) {
+        called(getGame(), getPlayer(), "chooseCardToKeepStickers");
+        return super.chooseCardToKeepStickers(options);
+    }
+
+    @Override
+    public Sticker chooseSticker(List<Sticker> options, Card target, SpellAbility sa, boolean isOptional) {
+        called(getGame(), getPlayer(), "chooseSticker");
+        return super.chooseSticker(options, target, sa, isOptional);
+    }
+
+    @Override
+    public int chooseStickerNamePosition(Sticker sticker, Card target) {
+        called(getGame(), getPlayer(), "chooseStickerNamePosition");
+        return super.chooseStickerNamePosition(sticker, target);
+    }
+
+    /** Every callback of a stock seat passes here (Census.rec). */
+    static void called(Game g, Player p, String callback) {
+        if (LEFT_OUT.contains(callback) && V2Frame.on(g) && !V2Probe.on() && p != null
+                && p.getController() instanceof V2Recorder) {
+            V2Frame.count(g, "unwritten:" + callback);
+        }
+    }
 
     @Override
     public List<OptionalCostValue> chooseOptionalCosts(SpellAbility chosen, List<OptionalCostValue> optionalCostValues) {

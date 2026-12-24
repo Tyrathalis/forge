@@ -1,0 +1,248 @@
+package forge.ai.anvil;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.testng.AssertJUnit;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.Test;
+
+import com.google.common.collect.ArrayListMultimap;
+
+import forge.ai.AITest;
+import forge.game.Game;
+import forge.game.card.Card;
+import forge.game.card.CardCollection;
+import forge.game.card.CardCollectionView;
+import forge.game.combat.Combat;
+import forge.game.phase.PhaseType;
+import forge.game.player.Player;
+import forge.game.spellability.SpellAbility;
+import forge.game.zone.ZoneType;
+import forge.util.MyRandom;
+
+/**
+ * The recorded heuristic seat asked as the served seat is (interface version 7, points 5 to 8 and 14): what the
+ * frame holds of an action, an attack and a block, and that the game is the one the heuristic plays unrecorded.
+ */
+public class V2ReplayTest extends AITest {
+    private final List<String> lines = new ArrayList<>();
+    private File file;
+
+    private void open(final Game game) throws IOException {
+        file = File.createTempFile("v2replay", ".zst");
+        lines.clear();
+        V2Frame.open(file.getPath());
+        V2Frame.tap = new V2Frame.Tap() {
+            @Override
+            public void start(final String gameId) {
+            }
+
+            @Override
+            public void wrote(final byte[] line) {
+                lines.add(new String(line, StandardCharsets.UTF_8).trim());
+            }
+
+            @Override
+            public void end() {
+            }
+        };
+        V2Frame.startGame(0, 1L, game, "test");
+    }
+
+    @AfterMethod
+    public void close() {
+        V2Frame.close();
+        V2Frame.tap = null;
+        if (file != null) {
+            file.delete();
+            new File(file.getPath().substring(0, file.getPath().length() - 4) + ".idx.jsonl").delete();
+            file = null;
+        }
+    }
+
+    private List<String> of(final String... parts) {
+        final List<String> out = new ArrayList<>();
+        for (final String l : lines) {
+            boolean all = true;
+            for (final String p : parts) {
+                all &= l.contains(p);
+            }
+            if (all) {
+                out.add(l);
+            }
+        }
+        return out;
+    }
+
+    private static V2Recorder seat(final Game game, final Player p) {
+        final V2Recorder rec = new V2Recorder(game, p, p.getLobbyPlayer());
+        p.dangerouslySetController(rec);
+        return rec;
+    }
+
+    private static String state(final Game game) {
+        final StringBuilder sb = new StringBuilder("rng " + MyRandom.callCount() + " " + AnvilUndo.staticsText());
+        for (final Card c : game.getCardsInGame()) {
+            sb.append('\n').append(c.getId()).append(c.getName()).append(c.getZone()).append(c.isTapped());
+        }
+        return sb.append(game.getStack()).toString();
+    }
+
+    /** A spell as the heuristic hands it to be played: its target picked. */
+    private static SpellAbility aimed(final Card host, final Card at) {
+        final SpellAbility sa = host.getFirstSpellAbility();
+        sa.setActivatingPlayer(host.getController());
+        sa.resetTargets();
+        sa.getTargets().add(at);
+        return sa;
+    }
+
+    private Game board(final Player[] seats) {
+        final Game game = initAndCreateGame();
+        seats[0] = game.getPlayers().get(0);
+        seats[1] = game.getPlayers().get(1);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN2, seats[1]);
+        return game;
+    }
+
+    /** A removal spell: the payment and the target are asked, and the game is left where the heuristic leaves it. */
+    @Test
+    public void anActionIsAskedAsTheServedSeatIs() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        addCards("Swamp", 3, s[1]);
+        final Card bear = addCard("Grizzly Bears", s[0]);
+        final Card dragon = addCard("Shivan Dragon", s[0]);
+        final Card blade = addCardToZone("Doom Blade", s[1], ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+
+        rec.playChosenSpellAbility(aimed(blade, dragon));
+
+        AssertJUnit.assertSame("the seat is its own again", rec, s[1].getController());
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        final List<String> pays = of("\"cb\":\"payManaCost(");
+        AssertJUnit.assertEquals(lines.toString(), 2, pays.size());
+        AssertJUnit.assertTrue(pays.get(0), pays.get(0).contains("\"need\":"));
+        final List<String> aims = of("\"cb\":\"chooseTargetsFor(");
+        AssertJUnit.assertEquals(1, aims.size());
+        AssertJUnit.assertTrue(aims.get(0), aims.get(0).contains("{\"e\":" + bear.getId() + "}")
+                && aims.get(0).contains("{\"e\":" + dragon.getId() + "}"));
+        final List<String> marks = of("\"m\":\"replay\"");
+        AssertJUnit.assertEquals(lines.toString(), 1, marks.size());
+        AssertJUnit.assertTrue(marks.get(0), marks.get(0).contains(",\"from\":0,"));
+        AssertJUnit.assertEquals("a cast is written once", 1, of("\"kind\":\"SpellAbilityCast\"").size());
+        AssertJUnit.assertEquals(1, of("\"m\":\"commit\"").size());
+        long s0 = 0;
+        for (final String l : of("\"k\":\"dec\"")) {
+            AssertJUnit.assertTrue("the places count on: " + l, l.contains("\"s\":" + s0++ + ","));
+        }
+    }
+
+    /** The same play with and without the replay: the board, the random stream and the counters are one. */
+    @Test
+    public void theReplayLeavesNothingBehind() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        addCards("Swamp", 3, s[1]);
+        final Card dragon = addCard("Shivan Dragon", s[0]);
+        final Card blade = addCardToZone("Doom Blade", s[1], ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        final SpellAbility sa = aimed(blade, dragon);
+        final AnvilUndo.Mark mark = AnvilUndo.mark(game, sa);
+        rec.playChosenSpellAbility(sa);
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        final String plain = state(game);
+        AssertJUnit.assertTrue(AnvilUndo.undo(mark));
+
+        open(game);
+        rec.playChosenSpellAbility(sa);
+        AssertJUnit.assertEquals(lines.toString(), 1, of("\"m\":\"replay\"").size());
+        AssertJUnit.assertEquals(plain, state(game));
+    }
+
+    /** An attack's ask shows the board before it: no attacker is in the observation, and no creature is tapped. */
+    @Test
+    public void anAttacksAskDoesNotShowItsAnswer() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        final Card dragon = addCard("Shivan Dragon", s[1]);
+        dragon.setSickness(false);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_ATTACKERS, s[1]);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        final Combat combat = new Combat(s[1]);
+        game.getPhaseHandler().setCombat(combat);
+        open(game);
+        rec.declareAttackers(s[1], combat);
+        AssertJUnit.assertTrue("it attacks", combat.isAttacking(dragon));
+        final List<String> asks = of("\"cb\":\"declareAttackers(");
+        AssertJUnit.assertEquals(lines.toString(), 1, asks.size());
+        AssertJUnit.assertFalse(asks.get(0), asks.get(0).contains("\"atk\""));
+        AssertJUnit.assertEquals(1, of("\"m\":\"replay\"", "\"from\":0").size());
+    }
+
+    /** Two blockers beside one another: neither ask shows the block, the most is the creature's own, and the
+     *  second creature's ask is put after the first's answer stands. */
+    @Test
+    public void eachBlockersAskIsReadFromTheBlockSoFar() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        final Card wurm = addCard("Craw Wurm", s[0]);
+        final Card one = addCard("Shivan Dragon", s[1]);
+        final Card two = addCard("Air Elemental", s[1]);
+        game.getPhaseHandler().devModeSet(PhaseType.COMBAT_DECLARE_BLOCKERS, s[0]);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        final Combat combat = new Combat(s[0]);
+        combat.addAttacker(wurm, s[1]);
+        game.getPhaseHandler().setCombat(combat);
+        s[1].setLife(5, null);
+        open(game);
+        rec.declareBlockers(s[1], combat);
+        final List<String> asks = of("\"cb\":\"declareBlockers(");
+        AssertJUnit.assertEquals(lines.toString(), 2, asks.size());
+        AssertJUnit.assertFalse(asks.get(0), asks.get(0).contains("\"blk\""));
+        for (final String ask : asks) {
+            AssertJUnit.assertTrue(ask, ask.contains("\"max\":1"));
+        }
+        AssertJUnit.assertEquals(1, of("\"m\":\"replay\"").size());
+        AssertJUnit.assertTrue(combat.isBlocking(one) || combat.isBlocking(two));
+    }
+
+    /** Vote, discard-unless and exert are asks, answered with what the heuristic answers. */
+    @Test
+    public void aVoteAnExertAndADiscardUnlessAreAsks() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        final Card magister = addCard("Magister of Worth", s[1]);
+        final Card crasher = addCard("Ahn-Crop Crasher", s[1]);
+        final Card land = addCardToZone("Swamp", s[1], ZoneType.Hand);
+        final Card bear = addCardToZone("Grizzly Bears", s[1], ZoneType.Hand);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        final SpellAbility sa = magister.getTriggers().get(0).ensureAbility();
+        sa.setActivatingPlayer(s[1]);
+        final List<Object> options = new ArrayList<>(sa.getAdditionalAbilityList("Choices"));
+        AssertJUnit.assertEquals(2, options.size());
+        final Object voted = rec.vote(sa, "", options, ArrayListMultimap.create(), s[1], false);
+        AssertJUnit.assertEquals(1, of("\"cb\":\"vote(").size());
+        AssertJUnit.assertEquals(1, of("\"k\":\"ret\",\"s\":0,", "\"picks\":[" + options.indexOf(voted) + "]").size());
+
+        rec.exertAttackers(List.of(crasher));
+        final String exert = of("\"cb\":\"exertAttackers(").get(0);
+        AssertJUnit.assertTrue(exert, exert.contains("\"min\":0,\"max\":1"));
+
+        final CardCollectionView hand = new CardCollection(List.of(land, bear));
+        final CardCollectionView gone = rec.chooseCardsToDiscardUnlessType(2, hand, new String[] {"Land"}, sa);
+        AssertJUnit.assertEquals(1, gone.size());
+        final String discard = of("\"cb\":\"chooseCardsToDiscardUnlessType(").get(0);
+        AssertJUnit.assertTrue(discard, discard.contains("\"min\":1,\"max\":2") && discard.contains("\"whole\":true"));
+    }
+}

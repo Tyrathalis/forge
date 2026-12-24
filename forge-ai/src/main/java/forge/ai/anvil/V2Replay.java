@@ -53,6 +53,11 @@ final class V2Replay {
         Object[] also = {};
         /** The heuristic's road. True where the play stood. */
         BooleanSupplier stock;
+        /** The play is a callback of a resolution, whose no is an answer: the two roads' answers are compared. */
+        boolean answers;
+        /** The play effect the seat has just agreed to, and the place of that yes (V2Controller.confirmed). */
+        SpellAbility agreed;
+        long agreedAt = -1;
         /** The play made for the game where the replay did not stand, recorded as it goes; null: `stock`. */
         BooleanSupplier written;
         /** What the ended heuristic's play decided and only the game says. */
@@ -66,6 +71,9 @@ final class V2Replay {
         String why;
     }
 
+    /** A play is being made for the game and recorded as it goes. */
+    private static boolean recording;
+
     /** Time spent on the plays beside the game's own, in nanoseconds, for the box's log. */
     private static long spent;
 
@@ -73,16 +81,20 @@ final class V2Replay {
     static boolean run(V2Recorder seat, Play play) {
         final Game g = seat.getGame();
         final Player p = seat.getPlayer();
-        if (V2Frame.isShut(g)) {
-            return play.stock.getAsBoolean();       // the frame takes nothing more of this game
+        if (V2Frame.isShut(g) || recording) {
+            // the frame takes nothing more of this game; or this is part of a play that is recorded as it goes,
+            // whose mark names every ask of it
+            return (play.written == null ? play.stock : play.written).getAsBoolean();
         }
         final long t0 = System.nanoTime();
         String why = play.why;
         V2Frame.Held held = null;
         String[] noted = null;
         long first = play.from;
+        boolean said = false;
+        V2Tape tape = null;
         if (why == null) {
-            final V2Tape tape = new V2Tape(g, p);
+            tape = new V2Tape(g, p);
             AnvilUndo.Mark mark = AnvilUndo.mark(g, play.also);
             if (mark == null) {
                 why = "mark_failed";
@@ -92,7 +104,8 @@ final class V2Replay {
                 V2Frame.mute(g, true);
                 tape.capture();
                 try {
-                    if (!play.stock.getAsBoolean()) {
+                    said = play.stock.getAsBoolean();
+                    if (!said && !play.answers) {
                         why = "not_played";
                     } else {
                         play.note.accept(tape);
@@ -135,10 +148,12 @@ final class V2Replay {
                         final V2Controller c = new V2Controller(g, p, p.getLobbyPlayer(), ANSWERS);
                         p.dangerouslySetController(c);
                         tape.replay();
-                        if (!c.replay(tape, play.opt, play.model)) {
-                            why = tape.broken() != null ? tape.broken() : "illegal";
-                        } else if (tape.broken() != null) {
+                        c.agreed(play.agreed, play.agreedAt);
+                        final boolean came = c.replay(tape, play.opt, play.model);
+                        if (tape.broken() != null) {
                             why = tape.broken();
+                        } else if (came != said) {
+                            why = play.answers ? "unlike:answer" : "illegal";
                         } else {
                             ended = digest(g, play.combat);
                         }
@@ -170,9 +185,11 @@ final class V2Replay {
             first = play.from >= 0 ? play.from : V2Frame.lastAsk(g) + 1;
         }
         final boolean ok;
+        recording = !stood;
         try {
             ok = (stood || play.written == null ? play.stock : play.written).getAsBoolean();
         } finally {
+            recording = false;
             V2Frame.mute(g, false);
         }
         if (stood) {
@@ -191,7 +208,8 @@ final class V2Replay {
             if (TRACE) {
                 System.err.println("[v2-replay] FAILED " + play.kind + " " + why + " | "
                         + (play.opt == null ? "" : play.opt.sa.getHostCard() + " | "
-                                + V2Opt.trunc(String.valueOf(play.opt.sa)).replace('\n', ' ')) + detail);
+                                + V2Opt.trunc(String.valueOf(play.opt.sa)).replace('\n', ' ')) + detail
+                        + (tape == null ? "" : tape.trace()));
             }
         }
         detail = "";
@@ -361,7 +379,8 @@ final class V2Replay {
     }
 
     private static String named(Object o) {
-        return o instanceof Card ? "c" + ((Card) o).getId() : o instanceof Player ? "p" + ((Player) o).getId()
+        // a spell is one target whether the engine holds it as its ability or, as the heuristic aims a few, its card
+        return o instanceof Card ? (((Card) o).isInZone(ZoneType.Stack) ? "s" : "c") + ((Card) o).getId() : o instanceof Player ? "p" + ((Player) o).getId()
                 : o instanceof SpellAbility ? "s" + ((SpellAbility) o).getHostCard().getId() : String.valueOf(o);
     }
 

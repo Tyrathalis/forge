@@ -1257,6 +1257,7 @@ public final class AnvilRun {
                 Census.startGame(idx, seed);
                 Obs.startGame(idx, seed, game, type.toString());
                 forge.ai.anvil.V2Frame.startGame(idx, seed, game, type.toString());
+                V2Fold.start(idx, game);                    // -Danvil.v2.fold: the state at each priority ask
                 ForkUndoMeasure.v2ProofStart(idx, seed, game); // -Danvil.v2.proof: the undo point's proof
                 if (tapeRec) {
                     Obs.tape("tags\t" + String.join(",", new java.util.TreeSet<>(tags)));
@@ -1398,6 +1399,7 @@ public final class AnvilRun {
                             : drawClockHit[0] ? "draw_clock" : null;
                     forge.ai.anvil.V2Frame.endGame(game, cause, reason, marked, winnerIdx, turns, wallMs);
                 }
+                V2Fold.end();
                 ForkUndoMeasure.v2ProofEnd(game, status);
                 bridge.gameEnd("g" + idx, winner, turns, wallMs);
                 // Between mainline games, same rationale as the sched-mode

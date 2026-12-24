@@ -1430,6 +1430,12 @@ public class V2Controller extends V2Base {
         }
     }
 
+    /** In a replay: the play effect the seat agreed to just before, which is not asked again. */
+    void agreed(SpellAbility effect, long at) {
+        playConfirmed = effect;
+        playConfirmedAt = at;
+    }
+
     /** What ended the last judged play, for a reader of a judge's verdict. */
     String judged;
 
@@ -2096,9 +2102,18 @@ public class V2Controller extends V2Base {
         if (V2Judge.free()) {
             return true;        // a judged play is bounded by nothing
         }
-        final Player p = getPlayer();
         final boolean[] bound = {false};        // the no is the mana bound's, and not the engine's own test's
-        final boolean yes = V2Opt.quiet(getGame(), "payable", () -> {
+        final boolean yes = payable(getGame(), getPlayer(), cost, sa, bound);
+        if (!yes && bound[0] && AUDIT > 0 && !V2Probe.on() && !V2Judge.on()) {
+            payableCheck(cost, sa);
+        }
+        return yes;
+    }
+
+    /** The same for a recorded seat, which asks nothing where a payment cannot be made (interface version 7, point
+     *  7). */
+    static boolean payable(Game g, Player p, Cost cost, SpellAbility sa, boolean[] bound) {
+        return V2Opt.quiet(g, "payable", () -> {
             try {
                 if (!cost.canPay(sa, p, true)) {
                     return false;
@@ -2109,8 +2124,8 @@ public class V2Controller extends V2Base {
                 }
                 final forge.game.mana.ManaCostBeingPaid left =
                         new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
-                final List<Card> cards = V2Opt.sources(getGame(), p);
-                final V2Check.Board board = V2Check.board(getGame(), p, cards);
+                final List<Card> cards = V2Opt.sources(g, p);
+                final V2Check.Board board = V2Check.board(g, p, cards);
                 // the cost is read as written: where something in play changes costs, or gives a spell a keyword
                 // once it is on the stack (Inspiring Statuary's improvise), it is not known too dear (O-197;
                 // Astra's review of the build, 1f). What the cost's own keywords may pay is counted.
@@ -2125,10 +2140,6 @@ public class V2Controller extends V2Base {
                 return true;
             }
         });
-        if (!yes && bound[0] && AUDIT > 0 && !V2Probe.on() && !V2Judge.on()) {
-            payableCheck(cost, sa);
-        }
-        return yes;
     }
 
     private static int payablePrinted;
@@ -2257,6 +2268,36 @@ public class V2Controller extends V2Base {
 
     // ------------------------------------------------------------------
     // the asks (V2Asks builds each; the stock answer is this controller's own)
+
+    @Override
+    public Object vote(SpellAbility sa, String prompt, List<Object> options,
+            com.google.common.collect.ListMultimap<Object, Player> votes, Player forPlayer, boolean optional) {
+        Census.entered(getGame(), getPlayer(), "vote", "sa", Census.str(sa), "prompt", prompt, "options", Census.sz(options), "votes", Census.sz(votes), "forPlayer", Census.str(forPlayer), "optional", optional);
+        if (!live()) {
+            return super.vote(sa, prompt, options, votes, forPlayer, optional);
+        }
+        return asks.vote(sa, options, optional, () -> super.vote(sa, prompt, options, votes, forPlayer, optional));
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardUnlessType(int num, CardCollectionView hand, String[] unlessTypes,
+            SpellAbility sa) {
+        Census.entered(getGame(), getPlayer(), "chooseCardsToDiscardUnlessType", "min", num, "hand", Census.sz(hand), "sa", Census.str(sa));
+        if (!live()) {
+            return super.chooseCardsToDiscardUnlessType(num, hand, unlessTypes, sa);
+        }
+        return asks.chooseCardsToDiscardUnlessType(num, hand, unlessTypes, sa,
+                () -> super.chooseCardsToDiscardUnlessType(num, hand, unlessTypes, sa));
+    }
+
+    @Override
+    public List<Card> exertAttackers(List<Card> attackers) {
+        Census.entered(getGame(), getPlayer(), "exertAttackers", "attackers", Census.sz(attackers));
+        if (!live()) {
+            return super.exertAttackers(attackers);
+        }
+        return asks.exertAttackers(attackers, () -> super.exertAttackers(attackers));
+    }
 
     @Override
     public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {

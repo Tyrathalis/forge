@@ -1966,7 +1966,7 @@ final class ForkUndoMeasure {
                 "forge.game.staticability.StaticAbility#maxId", "forge.game.replacement.ReplacementEffect#maxId",
                 "forge.game.combat.CombatView#nextId" };
 
-        private static String idCounters() {
+        static String idCounters() {
             final StringBuilder sb = new StringBuilder();
             for (final String name : ID_COUNTERS) {
                 final int at = name.indexOf('#');

@@ -1145,7 +1145,11 @@ final class V2Asks {
     }
 
     boolean payCostToPreventEffect(SpellAbility sa, BooleanSupplier stock) {
-        return yesNo(about(V2Ask.yesNo("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)"), sa), stock);
+        final String cb = "payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)";
+        // a recorded seat's yes pays inside this answer: what the payment asks is made inside the call (O-208)
+        try (Call call = call(cb)) {
+            return yesNo(about(V2Ask.yesNo(cb), sa), stock);
+        }
     }
 
     boolean playSaFromPlayEffect(SpellAbility tgtSA, BooleanSupplier stock) {
@@ -1600,10 +1604,10 @@ final class V2Asks {
         String obs = obs();
         List<SpellAbility> opts = new ArrayList<SpellAbility>(possible);
         Once<List<AbilitySub>> once = new Once<>(stock);
-        // a stock answer of no mode is written with no least count: it is the heuristic's way to cancel
-        boolean none = stockAnswers() && (once.get() == null || once.get().isEmpty());
+        // a stock answer of no mode is the heuristic's way to cancel: the ask's least count stands, and the answer,
+        // which it does not hold, is counted and not written (interface version 7, bar line 18)
         List<SpellAbility> r = abilities("chooseModeForAbility(SpellAbility,List,int,int,boolean)", "set", obs,
-                opts, none ? 0 : min, num, allowRepeat, sa,
+                opts, min, num, allowRepeat, sa,
                 () -> once.get() == null ? null : new ArrayList<SpellAbility>(once.get()));
         if (once.taken()) {
             return once.get();
@@ -1796,6 +1800,96 @@ final class V2Asks {
             }
         }
         return may;
+    }
+
+    /** A vote: one ask for each, among what may be voted for, with `none` where the effect lets the seat vote for
+     *  fewer (interface version 7, point 8). */
+    Object vote(SpellAbility sa, List<Object> options, boolean optional, Supplier<Object> stock0) {
+        String cb = "vote(SpellAbility,String,List,ListMultimap,Player,boolean)";
+        String obs = obs();
+        Once<Object> stock = first(stock0);
+        V2Ask a = about(new V2Ask(cb, "one"), sa);
+        a.obs = obs;
+        a.objs = options;
+        if (optional) {
+            a.opts.add(V2Opt.lit("none"));
+        }
+        for (Object o : options) {
+            String one = o instanceof SpellAbility ? V2Opt.build(g(), me(), (SpellAbility) o, false).json()
+                    : o instanceof GameEntity ? entity(o) : V2Opt.sym("vote", String.valueOf(o));
+            if (one == null) {
+                return unheld(cb, stock);
+            }
+            a.opts.add(one);
+        }
+        int shift = optional ? 1 : 0;
+        return put(a, false, stock, chosen -> {
+            if (chosen == null) {
+                return optional ? List.of(0) : null;
+            }
+            List<Integer> p = places(options, List.of(chosen), false);
+            return p == null ? null : List.of(p.get(0) + shift);
+        }, p -> p.isEmpty() || p.get(0) < shift ? null : options.get(p.get(0) - shift));
+    }
+
+    /** The attackers to exert, once the attack is declared; none is an answer (interface version 7, point 8). */
+    List<Card> exertAttackers(List<Card> attackers, Supplier<List<Card>> stock) {
+        return set("exertAttackers(List)", null, obs(), attackers, 0, attackers.size(), null, null, false, stock);
+    }
+
+    /** A discard of `num` cards, or of one that has a type: a person picks cards until they are the one or the
+     *  other. Another set is refused whole and asked again (interface version 7, point 8). */
+    CardCollectionView chooseCardsToDiscardUnlessType(int num, CardCollectionView hand, String[] types,
+            SpellAbility sa, Supplier<CardCollectionView> stock) {
+        String cb = "chooseCardsToDiscardUnlessType(int,CardCollectionView,String[],SpellAbility)";
+        String obs = obs();
+        List<Card> can = list(hand);
+        if (stockAnswers()) {
+            Once<CardCollectionView> once = new Once<>(stock);
+            try (Call call = call(cb, stockAtt)) {
+                set(cb, null, obs, can, 1, num, sa, null, true, once);
+            }
+            return once.get();
+        }
+        String why = "reask_exhausted";
+        int att = 0;
+        try (Scope sc = excl()) {
+            for (int tries = 0; tries <= REASKS; tries++) {
+                sc.ex.begin();
+                try (Call call = call(cb, att)) {
+                    try {
+                        List<Card> chosen = set(cb, null, tries == 0 ? obs : null, can, 1, num, sa, null, true,
+                                V2Asks.<List<Card>>noStock());
+                        boolean typed = false;
+                        for (Card c : chosen) {
+                            typed |= c.isValid(types, sa.getActivatingPlayer(), sa.getHostCard(), sa);
+                        }
+                        if (chosen.size() >= Math.min(num, can.size()) || typed && chosen.size() == 1) {
+                            return new CardCollection(chosen);
+                        }
+                        count("whole_refused:" + cb);
+                        if (refusedIn(sc, cb)) {
+                            tries = REASKS;
+                            why = "exhausted";
+                        }
+                        att += redo(call, "refused") ? 1 : 0;
+                    } catch (StepFault e) {
+                        tries = REASKS;
+                        why = e.why == null ? why : e.why;
+                        att += !lost() && redo(call, "fault:" + (e.why == null ? "record" : e.why)) ? 1 : 0;
+                    }
+                }
+            }
+        }
+        if (lost()) {
+            return voided(stock);
+        }
+        stockAtt = att;
+        try {
+            return faulted(cb, why, () -> chooseCardsToDiscardUnlessType(num, hand, types, sa, stock));
+        } finally {
+            stockAtt = 0;
+        }
     }
 
     /** The attackers a creature may be given to block, with the blocks of `combat` so far. */

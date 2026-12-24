@@ -253,11 +253,18 @@ public final class Census {
         }
     }
 
+    /** A diagnostic's reader of the game at each priority ask (AnvilRun's -Danvil.v2.fold); null in play. */
+    public static java.util.function.Consumer<Game> atPriority;
+
     public static synchronized void rec(Game g, Player p, String method, Object... kv) {
         // Ignore Forge-internal simulation copies (e.g. FlatMonteCarloPicker) that
         // neither open an Obs session nor run under an Anvil SearchDirective.
         if (g != null && g.isSimulationCopy() && !Obs.isLogging(g) && !SearchDirective.isCopy(g)) {
             return;
+        }
+        V2Recorder.called(g, p, method);
+        if (atPriority != null && method.equals("chooseSpellAbilityToPlay") && V2Tape.on(g) == null) {
+            atPriority.accept(g);
         }
         loopCheck(g, p, method, kv);
         if (out == null || capped || V2Tape.on(g) != null) {

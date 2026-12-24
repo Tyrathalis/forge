@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.function.Function;
 
 import forge.card.MagicColor;
+import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCostShard;
 import forge.game.Game;
 import forge.game.GameObject;
@@ -301,6 +302,16 @@ public final class V2Tape {
         declared.put(who.getId(), whom);
     }
 
+    /** For a trace: what was noted of the payment, `*` where an ask has used it. */
+    String trace() {
+        final StringBuilder sb = new StringBuilder(" | paid");
+        for (Pay e : pays) {
+            sb.append(' ').append(e.used ? "*" : "").append(e.kind).append(e.source == null ? "" : e.source.getHostCard())
+                    .append(e.made).append(e.kind == 'f' ? e.color : "").append(" for ").append(e.payer.getHostCard());
+        }
+        return sb.toString();
+    }
+
     /** The cards of the board's declaration, for the one ask that takes them together. */
     void declaration(String cb, String step, List<Card> cards) {
         answers.computeIfAbsent(cb + "|" + step, k -> new ArrayDeque<>()).add(cards);
@@ -376,8 +387,9 @@ public final class V2Tape {
             }
             return encode.apply((byte) 0);      // it paid a generic part
         }
-        if (a.cb.startsWith("chooseColor(") && a.sa != null) {
-            final Pay e = active(a.sa);
+        if (a.cb.startsWith("chooseColor(") && a.sa != null
+                || a.cb.startsWith("chooseColorAllowColorless(") && a.host != null) {
+            final Pay e = a.sa != null ? active(a.sa) : active(a.host);
             if (e != null) {
                 while (!e.chosen.isEmpty()) {
                     final List<Integer> p = encode.apply(e.chosen.poll());
@@ -386,7 +398,8 @@ public final class V2Tape {
                     }
                 }
                 for (int i = 0; i < e.made.size(); i++) {
-                    final List<Integer> p = encode.apply(e.made.get(i));
+                    final byte c = e.made.get(i);
+                    final List<Integer> p = encode.apply(c == ManaAtom.COLORLESS ? (byte) 0 : c);
                     if (p != null) {
                         e.made.remove(i);
                         return p;
@@ -442,6 +455,16 @@ public final class V2Tape {
         return null;
     }
 
+    /** The same by its card, where an ask names no ability (a land that reflects). */
+    private Pay active(Card host) {
+        for (Pay e : open) {
+            if (host.equals(e.source.getHostCard())) {
+                return e;
+            }
+        }
+        return null;
+    }
+
     private List<Integer> source(V2Ask a) {
         for (Pay e : pays) {
             if (e.used || !same(e.payer, a.sa)) {
@@ -465,6 +488,17 @@ public final class V2Tape {
             throw failed("not_offered", a.cb);
         }
         throw failed("unanswered", a.cb);
+    }
+
+    /** The colours of `mask` a source makes where the engine would take the first of them without asking: the one
+     *  the heuristic made with it, so that the mana spent is what the game's own play spends. */
+    int makes(SpellAbility source, int mask) {
+        final Pay e = reading ? active(source) : null;
+        int made = 0;
+        for (byte c : e == null ? List.<Byte>of() : e.made) {
+            made |= c;
+        }
+        return Integer.bitCount(made) == 1 && (mask & made) != 0 ? made : mask;     // of more, each is asked for
     }
 
     /** The colours of a source's mana, one number for each colour ({@code specifyManaCombo}). */
@@ -509,7 +543,10 @@ public final class V2Tape {
         if (part == null || !part.name.equals(named)) {
             part = null;
             for (Part e : parts) {
-                if (!e.used && e.name.equals(named) && same(e.payer, a.sa)) {
+                // a part that names its own cards is no ask, and may be of the same kind (craft: exile this, exile
+                // another), so the part is the first that pays with something offered here
+                if (!e.used && e.name.equals(named) && same(e.payer, a.sa)
+                        && (e.cards.isEmpty() || a.objs == null || e.cards.stream().anyMatch(a.objs::contains))) {
                     e.used = true;
                     part = e;
                     break;
@@ -561,7 +598,7 @@ public final class V2Tape {
     private List<Integer> aim(V2Ask a) {
         final Aim e = aimOf(a.sa);
         if (e == null) {
-            return null;
+            throw failed("unanswered", a.cb);
         }
         final List<Integer> picks = new ArrayList<>();
         for (GameObject t : e.targets) {
