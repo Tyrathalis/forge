@@ -1103,6 +1103,14 @@ public final class V2Frame {
         return !on(g) || know.has(g.getRegisteredPlayers().indexOf(p), id);
     }
 
+    /** A seat was asked to put cards in an order. */
+    static synchronized void ordered(Game g, int seat, Iterable<Card> asked) {
+        if (on(g)) {
+            flush();
+            know.ordered(seat, asked);
+        }
+    }
+
     static synchronized void arranger(Game g, int seat) {
         if (on(g)) {
             flush();
@@ -1178,6 +1186,11 @@ public final class V2Frame {
     }
 
     static void writeEvent(PendingEvent pe, V2Know k) {
+        writeEvent(pe, fields(pe, k));
+    }
+
+    /** `fields`: what {@link #fields} wrote for it. */
+    static void writeEvent(PendingEvent pe, String fields) {
         if (shut) {
             return;
         }
@@ -1191,7 +1204,15 @@ public final class V2Frame {
         if (pe.see >= 0) {
             V2Know.seatsField(sb, "see", pe.see);
         }
-        sb.append(",\"f\":");
+        write(sb.append(",\"f\":").append(fields).append('}'));
+    }
+
+    /** An event's fields as the tracker holds its cards now. */
+    static String fields(PendingEvent pe, V2Know k) {
+        final StringBuilder sb = new StringBuilder(128);
+        if (shut) {
+            return "";
+        }
         // a zone's own event is posted while the card is in no zone, and takes the name it showed once it had arrived
         final boolean zone = "Zone".equals(pe.kind);
         final boolean moves = zone || "CardChangeZone".equals(pe.kind);
@@ -1209,8 +1230,7 @@ public final class V2Frame {
                 sb.append((String) o);
             }
         }
-        sb.append('}');
-        write(sb);
+        return sb.toString();
     }
 
     /** Brings the tracker up to the moment and writes the events it held. */
