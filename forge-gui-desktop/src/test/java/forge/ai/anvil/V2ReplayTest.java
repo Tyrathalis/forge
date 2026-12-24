@@ -12,17 +12,21 @@ import org.testng.annotations.Test;
 
 import com.google.common.collect.ArrayListMultimap;
 
+import forge.StaticData;
 import forge.ai.AITest;
+import forge.card.ICardFace;
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.combat.Combat;
+import forge.game.cost.Cost;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 import forge.util.MyRandom;
+import forge.util.collect.FCollection;
 
 /**
  * The recorded heuristic seat asked as the served seat is (interface version 7, points 5 to 8 and 14): what the
@@ -244,5 +248,62 @@ public class V2ReplayTest extends AITest {
         AssertJUnit.assertEquals(1, gone.size());
         final String discard = of("\"cb\":\"chooseCardsToDiscardUnlessType(").get(0);
         AssertJUnit.assertTrue(discard, discard.contains("\"min\":1,\"max\":2") && discard.contains("\"whole\":true"));
+    }
+
+    /** A heuristic's play the rules refuse is no label: the mark says why, and the game goes on as the heuristic's. */
+    @Test
+    public void aPlayTheRulesRefuseIsNoLabel() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        addCards("Swamp", 3, s[1]);
+        final Card black = addCard("Vampire Nighthawk", s[0]);
+        addCard("Grizzly Bears", s[0]);
+        addCard("Shivan Dragon", s[0]);
+        final Card blade = addCardToZone("Doom Blade", s[1], ZoneType.Hand);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        rec.playChosenSpellAbility(aimed(blade, black));
+        AssertJUnit.assertEquals(lines.toString(), 1, of("\"m\":\"replay_failed\"", "\"why\":\"illegal\"").size());
+        AssertJUnit.assertEquals(0, of("\"m\":\"replay\"").size());
+        AssertJUnit.assertEquals("the heuristic's own play stands", 1, game.getStack().size());
+        AssertJUnit.assertSame(rec, s[1].getController());
+    }
+
+    /** A payment that prevents an effect is asked where it can be paid, with the call it is made in, and not else. */
+    @Test
+    public void aPaymentThatCannotBeMadeIsNoAsk() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        final Card leak = addCardToZone("Mana Leak", s[0], ZoneType.Hand);
+        final SpellAbility sa = leak.getFirstSpellAbility();
+        sa.setActivatingPlayer(s[0]);
+        final Cost cost = new Cost("3", true);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        AssertJUnit.assertFalse(rec.payCostToPreventEffect(cost, sa, false, new FCollection<>(s[1])));
+        AssertJUnit.assertEquals(lines.toString(), 0, of("\"k\":\"dec\"").size());
+        addCards("Swamp", 3, s[1]);
+        game.getAction().checkStateEffects(true);
+        rec.payCostToPreventEffect(cost, sa, false, new FCollection<>(s[1]));
+        AssertJUnit.assertEquals(lines.toString(), 1, of("\"cb\":\"payCostToPreventEffect(").size());
+        AssertJUnit.assertEquals(lines.toString(), 1, of("\"m\":\"replay").size());
+    }
+
+    /** The heuristic names a card from the other seat's hand or library, and the answer says it read them. */
+    @Test
+    public void aNameIsMarkedAsReadFromHiddenCards() throws IOException {
+        final Player[] s = new Player[2];
+        final Game game = board(s);
+        final Card needle = addCard("Pithing Needle", s[1]);
+        final V2Recorder rec = seat(game, s[1]);
+        open(game);
+        final SpellAbility sa = needle.getReplacementEffects().getFirst().ensureAbility();
+        sa.setActivatingPlayer(s[1]);
+        final List<ICardFace> faces = List.of(StaticData.instance().getCommonCards().getFaceByName("Shivan Dragon"),
+                StaticData.instance().getCommonCards().getFaceByName("Grizzly Bears"));
+        final String name = rec.chooseCardName(sa, faces, "");
+        AssertJUnit.assertNotNull(name);
+        AssertJUnit.assertEquals(lines.toString(), 1, of("\"k\":\"ret\"", "\"reads_hidden\":true").size());
     }
 }

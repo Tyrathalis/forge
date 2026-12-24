@@ -1892,6 +1892,25 @@ final class V2Asks {
         }
     }
 
+    /** Whether a declaration has a choice in it: a creature that can attack, or one that can block an attacker. */
+    boolean canAttack(Player attacker) {
+        for (Card c : attacker.getCreaturesInPlay()) {
+            if (CombatUtil.canAttack(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean canBlock(Player defender, Combat combat) {
+        for (Card b : defender.getCreaturesInPlay()) {
+            if (!mayBlock(b, combat).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The attackers a creature may be given to block, with the blocks of `combat` so far. */
     private List<Card> mayBlock(Card b, Combat combat) {
         List<Card> may = new ArrayList<>();

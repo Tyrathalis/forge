@@ -250,6 +250,16 @@ public class V2Recorder extends CensusPlayerController {
 
     /** Plays the heuristic's pick, with its asks written from a replay on the model's road (V2Replay). */
     private boolean replayed(SpellAbility sa) {
+        if (sa.isLandAbility() && plain(sa.getHostCard())) {
+            // nothing of the land is asked as it is played, so its one ask is the priority ask, which is the same on
+            // both roads: it is played as it is
+            final long at = pickedAt;
+            super.playChosenSpellAbility(sa);
+            final boolean asked = V2Frame.lastAsk(getGame()) > at;
+            count(asked ? "replay_failed:land_asked" : "replay:land_plain");
+            V2Frame.replayed(getGame(), getPlayer(), at, asked ? "land_asked" : null);
+            return true;
+        }
         final V2Replay.Play play = new V2Replay.Play();
         final boolean failedBefore = getAi().hasFailedToCast(sa);
         play.kind = sa.isLandAbility() ? "land" : "action";
@@ -261,6 +271,16 @@ public class V2Recorder extends CensusPlayerController {
         play.note = aims(List.of(sa));
         V2Replay.run(this, play);
         return true;        // as the stock seat's own
+    }
+
+    /** Whether no face of a card changes how it enters: a land's own questions are all replacement effects. */
+    private static boolean plain(Card land) {
+        for (forge.card.CardStateName st : land.getStates()) {
+            if (!land.getState(st).getReplacementEffects().isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Notes the targets of what a play put on the stack, as the stack holds them: the heuristic's own object can
@@ -312,11 +332,13 @@ public class V2Recorder extends CensusPlayerController {
     private SpellAbility playAgreed;
     private long playAgreedAt = -1;
 
-    /** Whether putting an ability on the stack can ask the seat anything beside its place among the others. */
+    /** Whether playing an ability can ask the seat anything beside its place among others: targets, modes, a cost. The
+     *  asks of its resolution are callbacks, which are written as they come. */
     private static boolean asksAtStack(SpellAbility sa) {
         for (SpellAbility n = V2Opt.unwrap(sa); n != null; n = n.getSubAbility()) {
             if (n.usesTargeting() || n.getApi() == ApiType.Charm || n.isSpell()
-                    || n.getPayCosts() != null && !n.getPayCosts().getCostParts().isEmpty()) {
+                    || n.getPayCosts() != null && !n.getPayCosts().isFree()
+                            && !n.getPayCosts().getCostParts().isEmpty()) {
                 return true;
             }
         }
@@ -350,7 +372,7 @@ public class V2Recorder extends CensusPlayerController {
 
     @Override
     public boolean playTrigger(Card host, WrappedAbility wrapperAbility, boolean isMandatory) {
-        if (!roads()) {
+        if (!roads() || !asksAtStack(wrapperAbility)) {
             return super.playTrigger(host, wrapperAbility, isMandatory);
         }
         final BooleanSupplier stock = () -> super.playTrigger(host, wrapperAbility, isMandatory);
@@ -360,7 +382,7 @@ public class V2Recorder extends CensusPlayerController {
 
     @Override
     public void playSpellAbilityNoStack(SpellAbility effectSA, boolean mayChooseNewTargets) {
-        if (!roads()) {
+        if (!roads() || !asksAtStack(effectSA)) {
             super.playSpellAbilityNoStack(effectSA, mayChooseNewTargets);
             return;
         }
@@ -424,6 +446,15 @@ public class V2Recorder extends CensusPlayerController {
             return super.confirmTrigger(wrapper);       // a yes would be a no: no choice, and no ask
         }
         return asks.confirmTrigger(wrapper, () -> super.confirmTrigger(wrapper));
+    }
+
+    @Override
+    public boolean confirmStaticApplication(Card hostCard, PlayerActionConfirmMode mode, String message, String logic) {
+        if (!live()) {
+            return super.confirmStaticApplication(hostCard, mode, message, logic);
+        }
+        return asks.confirmStaticApplication(hostCard,
+                () -> super.confirmStaticApplication(hostCard, mode, message, logic));
     }
 
     @Override
@@ -909,7 +940,7 @@ public class V2Recorder extends CensusPlayerController {
             return;
         }
         final Runnable stock = () -> super.declareAttackers(attacker, combat);
-        if (!V2Replay.ON || V2Tape.capturing(getGame())) {
+        if (!V2Replay.ON || V2Tape.capturing(getGame()) || !asks.canAttack(attacker)) {
             asks.declareAttackers(attacker, combat, stock);
             return;
         }
@@ -952,7 +983,7 @@ public class V2Recorder extends CensusPlayerController {
             return;
         }
         final Runnable stock = () -> super.declareBlockers(defender, combat);
-        if (!V2Replay.ON || V2Tape.capturing(getGame())) {
+        if (!V2Replay.ON || V2Tape.capturing(getGame()) || !asks.canBlock(defender, combat)) {
             asks.declareBlockers(defender, combat, stock);
             return;
         }
@@ -1035,7 +1066,7 @@ public class V2Recorder extends CensusPlayerController {
             "chooseRollSwapValue", "chooseRollToIgnore", "chooseRollToModify",
             "chooseRollToSwap", "chooseSector", "chooseSingleCardState",
             "chooseSprocket", "chooseStartingHand", "chooseSticker",
-            "chooseStickerNamePosition", "confirmBidAction", "confirmStaticApplication",
+            "chooseStickerNamePosition", "confirmBidAction",
             "divideShield", "enlistAttackers", "helpPayForAssistSpell",
             "orderAttackers", "orderBlocker", "orderBlockers",
             "payCostDuringRoll", "specifyManaCombo");
@@ -1085,7 +1116,7 @@ public class V2Recorder extends CensusPlayerController {
     @Override
     public boolean payManaCost(ManaCost toPay, CostPartMana costPartMana, SpellAbility sa, String prompt,
             ManaConversionMatrix matrix, boolean effect) {
-        if (live()) {
+        if (live() && !V2Tape.capturing(getGame())) {     // while a play is noted its decisions are the tape's
             count("unwritten:payManaCost");
         }
         return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
@@ -1093,7 +1124,7 @@ public class V2Recorder extends CensusPlayerController {
 
     @Override
     public boolean chooseTargetsFor(SpellAbility currentAbility) {
-        if (live()) {
+        if (live() && !V2Tape.capturing(getGame())) {     // while a play is noted its decisions are the tape's
             count("unwritten:chooseTargetsFor");
         }
         return super.chooseTargetsFor(currentAbility);

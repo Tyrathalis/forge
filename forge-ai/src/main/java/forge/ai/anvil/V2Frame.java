@@ -123,6 +123,8 @@ public final class V2Frame {
     private static long recs;
     private static long rawBytes;
     private static long seq;
+    /** The seat of each ask, by its place. */
+    private static final List<Integer> SEATS = new ArrayList<>();
     private static long evCount;
     private static int nextAct;
     /** The next invocation of a seat's callback (interface version 5, point 1). */
@@ -284,15 +286,25 @@ public final class V2Frame {
      * this mark is its asks. `why` null: `replay`, the two roads ended alike, and the asks are the served seat's.
      * Else `replay_failed`, and none of them is a label.
      */
-    static synchronized void replayed(Game g, Player p, long from, String why) {
-        if (!on(g) || shut || from < 0) {
+    static synchronized void replayed(Game g, Player p, long opened, String why) {
+        if (!on(g) || shut || opened < 0) {
+            return;
+        }
+        // the other seat may have been asked first, in a play an effect made; a play the seat was not asked in has
+        // no mark
+        final int seat = g.getRegisteredPlayers().indexOf(p);
+        long from = opened;
+        while (from < seq && SEATS.get((int) from) != seat) {
+            from++;
+        }
+        if (from >= seq) {
             return;
         }
         flush();
         StringBuilder sb = new StringBuilder(96);
         sb.append("{\"k\":\"mark\",\"m\":\"").append(why == null ? "replay" : "replay_failed").append("\",\"s\":")
                 .append(seq - 1).append(",\"t\":").append(turn()).append(",\"from\":").append(from)
-                .append(",\"p\":").append(g.getRegisteredPlayers().indexOf(p));
+                .append(",\"p\":").append(seat);
         if (why != null) {
             sb.append(",\"why\":").append(Obs.q(why));
         }
@@ -347,6 +359,7 @@ public final class V2Frame {
         recs = 0;
         rawBytes = 0;
         seq = 0;
+        SEATS.clear();
         evCount = 0;
         evWritten = 0;
         shut = false;
@@ -598,6 +611,10 @@ public final class V2Frame {
             counts.merge("no_answer:" + a.cb, 1, Integer::sum);
         }
         long s = seq++;
+        while (SEATS.size() > s) {      // the asks of a replay that did not stand
+            SEATS.remove(SEATS.size() - 1);
+        }
+        SEATS.add(seat);
         nAsks++;
         StringBuilder sb = new StringBuilder(8192);
         sb.append("{\"k\":\"dec\",\"s\":").append(s);

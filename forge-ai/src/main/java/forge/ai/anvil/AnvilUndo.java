@@ -73,7 +73,8 @@ public final class AnvilUndo {
     private AnvilUndo() {
     }
 
-    /** What {@link #mark} saved. It stays usable until the game has gone on past an {@link #undo} to it. */
+    /** What {@link #mark} saved. It holds copies and an undo writes all of them back, so a game that goes on from an
+     *  {@link #undo} can be undone to it once more (V2Replay does), until the game is played on for good. */
     public static final class Mark {
         private final Game game;
         private final GameMemento memento;

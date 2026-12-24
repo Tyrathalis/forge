@@ -28,7 +28,7 @@ import forge.game.zone.ZoneType;
  *
  * The heuristic's play is run three times. First on its own road, under a mark of the game, silent, with what it
  * decides noted ({@link V2Tape}); it is undone. Then on the model's road, by a {@link V2Controller} that is given the
- * noted decisions as its answers, under a second mark; its asks and events are held apart, and it is undone. Last on
+ * noted decisions as its answers; its asks and events are held apart, and it is undone to the same mark. Last on
  * the heuristic's own road again, for the game. Where the first two end alike, the held records are the frame's and
  * the last play is silent, so its asks, menus and events are the served seat's. Where they do not, the held records
  * are dropped, the last play is recorded as it goes, and its asks are marked `replay_failed` and are no labels.
@@ -90,12 +90,13 @@ final class V2Replay {
         String why = play.why;
         V2Frame.Held held = null;
         String[] noted = null;
+        String[] settled = null;        // the first road's end as the second is compared with it
         long first = play.from;
         boolean said = false;
         V2Tape tape = null;
         if (why == null) {
             tape = new V2Tape(g, p);
-            AnvilUndo.Mark mark = AnvilUndo.mark(g, play.also);
+            final AnvilUndo.Mark mark = AnvilUndo.mark(g, play.also);
             if (mark == null) {
                 why = "mark_failed";
             } else {
@@ -109,7 +110,7 @@ final class V2Replay {
                         why = "not_played";
                     } else {
                         play.note.accept(tape);
-                        noted = digest(g, play.combat);
+                        noted = digest(g, play);
                         why = tape.broken();
                     }
                 } catch (RuntimeException e) {
@@ -122,6 +123,9 @@ final class V2Replay {
                     }
                 }
                 final boolean over = g.isGameOver();
+                if (why == null && !over) {
+                    settled = play.opt != null ? noted : settled(g, play);
+                }
                 final boolean clean = AnvilUndo.undo(mark);
                 Census.restoreLoop(g, loop);
                 if (!clean) {
@@ -132,30 +136,29 @@ final class V2Replay {
                 }
             }
             if (why == null) {
-                mark = AnvilUndo.mark(g, play.also);
+                // the same mark serves the second undo: it holds copies, and nothing has been played since the first
                 final Object loop = Census.saveLoop(g);
-                final V2Frame.State before = mark == null ? null : V2Frame.begin(g);
-                if (mark == null) {
-                    why = "mark_failed";
-                } else if (before == null) {
+                final V2Frame.State before = V2Frame.begin(g);
+                if (before == null) {
                     why = "tracker";
                 } else {
                     if (first < 0) {
                         first = V2Frame.lastAsk(g) + 1;
                     }
                     String[] ended = null;
+                    boolean came = false;
                     try {
                         final V2Controller c = new V2Controller(g, p, p.getLobbyPlayer(), ANSWERS);
                         p.dangerouslySetController(c);
                         tape.replay();
                         c.agreed(play.agreed, play.agreedAt);
-                        final boolean came = c.replay(tape, play.opt, play.model);
+                        came = c.replay(tape, play.opt, play.model);
                         if (tape.broken() != null) {
                             why = tape.broken();
                         } else if (came != said) {
                             why = play.answers ? "unlike:answer" : "illegal";
-                        } else {
-                            ended = digest(g, play.combat);
+                        } else if (play.opt != null) {
+                            ended = digest(g, play);
                         }
                     } catch (RuntimeException e) {
                         why = said(e);
@@ -167,12 +170,15 @@ final class V2Replay {
                     if (held == null && why == null) {
                         why = "tracker";
                     }
+                    if (why == null && play.opt == null) {
+                        ended = settled(g, play);
+                    }
                     if (!AnvilUndo.undo(mark)) {
                         return voided(g);
                     }
                     Census.restoreLoop(g, loop);
                     if (why == null) {
-                        why = unlike(noted, ended);
+                        why = unlike(settled, ended);
                     }
                 }
             }
@@ -193,7 +199,7 @@ final class V2Replay {
             V2Frame.mute(g, false);
         }
         if (stood) {
-            final String apart = unlike(noted, digest(g, play.combat));
+            final String apart = unlike(noted, digest(g, play));
             if (apart != null) {
                 // the heuristic's road went another way than it did when it was noted: an undo left something behind
                 V2Frame.count(g, "replay_diverged");
@@ -207,7 +213,7 @@ final class V2Replay {
             V2Frame.count(g, "replay_failed:" + why);
             if (TRACE) {
                 System.err.println("[v2-replay] FAILED " + play.kind + " " + why + " | "
-                        + (play.opt == null ? "" : play.opt.sa.getHostCard() + " | "
+                        + (play.opt == null ? play.also.length == 0 ? "" : V2Opt.trunc(String.valueOf(play.also[0])) : play.opt.sa.getHostCard() + " | "
                                 + V2Opt.trunc(String.valueOf(play.opt.sa)).replace('\n', ' ')) + detail
                         + (tape == null ? "" : tape.trace()));
             }
@@ -284,6 +290,9 @@ final class V2Replay {
 
     /** Null where the two ends are alike; else what differs, as the mark's reason. */
     private static String unlike(String[] a, String[] b) {
+        if (a == null || b == null || a[0].startsWith("threw ") || b[0].startsWith("threw ")) {
+            return "unlike:stack";
+        }
         for (int i = 0; i < PARTS.length; i++) {
             if (!a[i].equals(b[i])) {
                 if (TRACE) {
@@ -305,10 +314,29 @@ final class V2Replay {
         return "stock " + x + " model " + y;
     }
 
+    /** The game as a play the engine makes in the middle of its own work left it, with the triggers that wait gathered:
+     *  the model's road gathers them as it puts an ability on the stack, and the heuristic's leaves them to the
+     *  engine. Gathered here on both, under the recorded seat's own controller with nothing written, they are
+     *  compared as what they put on the stack. It moves the game, which the caller undoes. */
+    private static String[] settled(Game g, Play play) {
+        V2Frame.mute(g, true);
+        try {
+            g.getTriggerHandler().resetActiveTriggers();
+            g.getTriggerHandler().runWaitingTriggers();
+            final String[] parts = digest(g, play);
+            parts[0] = g.getStack() + "\n" + parts[0];
+            return parts;
+        } catch (RuntimeException e) {
+            return new String[] {"threw " + e, "", "", "", ""};
+        } finally {
+            V2Frame.mute(g, false);
+        }
+    }
+
     /** The game as a play left it, by what a play moves: the stack, what paid for it, the cards, the players and
      *  the combat. The order of a hidden library is in it; that of a graveyard is not, as the parts of a cost are
      *  paid in another order on each road. */
-    private static String[] digest(Game g, Combat combat) {
+    private static String[] digest(Game g, Play play) {
         final StringBuilder stack = new StringBuilder();
         final StringBuilder mana = new StringBuilder();
         for (SpellAbilityStackInstance si : g.getStack()) {
@@ -343,7 +371,7 @@ final class V2Replay {
             }
         }
         final StringBuilder fight = new StringBuilder();
-        final Combat cb = combat != null ? combat : g.getCombat();
+        final Combat cb = play.combat != null ? play.combat : g.getCombat();
         if (cb != null) {
             final List<String> lines = new ArrayList<>();
             for (Card a : cb.getAttackers()) {
