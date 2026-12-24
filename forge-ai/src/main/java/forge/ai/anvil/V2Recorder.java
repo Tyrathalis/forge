@@ -1119,7 +1119,8 @@ public class V2Recorder extends CensusPlayerController {
     @Override
     public boolean payManaCost(ManaCost toPay, CostPartMana costPartMana, SpellAbility sa, String prompt,
             ManaConversionMatrix matrix, boolean effect) {
-        if (live() && !V2Tape.capturing(getGame())) {     // while a play is noted its decisions are the tape's
+        // while a play is noted its decisions are the tape's, and a trigger's cost of nothing is no payment
+        if (live() && !V2Tape.capturing(getGame()) && toPay != null && !toPay.isZero()) {
             count("unwritten:payManaCost");
         }
         return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);

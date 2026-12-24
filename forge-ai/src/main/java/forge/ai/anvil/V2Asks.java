@@ -660,7 +660,7 @@ final class V2Asks {
     private int stockAtt;
 
     private long write(V2Ask a) {
-        a.readsHidden = readsHidden && stockAnswers();
+        a.readsHidden = readsHidden && (stockAnswers() || tape != null);   // a replay's answers are the heuristic's
         Call c = calls.peek();
         final boolean joins = c != null && c.cb.equals(a.cb);
         // the invocation it was made inside: the nearest open one beneath that has put an ask
@@ -1523,10 +1523,16 @@ final class V2Asks {
             count("name_menu_empty:" + cb);
             return "";
         }
-        String r = symbol(cb, "card", names, sa, () -> {
-            count("name_fallback:" + cb);
-            return names.get(0);
-        });
+        String r;
+        readsHidden = true;
+        try {
+            r = symbol(cb, "card", names, sa, () -> {
+                count("name_fallback:" + cb);
+                return names.get(0);
+            });
+        } finally {
+            readsHidden = false;
+        }
         return r == null ? names.get(0) : r;
     }
 

@@ -306,6 +306,10 @@ public class V2ReplayTest extends AITest {
         final String name = rec.chooseCardName(sa, faces, "");
         AssertJUnit.assertNotNull(name);
         AssertJUnit.assertEquals(lines.toString(), 1, of("\"k\":\"ret\"", "\"reads_hidden\":true").size());
+        AssertJUnit.assertNotNull(rec.chooseCardName(sa, f -> !f.getType().isLand(), "Card.nonLand", ""));
+        final int names = of("\"cb\":\"chooseCardName(").size();
+        AssertJUnit.assertEquals("both ways to ask for a name", 2, names);
+        AssertJUnit.assertEquals(names, of("\"k\":\"ret\"", "\"reads_hidden\":true").size());
     }
 
     /** A Flagbearer among several targets is a step of its own, and the heuristic's targets answer both steps. */
