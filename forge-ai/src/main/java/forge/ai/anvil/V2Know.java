@@ -114,6 +114,8 @@ final class V2Know {
         /** What the seats knew of it as it left a public zone for a library; null before it ever did. */
         Past past;
         boolean pastBatch;      // and the effect of that move put other cards into a library too
+        int pastSeats = -1;     // the seats that move is told to: an ask came before the effect was done (shut())
+        boolean mixedIn;        // it entered face down among cards shuffled with it, and has not moved since
         boolean pastMove;       // `past` is of its last move, and its library has not been shuffled since
 
         K(int id, int seats) {
@@ -150,6 +152,7 @@ final class V2Know {
      *  seat that chose its place (-1: none). It can put them there with an ask in between. Never changed once set. */
     private static final class Put {
         SpellAbility by;
+        boolean shut;           // an ask came between two of them (shut())
         final Map<Integer, Map<Integer, Integer>> at = new HashMap<>();
     }
 
@@ -184,6 +187,8 @@ final class V2Know {
         int orderer = -1;           // the seat that was asked for this card's place in an order of several (Orders)
         SpellAbility by;            // the ability that was resolving
         ZoneType came;              // the zone the card came from, also where it stood in none for a moment (findMany)
+        String effect;              // the outermost effect that was at work as the card entered a library (effect())
+        boolean shut;               // the move is told to no seat but the one that ordered it (shut())
         boolean many;               // its effect puts other cards into a library too (interface version 7, point 3)
         // cards of one library that changed places among themselves
         List<K> window;
@@ -260,6 +265,8 @@ final class V2Know {
         c.past = k.past;
         c.pastMove = k.pastMove;
         c.pastBatch = k.pastBatch;
+        c.pastSeats = k.pastSeats;
+        c.mixedIn = k.mixedIn;
         c.owner = k.owner;
         c.deck = k.deck;
         c.seen = k.seen;
@@ -673,6 +680,7 @@ final class V2Know {
         Item it = new Item();
         it.mixed = mixedNow;
         it.by = byNow;
+        it.effect = to == ZoneType.Library && byNow != null ? effect() : null;
         it.orderer = random || byNow == null || orders == null || orders.by != byNow ? -1 : orders.of.getOrDefault(k.id, -1);
         it.k = k;
         it.fromZone = k.zone;
@@ -864,6 +872,7 @@ final class V2Know {
         // read. They are written once the move has been taken, so that their card is named to the seats
         // the move's own event names it to and to no other.
         List<Item> zoneEvents = new ArrayList<>();
+        beforeMixing();
         findMany();
         List<Out> outs = new ArrayList<>();
         Map<Integer, Item> moving = new HashMap<>();
@@ -942,6 +951,67 @@ final class V2Know {
         count();
     }
 
+    private static boolean names(V2Frame.PendingEvent ev, Set<Integer> ids) {
+        for (Object f : ev.f) {
+            if (f instanceof Ref && ids.contains(((Ref) f).id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Cards shuffled face down enter one after another, and what the engine posts of one of them alone as its turn
+     * comes would tell which that is: Jeskai Infiltrator is exiled face up, and is turned face down just before it
+     * enters. Such an event is written before the first of them moves.
+     */
+    private void beforeMixing() {
+        int first = -1, last = -1;
+        final Map<Integer, Integer> enters = new HashMap<>();
+        for (int i = 0; i < queue.size(); i++) {
+            final Item it = queue.get(i);
+            if (it.k != null && it.mixed && it.toZone == ZoneType.Battlefield) {
+                first = first < 0 ? i : first;
+                last = i;
+                enters.put(it.k.id, i);
+            }
+        }
+        if (enters.size() < 2) {
+            return;
+        }
+        while (first > 0 && (queue.get(first - 1).ev != null && "Zone".equals(queue.get(first - 1).ev.kind)
+                && names(queue.get(first - 1).ev, enters.keySet())
+                || queue.get(first - 1).k != null && enters.containsKey(queue.get(first - 1).k.id))) {
+            first--;        // the card has left the zone it was in
+        }
+        final List<Item> early = new ArrayList<>(), rest = new ArrayList<>();
+        final List<Long> places = new ArrayList<>();
+        for (int i = first; i <= last; i++) {
+            final Item it = queue.get(i);
+            boolean of = false;
+            if (it.ev != null) {
+                places.add(it.ev.c);
+                if ("CardStatsChanged".equals(it.ev.kind)) {
+                    for (Object f : it.ev.f) {
+                        of |= f instanceof Ref && enters.getOrDefault(((Ref) f).id, -1) > i;
+                    }
+                }
+            }
+            (of ? early : rest).add(it);
+        }
+        if (early.isEmpty()) {
+            return;
+        }
+        early.addAll(rest);
+        int c = 0;
+        for (int i = 0; i < early.size(); i++) {
+            queue.set(first + i, early.get(i));
+            if (early.get(i).ev != null) {
+                early.get(i).ev.c = places.get(c++);
+            }
+        }
+    }
+
     /** Whether the item puts a card into a library from another zone. */
     private static boolean put(Item it) {
         return it.k != null && it.toZone == ZoneType.Library && it.came != null && it.came != ZoneType.Library;
@@ -962,6 +1032,7 @@ final class V2Know {
                 puts.add(it);
             }
         }
+        shut(puts);
         for (Item it : puts) {
             for (Item o : puts) {
                 it.many |= o != it && o.by == it.by && (pub(it.came) || pub(o.came));
@@ -977,9 +1048,35 @@ final class V2Know {
         }
     }
 
+    /**
+     * An ask can come between two moves of one effect (Aetherspouts asks for each creature, and a commander's owner
+     * whether it goes to the command zone instead). What went before it and what went after it are then told apart
+     * by the ask, and that is a part of the order. Where the order is random or one a seat chose, the effect's moves
+     * are told from there on to that seat alone; the others see at their next ask that the cards are gone.
+     */
+    private void shut(List<Item> puts) {
+        final String now = puts.isEmpty() || byNow == null ? null : effect();
+        for (Item it : puts) {
+            it.shut = pub(it.came) && (it.random || it.orderer >= 0)
+                    && (put != null && put.shut && put.by == it.by || now != null && it.by == byNow && now.equals(it.effect));
+        }
+    }
+
+    /** The outermost effect of the engine that is at work on this thread; null: none. An ability's parts are worked
+     *  one after the other and not one within the other, so that it is another once the part that moved is done. */
+    private static String effect() {
+        return StackWalker.getInstance().walk(f -> f.map(StackWalker.StackFrame::getClassName)
+                .filter(c -> c.startsWith("forge.game.ability.effects.")).reduce((a, b) -> b).orElse(null));
+    }
+
     private Out out(V2Frame.PendingEvent ev, Map<Integer, Item> moving) {
         Out o = new Out();
         o.ev = ev;
+        if ("SpellResolved".equals(ev.kind) || "SpellRemovedFromStack".equals(ev.kind)) {
+            // the ability's own card is among those it shuffled and put down: which it is now is not told
+            ev.f.replaceAll(f -> f instanceof Ref && cards.containsKey(((Ref) f).id) && cards.get(((Ref) f).id).mixedIn
+                    ? "{\"e\":" + ((Ref) f).id + ",\"see\":[]}" : f);
+        }
         o.text = V2Frame.fields(ev, this);
         if ("Zone".equals(ev.kind) || "CardChangeZone".equals(ev.kind)) {
             for (Object f : ev.f) {
@@ -1062,10 +1159,12 @@ final class V2Know {
             next.by = it.by;
             if (put != null && put.by == it.by) {
                 next.at.putAll(put.at);
+                next.shut = put.shut;
             }
             final Map<Integer, Integer> there = new HashMap<>(before == null ? Map.of() : before);
             there.put(it.k.id, it.orderer);
             next.at.put(key, there);
+            next.shut |= it.shut;
             put = next;
         }
         if (before != null) {
@@ -1078,7 +1177,7 @@ final class V2Know {
                 }
             }
         }
-        return here > 1 || before != null && !(before.size() == 1 && before.containsKey(it.k.id));
+        return it.shut || here > 1 || before != null && !(before.size() == 1 && before.containsKey(it.k.id));
     }
 
     private static void know(K k, int s) {
@@ -1140,7 +1239,9 @@ final class V2Know {
         ZoneType a = it.fromZone == null ? k.goneFrom : it.fromZone, b = it.toZone;
         k.goneFrom = b == null && pub(a) ? a : null;
         final boolean several = pub(a) && b == ZoneType.Library && oneOfSeveral(it);
-        k.pastBatch = it.many;
+        k.pastBatch = it.many || it.shut;
+        k.mixedIn = it.mixed && fdThere && b == ZoneType.Battlefield;
+        k.pastSeats = !it.shut ? -1 : it.orderer < 0 ? 0 : 1 << it.orderer;
         if (pub(a) && b == ZoneType.Library) {
             Past p = new Past();
             p.name = it.fromName;
@@ -1384,8 +1485,9 @@ final class V2Know {
         if (p.tracked != 0 && p.knows == p.tracked) {
             sb.append(",\"n\":").append(Obs.q(p.name));
         }
-        if (p.tracked != all) {
-            seatsField(sb, "see", p.tracked);
+        final int seats = p.tracked & (stamp < 0 ? k.pastSeats : -1);
+        if (seats != all) {
+            seatsField(sb, "see", seats);
         }
         sb.append(",\"sg\":").append(java.util.Arrays.toString(p.sg).replace(" ", ""));
         if (more != null) {

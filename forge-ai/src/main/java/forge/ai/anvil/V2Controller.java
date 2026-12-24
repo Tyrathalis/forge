@@ -2127,7 +2127,7 @@ public class V2Controller extends V2Base {
         playConfirmed = null;
         if (!agreed) {
             final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(() -> super.playSaFromPlayEffect(tgtSA));
-            final boolean yes = asks.decide("playSaFromPlayEffect(SpellAbility)", tgtSA, null, true, stock::get);
+            final boolean yes = asks.playSaFromPlayEffect(tgtSA, stock::get);
             if (stock.taken() || !yes) {
                 return yes;         // a fault or a void game: the heuristic decided, and played
             }

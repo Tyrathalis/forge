@@ -767,6 +767,72 @@ public class V2ViewTest extends V2SeatFixture {
         hasNot(decs("confirmReplacementEffect", null).get(1).line, "\"about\"");
     }
 
+    /** A card in the seat's opponent's library, which no seat has seen, given to an ask of the seat's. */
+    private void shownByTheAsk(final String cb, final java.util.function.BiConsumer<V2Controller, Card> ask) {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(oppOf(game), 3);
+        final Card hidden = addCardToZone("Hill Giant", oppOf(game), ZoneType.Library);
+        final V2Controller c = sit(game, p, new Script());
+        frame(game);
+        final String before = V2Frame.snapshot(game);
+        hasNot(before, "{" + e(hidden).replaceAll("[^\"e:0-9]", ""));
+        ask.accept(c, hidden);
+        V2Frame.flush();
+        String dec = "";
+        for (final String r : records("dec")) {
+            dec = r.contains("\"cb\":\"" + cb) ? r : dec;
+        }
+        AssertJUnit.assertTrue(dumpDecs(), dec.contains(",\"obs\":"));
+        final String x = entity(dec.substring(dec.indexOf(",\"obs\":")), hidden);
+        has(x, "\"n\":\"Hill Giant\"");
+        has(x, "\"vis\":[1]");
+    }
+
+    @Test
+    public void aConfirmationsCardIsShownToTheSeatThatIsAsked() {
+        shownByTheAsk("confirmAction", (c, x) -> c.confirmAction(new forge.game.spellability.SpellAbility.EmptySa(
+                addCard("Island", c.getPlayer()), c.getPlayer()), null, "?", null, x, null));
+    }
+
+    @Test
+    public void aCardToBePlayedByAnEffectIsShownToTheSeatThatIsAsked() {
+        shownByTheAsk("playSaFromPlayEffect", (c, x) -> {
+            final forge.game.spellability.SpellAbility sa = x.getFirstSpellAbility();
+            sa.setActivatingPlayer(c.getPlayer());
+            c.playSaFromPlayEffect(sa);
+        });
+    }
+
+    @Test
+    public void theCardsOfAVoteAreShownToTheSeatThatVotes() {
+        shownByTheAsk("vote", (c, x) -> c.vote(new forge.game.spellability.SpellAbility.EmptySa(
+                addCard("Island", c.getPlayer()), c.getPlayer()), "?", new java.util.ArrayList<>(List.of(x,
+                ready("Grizzly Bears", c.getPlayer()))), com.google.common.collect.ArrayListMultimap.create(), null, false));
+    }
+
+    @Test
+    public void aPermissionIsNamedWhereItsCardCanBePointedAt() {
+        final Game game = initAndCreateGame();
+        final Player p = seatOf(game);
+        fillLibrary(p, 3);
+        final Card courser = ready("Courser of Kruphix", p);
+        final Card land = addCardToZone("Forest", p, ZoneType.Exile);
+        sit(game, p, new Script());
+        frame(game);
+        final forge.game.spellability.SpellAbility sa = land.getFirstSpellAbility() == null
+                ? new forge.game.spellability.SpellAbility.EmptySa(land, p) : land.getFirstSpellAbility().copy(p);
+        sa.setMayPlay(new forge.game.card.CardPlayOption(new forge.game.player.PlayerCollection(p),
+                courser.getStaticAbilities().get(1), false, null, false, false));
+        V2Frame.flush();
+        has(V2Opt.build(game, p, sa, false).json(), "\"perm\":{\"e\":" + courser.getId() + "}");
+        // the card has gone into another's library, where the seat cannot follow it
+        game.getAction().moveToLibrary(courser, 0, null);
+        p.shuffle(null);
+        V2Frame.flush();
+        hasNot(V2Opt.build(game, p, sa, false).json(), "\"perm\"");
+    }
+
     @Test
     public void aCombatCostNamesItsCreature() {
         final Game game = initAndCreateGame();
