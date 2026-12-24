@@ -25,6 +25,8 @@ final class V2Fold {
     private static final String DIR = System.getProperty("anvil.v2.fold");
     private static PrintWriter out;
     private static Game game;
+    /** How often each callback was made and each engine event was posted, those of an undone play among them. */
+    private static final java.util.Map<String, Integer> CALLS = new java.util.TreeMap<>();
 
     private V2Fold() {
     }
@@ -40,15 +42,31 @@ final class V2Fold {
             throw new IllegalStateException(e);
         }
         game = g;
-        Census.atPriority = V2Fold::fold;
+        CALLS.clear();
+        Census.atCallback = (at, name) -> {
+            if (at != game) {
+                return;
+            }
+            CALLS.merge(name, 1, Integer::sum);
+            if (name.equals("chooseSpellAbilityToPlay")) {
+                fold(at);
+            }
+        };
+        g.subscribeToEvents(new Object() {
+            @com.google.common.eventbus.Subscribe
+            public void event(final forge.game.event.GameEvent e) {
+                CALLS.merge("event " + e.getClass().getSimpleName(), 1, Integer::sum);
+            }
+        });
     }
 
     static void end() {
         if (out != null) {
             fold(game);
+            out.println("calls " + CALLS);
             out.close();
             out = null;
-            Census.atPriority = null;
+            Census.atCallback = null;
         }
     }
 
