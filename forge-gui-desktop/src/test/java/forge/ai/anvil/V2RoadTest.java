@@ -325,6 +325,34 @@ public class V2RoadTest extends V2SeatFixture {
         AssertJUnit.assertEquals("unlike:stack", play.why);
     }
 
+    /** Two occurrences of one trigger put on the stack in the other order are another play. */
+    @Test
+    public void theOccurrencesOfOneTriggerAreToldApart() {
+        final Game game = main();
+        final Player p = seatOf(game);
+        final Card staff = addCard("Staff of Domination", p);
+        final Card one = ready("Runeclaw Bear", p);
+        final Card two = ready("Runeclaw Bear", p);
+        game.getAction().checkStateEffects(true);
+        final V2Recorder rec = record(game, p);
+        final V2Replay.Play play = new V2Replay.Play();
+        play.kind = "test";
+        play.stock = () -> twice(game, staff, one, two);
+        play.model = m -> twice(game, staff, two, one);
+        V2Replay.run(rec, play);
+        AssertJUnit.assertEquals("unlike:stack", play.why);
+    }
+
+    private static boolean twice(final Game game, final Card host, final Card... about) {
+        for (final Card c : about) {
+            final SpellAbility sa = host.getNonManaAbilities().get(0).copy();
+            sa.setActivatingPlayer(host.getController());
+            sa.setTriggeringObject(forge.game.ability.AbilityKey.Card, c);
+            game.getStack().add(sa);
+        }
+        return true;
+    }
+
     private static boolean aimed(final Game game, final SpellAbility sa, final SpellAbility at) {
         sa.resetTargets();
         sa.getTargets().add(at);

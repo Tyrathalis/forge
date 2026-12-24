@@ -3,6 +3,7 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -13,6 +14,7 @@ import forge.game.Game;
 import forge.game.GameEndReason;
 import forge.game.GameEntity;
 import forge.game.GameObject;
+import forge.game.ability.AbilityKey;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.combat.Combat;
@@ -20,6 +22,7 @@ import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.zone.MagicStack;
 import forge.game.zone.ZoneType;
 
 /**
@@ -490,17 +493,51 @@ final class V2Replay {
             return "p" + p.getId();
         }
         if (o instanceof SpellAbility sa) {
-            // an ability is told from another of its card by what it says
-            return sa.isSpell() ? "s" + sa.getHostCard().getId()
-                    : "a" + sa.getHostCard().getId() + " " + says(V2Opt.unwrap(sa));
+            // an ability is told from another of its card by its place on the stack, counted from the bottom
+            return sa.isSpell() ? "s" + sa.getHostCard().getId() : "a" + sa.getHostCard().getId() + " " + place(sa);
         }
         return String.valueOf(o);
+    }
+
+    private static int place(SpellAbility sa) {
+        final MagicStack stack = sa.getHostCard().getGame().getStack();
+        int i = stack.size();
+        for (SpellAbilityStackInstance si : stack) {
+            i--;
+            if (V2Opt.unwrap(si.getSpellAbility()) == V2Opt.unwrap(sa)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The cards and players a trigger is about, which tell two occurrences of it apart. */
+    private static String about(SpellAbility root) {
+        final List<String> out = new ArrayList<>();
+        for (Map.Entry<AbilityKey, Object> e : root.getTriggeringObjects().entrySet()) {
+            final Object v = e.getValue();
+            if (v instanceof Card || v instanceof Player) {
+                out.add(e.getKey() + "=" + ((GameEntity) v).getId());
+            } else if (v instanceof Iterable<?> many) {
+                final List<String> ids = new ArrayList<>();
+                for (Object o : many) {
+                    if (o instanceof Card || o instanceof Player) {
+                        ids.add(String.valueOf(((GameEntity) o).getId()));
+                    }
+                }
+                Collections.sort(ids);
+                out.add(e.getKey() + "=" + ids);
+            }
+        }
+        Collections.sort(out);
+        return out.isEmpty() ? "" : " about " + out;
     }
 
     private static void entry(StringBuilder stack, StringBuilder mana, SpellAbility top) {
         final SpellAbility root = V2Opt.unwrap(top);
         stack.append("entry ").append(root.getHostCard().getId()).append(' ').append(root.getOptionalCosts())
-                .append(' ').append(root.getAlternativeCost()).append(' ').append(root.getActivatingPlayer().getId());
+                .append(' ').append(root.getAlternativeCost()).append(' ').append(root.getActivatingPlayer().getId())
+                .append(about(root));
         for (SpellAbility n = root; n != null; n = n.getSubAbility()) {
             stack.append(" [").append(n.getApi()).append(" x").append(n.getXManaCostPaid());
             if (n.getApi() == null) {
