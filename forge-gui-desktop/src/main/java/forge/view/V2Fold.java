@@ -22,6 +22,10 @@ final class V2Fold {
      *  compared on the names both hold. */
     private static final boolean RAW = Boolean.getBoolean("anvil.v2.fold.raw");
 
+    /** The priority ask of a game whose digest is printed whole; -1: none. */
+    private static final int FULL = Integer.getInteger("anvil.v2.fold.full", -1);
+    private static int asks;
+
     private static final String DIR = System.getProperty("anvil.v2.fold");
     private static PrintWriter out;
     private static Game game;
@@ -43,6 +47,7 @@ final class V2Fold {
         }
         game = g;
         CALLS.clear();
+        asks = 0;
         Census.atCallback = (at, name) -> {
             if (at != game) {
                 return;
@@ -75,6 +80,9 @@ final class V2Fold {
             return;
         }
         final List<String> d = ForkFidelityCheck.digest(g, true);
+        if (asks++ == FULL) {
+            System.err.println("[v2-fold] ask " + FULL + "\n" + String.join("\n", d));
+        }
         final StringBuilder memory = new StringBuilder();
         for (Player p : g.getRegisteredPlayers()) {
             if (p.getController() instanceof PlayerControllerAi) {
