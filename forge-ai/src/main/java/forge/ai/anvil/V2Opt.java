@@ -603,30 +603,44 @@ final class V2Opt {
             SpellAbility withAdd = adds.get(at);
             withAdd.setActivatingPlayer(p);
             List<OptionalCostValue> costs = GameActionUtil.getOptionalCostValues(withAdd);
-            int n = costs.size();
-            int from = 0;
-            int to = 1 << n;
-            final boolean cut = n > MAX_OPTIONAL;
+            final boolean cut = costs.size() > MAX_OPTIONAL;
             if (cut) {
                 V2Frame.count(g, "optional_costs_capped");
-                from = (1 << n) - 1;       // none, and all
             }
-            for (int mask = 0; mask < to; mask = mask == 0 && from > 0 ? from : mask + 1) {
+            for (int mask : optionalMasks(costs.size())) {
                 Way w = new Way();
                 w.costsCut = cut;
                 w.base = base;
                 w.add = at;
                 w.adds = adds.size();
-                List<OptionalCostValue> pick = new ArrayList<>();
-                for (int i = 0; i < n; i++) {
-                    if ((mask & (1 << i)) != 0) {
-                        pick.add(costs.get(i));
-                        w.optional.add(costs.get(i).getType());
-                    }
+                List<OptionalCostValue> pick = optionalPick(costs, mask);
+                for (OptionalCostValue v : pick) {
+                    w.optional.add(v.getType());
                 }
                 SpellAbility v = GameActionUtil.addOptionalCosts(withAdd, pick);
                 v.setActivatingPlayer(p);
                 out.add(new AbstractMap.SimpleEntry<>(v, w));
+            }
+        }
+        return out;
+    }
+
+    /** The combinations of `n` optional costs that are offered, each a mask of their places: every one, or none and
+     *  all alone where there are more than {@link #MAX_OPTIONAL}. */
+    static List<Integer> optionalMasks(int n) {
+        final List<Integer> out = new ArrayList<>();
+        for (int mask = 0; mask < 1 << n; mask = n > MAX_OPTIONAL && mask == 0 ? (1 << n) - 1 : mask + 1) {
+            out.add(mask);
+        }
+        return out;
+    }
+
+    /** The optional costs a mask of {@link #optionalMasks} holds. */
+    static List<OptionalCostValue> optionalPick(List<OptionalCostValue> costs, int mask) {
+        final List<OptionalCostValue> out = new ArrayList<>();
+        for (int i = 0; i < costs.size(); i++) {
+            if ((mask & (1 << i)) != 0) {
+                out.add(costs.get(i));
             }
         }
         return out;

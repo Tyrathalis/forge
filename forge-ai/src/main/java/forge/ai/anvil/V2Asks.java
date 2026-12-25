@@ -1239,7 +1239,7 @@ final class V2Asks {
         final String cb = COMBAT_COST;
         try (Call call = call(cb)) {
             final V2Ask a = about(V2Ask.yesNo(cb), sa);
-            a.subj = card == null ? null : "{\"e\":" + card.getId() + "}";
+            a.subj = ref(card);
             return yesNo(a, stock);
         }
     }
@@ -1638,11 +1638,10 @@ final class V2Asks {
         String obs = obs();
         V2Ask a = about(new V2Ask(cb, "one"), chosen);
         a.obs = obs;
-        final int n = costs.size();
-        final boolean cut = n > V2Opt.MAX_OPTIONAL;
+        final boolean cut = costs.size() > V2Opt.MAX_OPTIONAL;
         final List<Integer> masks = new ArrayList<>();
-        for (int mask = 0; mask < (1 << n); mask = cut && mask == 0 ? (1 << n) - 1 : mask + 1) {
-            List<OptionalCostValue> pick = optionalPick(costs, mask);
+        for (int mask : V2Opt.optionalMasks(costs.size())) {
+            List<OptionalCostValue> pick = V2Opt.optionalPick(costs, mask);
             SpellAbility v = GameActionUtil.addOptionalCosts(chosen, pick);
             v.setActivatingPlayer(me());
             if (mask != 0 && !payable.test(v)) {
@@ -1670,17 +1669,7 @@ final class V2Asks {
             }
             int at = masks.indexOf(mask);
             return at < 0 ? null : List.of(at);
-        }, p -> optionalPick(costs, masks.get(p.get(0))));
-    }
-
-    private static List<OptionalCostValue> optionalPick(List<OptionalCostValue> costs, int mask) {
-        List<OptionalCostValue> out = new ArrayList<>();
-        for (int i = 0; i < costs.size(); i++) {
-            if ((mask & (1 << i)) != 0) {
-                out.add(costs.get(i));
-            }
-        }
-        return out;
+        }, p -> V2Opt.optionalPick(costs, masks.get(p.get(0))));
     }
 
     /** The cards of the seat's hand it splices onto a spell. */
@@ -1978,7 +1967,7 @@ final class V2Asks {
                     if (may.size() < 2 || !may.contains(d)) {
                         continue;
                     }
-                    one(cb, "defender", "{\"e\":" + c.getId() + "}", true, obs, may, false, null, () -> d);
+                    one(cb, "defender", ref(c), true, obs, may, false, null, () -> d);
                 }
             }
             return;
@@ -1995,8 +1984,7 @@ final class V2Asks {
                     continue;       // it can attack and has nobody to attack: it stays home
                 }
                 GameEntity d = may.size() < 2 ? may.get(0)
-                        : one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null,
-                                V2Asks.<GameEntity>noStock());
+                        : one(cb, "defender", ref(c), true, null, may, false, null, V2Asks.<GameEntity>noStock());
                 combat.addAttacker(c, d);
                 declared.add(c);
             }
@@ -2161,7 +2149,7 @@ final class V2Asks {
                         continue;
                     }
                     set(cb, "blocker", obs, may.get(i), 0, mostBlocked(b, may.get(i)), null,
-                            "{\"e\":" + b.getId() + "}", true, () -> blocked);
+                            ref(b), true, () -> blocked);
                 }
             }
             return;
@@ -2178,7 +2166,7 @@ final class V2Asks {
                     continue;
                 }
                 List<Card> blocked = set(cb, "blocker", firstAsk ? obs : null, may, 0, mostBlocked(b, may), null,
-                        "{\"e\":" + b.getId() + "}", true, V2Asks.<List<Card>>noStock());
+                        ref(b), true, V2Asks.<List<Card>>noStock());
                 firstAsk = false;
                 for (Card a : blocked) {
                     combat.addBlocker(a, b);
@@ -2209,6 +2197,12 @@ final class V2Asks {
 
     // ------------------------------------------------------------------
     // what the seat is shown
+
+    /** A card or a player as the subject of an ask; null for anything else. */
+    String ref(Object o) {
+        return o instanceof Player ? "{\"pi\":" + seat((Player) o) + "}"
+                : o instanceof Card ? "{\"e\":" + ((Card) o).getId() + "}" : null;
+    }
 
     static <T> List<T> list(Iterable<? extends T> items) {
         List<T> out = new ArrayList<>();

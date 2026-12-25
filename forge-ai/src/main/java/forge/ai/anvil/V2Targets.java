@@ -410,11 +410,6 @@ final class V2Targets {
         return null;
     }
 
-    private static String ref(V2Asks asks, Object o) {
-        return o instanceof Player ? "{\"pi\":" + asks.seat((Player) o) + "}"
-                : o instanceof Card ? "{\"e\":" + ((Card) o).getId() + "}" : null;
-    }
-
     /** New targets of a divided ability take the amounts the old ones had: one of what is left for each
      *  ({@code InputSelectTargets.onDividedAsYouChoose}). */
     private static boolean pickDivision(V2Asks asks, String cb, SpellAbility sa, List<Object> targets,
@@ -427,7 +422,7 @@ final class V2Targets {
             final List<Integer> distinct = new ArrayList<>(new TreeSet<>(left));
             final V2Ask a = asks.about(new V2Ask(cb, "one"), sa);
             a.step = "divide";
-            a.subj = ref(asks, t);
+            a.subj = asks.ref(t);
             for (int v : distinct) {
                 a.opts.add(V2Opt.num(v));
             }
@@ -475,7 +470,7 @@ final class V2Targets {
                         final V2Ask a = asks.about(V2Ask.number(CB, 1, left - after), sa);
                         a.step = "divide";
                         a.objs = List.of(targets.get(i));
-                        a.subj = ref(asks, targets.get(i));
+                        a.subj = asks.ref(targets.get(i));
                         try {
                             n = asks.stepNumber(a);
                         } catch (V2Asks.StepFault e) {

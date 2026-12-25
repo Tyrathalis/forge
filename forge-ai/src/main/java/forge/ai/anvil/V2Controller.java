@@ -852,7 +852,7 @@ public class V2Controller extends V2Base {
         } catch (Refused e) {
             why = e.getMessage();
         } catch (RuntimeException e) {
-            Refused inner = refusedBeneath(e);
+            Refused inner = beneath(e, Refused.class);
             if (inner != null) {
                 // the engine caught the refusal on its way and threw its own over it (GameAction.moveTo)
                 why = inner.getMessage();
@@ -1026,17 +1026,13 @@ public class V2Controller extends V2Base {
                     // (sampled: or the plays it takes were not among the sample)
                     count(judgedWhole ? "judge_blind" : "judge_blind_sampled");
                     if (judgedWhole && unsoundPrinted++ < 60) {
-                        System.err.println("[v2-check] JUDGE_BLIND " + o.way.base.getHostCard() + " | "
-                                + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | turn "
-                                + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
+                        tell(g, "JUDGE_BLIND ", o.way.base, o.sa, "", "");
                     }
                 }
                 if (o.shut != null ? judged.equals("stood") : judged.equals("x_above") || judged.startsWith("cut:")) {
                     count("judge_unsound");
                     if (unsoundPrinted++ < 60) {
-                        System.err.println("[v2-check] JUDGE_UNSOUND " + judged + " " + o.shut + " | "
-                                + o.way.base.getHostCard() + " | " + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ')
-                                + " | turn " + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
+                        tell(g, "JUDGE_UNSOUND " + judged + " " + o.shut + " | ", o.way.base, o.sa, "", "");
                     }
                 }
             }
@@ -1049,13 +1045,9 @@ public class V2Controller extends V2Base {
                 }
                 if ((outcome.equals("pay") && o.pay != null && o.pay.open == null || outcome.equals("announce"))
                         && openPrinted++ < AUDIT_PRINT) {
-                    System.err.println("[v2-check] OPEN_REFUSED " + outcome + " | " + o.way.base.getHostCard() + " | "
-                            + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | cost " + o.cost + " | need "
-                            + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have)
-                            + " reach " + (o.pay == null ? -1 : o.pay.reach) + " | turn "
-                            + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase() + " | pool "
-                            + p.getManaPool().totalMana() + " | untapped "
-                            + p.getCardsIn(ZoneType.Battlefield).stream()
+                    tell(g, "OPEN_REFUSED " + outcome + " | ", o.way.base, o.sa, " | cost " + o.cost + bound(o)
+                            + " reach " + (o.pay == null ? -1 : o.pay.reach), " | pool " + p.getManaPool().totalMana()
+                            + " | untapped " + p.getCardsIn(ZoneType.Battlefield).stream()
                                     .filter(c -> !c.isTapped() && !c.getManaAbilities().isEmpty())
                                     .map(Card::getName).collect(Collectors.toList()));
                 }
@@ -1065,11 +1057,8 @@ public class V2Controller extends V2Base {
                 if (o.shut != null) {
                     unsound++;
                     if (unsoundPrinted++ < 60) {
-                        System.err.println("[v2-check] UNSOUND " + o.shut + " | " + o.way.base.getHostCard() + " | "
-                                + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | cost " + o.cost + " | need "
-                                + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have)
-                                + " | turn " + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase()
-                                + " | pool " + p.getManaPool().totalMana());
+                        tell(g, "UNSOUND " + o.shut + " | ", o.way.base, o.sa, " | cost " + o.cost + bound(o),
+                                " | pool " + p.getManaPool().totalMana());
                     }
                 }
             }
@@ -1083,6 +1072,18 @@ public class V2Controller extends V2Base {
         if (unsound > 0) {
             count("audit_ask:unsound");
         }
+    }
+
+    private static String bound(V2Opt.Built o) {
+        return " | need " + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have);
+    }
+
+    /** Prints a verdict of the audit on one line, which the proof scripts select by its first word: `what`, the card,
+     *  the ability, `more`, the turn's place and `end`. */
+    private static void tell(Game g, String what, SpellAbility base, SpellAbility sa, String more, String end) {
+        System.err.println("[v2-check] " + what + base.getHostCard() + " | "
+                + V2Opt.trunc(String.valueOf(sa)).replace('\n', ' ') + more + " | turn "
+                + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase() + end);
     }
 
     /**
@@ -1105,9 +1106,7 @@ public class V2Controller extends V2Base {
         if (shut.equals("exhausted") && judged.equals("stood")) {
             count("judge_unsound");
             if (unsoundPrinted++ < 60) {
-                System.err.println("[v2-check] JUDGE_UNSOUND stood closed_exhausted | " + opt.way.base.getHostCard()
-                        + " | " + V2Opt.trunc(String.valueOf(opt.sa)).replace('\n', ' ') + " | turn "
-                        + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
+                tell(g, "JUDGE_UNSOUND stood closed_exhausted | ", opt.way.base, opt.sa, "", "");
             }
         }
     }
@@ -1140,7 +1139,7 @@ public class V2Controller extends V2Base {
             } catch (Refused e) {
                 return "other";
             } catch (RuntimeException e) {
-                return refusedBeneath(e) != null ? "other" : "threw";
+                return beneath(e, Refused.class) != null ? "other" : "threw";
             }
         }, V2Probe::exit);
     }
@@ -1327,18 +1326,14 @@ public class V2Controller extends V2Base {
             }
         }
         if (!"void".equals(verdict)) {
-            for (int i = 0; i < plays; i++) {
-                count("judge_plays");
-            }
+            V2Frame.count(getGame(), "judge_plays", plays);
             count(whole ? "judge_walked" : "judge_sampled");
             if (!whole && verdict == null && !plainStood && !wideStood) {
                 count("judge_no_verdict");      // no play stood and the tree was not walked whole: nothing is shown
             }
             judgedWhole = whole;
             for (Map.Entry<String, Integer> e : tried.entrySet()) {
-                for (int i = 0; i < e.getValue(); i++) {
-                    count("cut_tried:" + e.getKey());
-                }
+                V2Frame.count(getGame(), "cut_tried:" + e.getKey(), e.getValue());
             }
         }
         return verdict != null ? verdict : plainStood || wideStood ? "stood" : other;
@@ -1444,7 +1439,8 @@ public class V2Controller extends V2Base {
                 out = "refused";
                 judged = "refused: " + e.getMessage();
             } catch (RuntimeException e) {
-                out = refusedBeneath(e) != null ? "refused" : beneath(e) ? "stop" : "threw";
+                out = beneath(e, Refused.class) != null ? "refused"
+                        : beneath(e, V2Judge.Stop.class) != null ? "stop" : "threw";
                 judged = out + ": " + e;
             }
             return out;
@@ -1512,13 +1508,14 @@ public class V2Controller extends V2Base {
     /** What ended the last judged play, for a reader of a judge's verdict. */
     String judged;
 
-    private static boolean beneath(Throwable e) {
+    /** The first cause of `e` that is a `kind`, where the engine threw its own over it; null: none. */
+    private static <X extends Throwable> X beneath(Throwable e, Class<X> kind) {
         for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
-            if (t instanceof V2Judge.Stop) {
-                return true;
+            if (kind.isInstance(t)) {
+                return kind.cast(t);
             }
         }
-        return false;
+        return null;
     }
 
     /** Whether the seat is inside an action it chose, which a refusal undoes. */
@@ -1529,15 +1526,6 @@ public class V2Controller extends V2Base {
     /** Refuses the open action from inside one of its asks: the action is undone. */
     void refuse(String why) {
         throw new Refused(why);
-    }
-
-    private static Refused refusedBeneath(Throwable e) {
-        for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
-            if (t instanceof Refused) {
-                return (Refused) t;
-            }
-        }
-        return null;
     }
 
     // ------------------------------------------------------------------
@@ -2233,10 +2221,7 @@ public class V2Controller extends V2Base {
         if (can) {
             count("payable_no:heuristic_yes");
             if (payablePrinted++ < 60) {
-                System.err.println("[v2-check] PAYABLE_UNSOUND "
-                        + sa.getHostCard() + " | " + V2Opt.trunc(String.valueOf(sa)).replace('\n', ' ') + " | cost "
-                        + cost + " | turn " + getGame().getPhaseHandler().getTurn() + " "
-                        + getGame().getPhaseHandler().getPhase());
+                tell(getGame(), "PAYABLE_UNSOUND ", sa, sa, " | cost " + cost, "");
             }
         }
     }
@@ -2310,7 +2295,7 @@ public class V2Controller extends V2Base {
             return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
         }
         return payOrNot(V2Asks.COMBAT_COST,
-                card == null ? null : "{\"e\":" + card.getId() + "}", cost, sa, prompt,
+                asks.ref(card), cost, sa, prompt,
                 () -> super.payCombatCost(card, cost, sa, prompt));
     }
 

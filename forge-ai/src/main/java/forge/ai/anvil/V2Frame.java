@@ -513,9 +513,13 @@ public final class V2Frame {
         }
     }
 
-    static synchronized void count(Game g, String key) {
-        if (on(g) && !V2Judge.on()) {
-            int n = counts.merge(key, 1, Integer::sum);
+    static void count(Game g, String key) {
+        count(g, key, 1);
+    }
+
+    static synchronized void count(Game g, String key, int by) {
+        if (by > 0 && on(g) && !V2Judge.on()) {
+            int n = counts.merge(key, by, Integer::sum);
             if (n <= 2 && TRACE && (key.startsWith("live:") || key.startsWith("unrepresented:")
                     || key.startsWith("stock_pick") || key.endsWith("_error"))) {
                 new Throwable("V2Frame trace: " + key).printStackTrace();
@@ -887,21 +891,33 @@ public final class V2Frame {
         }
     }
 
+    /** An event of now, by the last ask, the turn and the phase; its caller writes what it holds and who sees it. */
+    private static PendingEvent pending(String kind) {
+        PendingEvent pe = new PendingEvent();
+        pe.s = seq - 1;
+        pe.turn = turn();
+        pe.phase = phase();
+        pe.kind = kind;
+        return pe;
+    }
+
+    /** The same, with the open action it is part of. */
+    private static PendingEvent inAction(String kind) {
+        PendingEvent pe = pending(kind);
+        Action act = actions.peek();
+        if (act != null) {
+            pe.act = act.id;
+        }
+        return pe;
+    }
+
     /** The engine tells a seat a value (notifyOfValue): a Value event that seat sees. */
     static synchronized void value(Game g, int viewer, int hostId, String value) {
         if (!on(g) || viewer < 0) {
             return;
         }
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = "Value";
+        PendingEvent pe = inAction("Value");
         pe.see = 1 << viewer;
-        Action act = actions.peek();
-        if (act != null) {
-            pe.act = act.id;
-        }
         pe.f.add("{");
         if (hostId >= 0) {
             pe.f.add("\"source\":");
@@ -992,15 +1008,7 @@ public final class V2Frame {
         if (shuffledOwner >= 0) {
             know.shuffled(shuffledOwner);
         }
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = kind;
-        Action act = actions.peek();
-        if (act != null) {
-            pe.act = act.id;
-        }
+        PendingEvent pe = inAction(kind);
         know.event(pe);
         return pe;
     }
@@ -1017,16 +1025,8 @@ public final class V2Frame {
             counts.merge("tracker_error:" + e.getClass().getSimpleName(), 1, Integer::sum);
         }
         know.show(viewer, cards, place);
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = "Shown";
+        PendingEvent pe = inAction("Shown");
         pe.see = 1 << viewer;
-        Action act = actions.peek();
-        if (act != null) {
-            pe.act = act.id;
-        }
         pe.f.add("{\"cards\":[");
         boolean first = true;
         for (Card c : cards) {
@@ -1062,11 +1062,7 @@ public final class V2Frame {
     /** A card in a hidden zone that an effect lets seats look at (the engine
      *  posts nothing for it): written when the tracker first finds it. */
     static void mayLook(int id, int mask) {
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = "MayLook";
+        PendingEvent pe = pending("MayLook");
         pe.see = mask;
         pe.f.add("{\"card\":");
         pe.f.add(id);

@@ -10,7 +10,6 @@ import forge.game.GameEntity;
 import forge.game.card.Card;
 import forge.game.card.CardCollectionView;
 import forge.game.keyword.Keyword;
-import forge.game.player.Player;
 
 /**
  * The model's seat divides combat damage as a person does (Anvil's docs/design/v2-interface.md): one number ask for
@@ -119,9 +118,7 @@ final class V2Damage {
         final V2Ask a = V2Ask.number(CB, lo, hi);
         a.step = "amount";
         a.host = attacker;
-        a.subj = to != null ? "{\"e\":" + to.getId() + "}"
-                : defender instanceof Player ? "{\"pi\":" + asks.seat((Player) defender) + "}"
-                : defender instanceof Card ? "{\"e\":" + ((Card) defender).getId() + "}" : null;
+        a.subj = asks.ref(to != null ? to : defender);
         return a;
     }
 
