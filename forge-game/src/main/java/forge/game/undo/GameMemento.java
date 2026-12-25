@@ -40,6 +40,7 @@ public final class GameMemento {
 
     private static final int P_REF = 0, P_INT = 1, P_LONG = 2, P_BOOL = 3, P_DOUBLE = 4, P_FLOAT = 5,
             P_BYTE = 6, P_SHORT = 7, P_CHAR = 8;
+    private static final int[] WIDTHS = {0, 4, 8, 1, 8, 4, 1, 2, 2};   // bytes, by primitive kind
 
     private static final Object[] NO_OBJECTS = new Object[0];
     private static final long[] NO_LONGS = new long[0];
@@ -203,6 +204,9 @@ public final class GameMemento {
         final int[] pk;            // P_REF or a primitive kind, per field
         final boolean[] stored;    // false for final fields: walked, but not stored or restored
         final int nRefs, nPrims;   // number of stored reference / primitive fields
+        final long[] at;           // the offset of each field, where FieldAccess is on
+        final int[] width;         // the bytes of a primitive field
+        final boolean[] leaf;      // a reference field whose every value is a leaf, by its declared type
 
         ClassInfo(Class<?> c) {
             final List<Field> out = new ArrayList<>();
@@ -217,11 +221,17 @@ public final class GameMemento {
             fields = out.toArray(new Field[0]);
             pk = new int[fields.length];
             stored = new boolean[fields.length];
+            at = new long[fields.length];
+            width = new int[fields.length];
+            leaf = new boolean[fields.length];
             int r = 0, p = 0;
             for (int i = 0; i < fields.length; i++) {
                 pk[i] = primKind(fields[i].getType());
                 stored[i] = !Modifier.isFinal(fields[i].getModifiers());
                 if (stored[i]) { if (pk[i] == P_REF) { r++; } else { p++; } }
+                if (FieldAccess.ON) { at[i] = FieldAccess.offset(fields[i]); }
+                width[i] = WIDTHS[pk[i]];
+                leaf[i] = pk[i] == P_REF && alwaysLeaf(fields[i].getType());
             }
             nRefs = r;
             nPrims = p;
@@ -233,6 +243,11 @@ public final class GameMemento {
         final Object obj; final boolean isObj;   // isObj: plain game object (fields); otherwise a container / array
         Snap snap; int gen;
         int idx;                                 // position in the recorder's dense objs[] / conts[] array
+        boolean gone;                            // no longer in the registry
+        // What the last walk of this object met, by position, and the node of each value (null for a leaf). A value
+        // still in its place needs no look at its class and none in the registry. Kept by a linking recorder only.
+        Object[] met = NO_OBJECTS;
+        Node[] nodes = NO_NODES;
         Node(Object obj, boolean isObj) { this.obj = obj; this.isObj = isObj; }
     }
 
@@ -328,6 +343,20 @@ public final class GameMemento {
         final ClassInfo ci = s.ci;
         final Field[] fs = ci.fields;
         int ri = 0, pi = 0;
+        if (FieldAccess.ON) {
+            for (int i = 0; i < fs.length; i++) {
+                if (!ci.stored[i]) { continue; }
+                final long at = ci.at[i];
+                if (ci.pk[i] == P_REF) {
+                    final Object v = s.refs[ri++];
+                    if (FieldAccess.get(o, at) != v) { FieldAccess.put(o, at, v); }
+                } else {
+                    final long v = s.prims[pi++];
+                    if (FieldAccess.getBits(o, at, ci.width[i]) != v) { FieldAccess.putBits(o, at, ci.width[i], v); }
+                }
+            }
+            return;
+        }
         for (int i = 0; i < fs.length; i++) {
             if (!ci.stored[i]) { continue; }
             try {
@@ -690,11 +719,14 @@ public final class GameMemento {
         return k;
     }
 
+    /** A type every subclass of which is a leaf too. */
+    private static boolean alwaysLeaf(Class<?> c) {
+        return Enum.class.isAssignableFrom(c) || CharSequence.class.isAssignableFrom(c)
+                || Number.class.isAssignableFrom(c) || c == Boolean.class || c == Character.class || c == Class.class;
+    }
+
     private static Kind computeKind(Class<?> c) {
-        if (Enum.class.isAssignableFrom(c) || CharSequence.class.isAssignableFrom(c)
-                || Number.class.isAssignableFrom(c) || c == Boolean.class || c == Character.class || c == Class.class) {
-            return Kind.LEAF;
-        }
+        if (alwaysLeaf(c)) { return Kind.LEAF; }
         if (c.isArray()) { return Kind.ARRAY; }
         final String n = c.getName();
         final boolean isMap = Map.class.isAssignableFrom(c), isMulti = Multimap.class.isAssignableFrom(c),
@@ -822,6 +854,17 @@ public final class GameMemento {
      * registry forward and stores, in the previous memento, how to move it back; restoring moves it back.
      */
     public static final class Recorder {
+        private final boolean linking;
+
+        public Recorder() { this(false); }
+
+        /**
+         * With `linking`, each object's node keeps the nodes its last walk led to, so that a capture of a game that
+         * hardly moved since the last one looks almost nothing up. That is memory {@link #liveBytes()} does not
+         * count, for a caller that captures at every action and keeps no history.
+         */
+        public Recorder(final boolean linking) { this.linking = linking; }
+
         private IdentityHashMap<Object, Node> registry = new IdentityHashMap<>();
         // The same nodes as in the registry, in dense arrays: restoring and sweeping walk these sequentially instead
         // of iterating the hash table. Order is not meaningful (removal swaps the last node into the hole).
@@ -900,6 +943,7 @@ public final class GameMemento {
         }
 
         private void link(final Node n) {
+            n.gone = false;
             if (n.isObj) {
                 if (no == objs.length) { objs = Arrays.copyOf(objs, no * 2); }
                 n.idx = no;
@@ -912,6 +956,7 @@ public final class GameMemento {
         }
 
         private void unlink(final Node n) {
+            n.gone = true;
             final Node[] a = n.isObj ? objs : conts;
             final int last = n.isObj ? --no : --nc;
             final Node l = a[last];
@@ -1071,7 +1116,7 @@ public final class GameMemento {
         }
 
         private void releaseScratch() {
-            if (work.length > MAX_KEPT_SCRATCH) { work = new Node[INITIAL_SCRATCH]; }
+            if (work.length > MAX_KEPT_SCRATCH && !linking) { work = new Node[INITIAL_SCRATCH]; }
             else { Arrays.fill(work, 0, Math.min(wn, work.length), null); }
             wn = 0;
             if (dn.length > MAX_KEPT_SCRATCH) { dn = new Node[INITIAL_SCRATCH]; ds = new HistoryData[INITIAL_SCRATCH]; }
@@ -1181,15 +1226,44 @@ public final class GameMemento {
         // snapshotting
 
         private void enqueue(Object v) {
-            if (v == null || kindOf(v.getClass()) == Kind.LEAF) { return; }
+            if (v == null) { return; }
+            final Kind k = kindOf(v.getClass());
+            if (k != Kind.LEAF) { visit(nodeOf(v, k)); }
+        }
+
+        /** Enqueues `v`, the value at place `at` of the object of `from`. */
+        private void enqueue(Node from, int at, Object v) {
+            if (!linking) { enqueue(v); return; }
+            if (at < from.met.length && from.met[at] == v) {
+                final Node n = from.nodes[at];
+                if (n == null) { return; }      // no value, or a leaf
+                if (!n.gone) { visit(n); return; }
+            }
+            if (at >= from.met.length) {
+                final int room = Math.max(at + 1, from.met.length * 2);
+                from.met = Arrays.copyOf(from.met, room);
+                from.nodes = Arrays.copyOf(from.nodes, room);
+            }
+            from.met[at] = v;
+            from.nodes[at] = null;
+            if (v == null) { return; }
+            final Kind k = kindOf(v.getClass());
+            if (k == Kind.LEAF) { return; }
+            visit(from.nodes[at] = nodeOf(v, k));
+        }
+
+        private Node nodeOf(Object v, Kind k) {
             Node n = registry.get(v);
             if (n == null) {
-                n = new Node(v, kindOf(v.getClass()) == Kind.OBJECT);
+                n = new Node(v, k == Kind.OBJECT);
                 registry.put(v, n);
                 link(n);
-            } else if (n.gen == gen) {
-                return;
             }
+            return n;
+        }
+
+        private void visit(Node n) {
+            if (n.gen == gen) { return; }
             n.gen = gen;
             if (wn == work.length) { work = Arrays.copyOf(work, wn * 2); }
             work[wn++] = n;
@@ -1203,10 +1277,10 @@ public final class GameMemento {
             return snapSequence(n, k);
         }
 
-        private void putSeq(Object x) {
+        private void putSeq(Node n, Object x) {
             if (sn == sRefs.length) { sRefs = Arrays.copyOf(sRefs, sn * 2); }
-            sRefs[sn++] = x;
-            enqueue(x);
+            sRefs[sn] = x;
+            enqueue(n, sn++, x);
         }
 
         @SuppressWarnings("unchecked")
@@ -1215,7 +1289,7 @@ public final class GameMemento {
             sn = 0;
             final Object[] slots = k == Kind.MAP || k == Kind.COLLECTION ? HashTables.identityTable(o) : null;
             if (slots != null) {   // Anvil (O-095): an IdentityHashMap, or a set made of one, as its table
-                for (Object x : slots) { putSeq(x); }
+                for (Object x : slots) { putSeq(n, x); }
                 if (sn == sRefs.length) { sRefs = Arrays.copyOf(sRefs, sn * 2); }
                 sRefs[sn++] = LAYOUT;
                 highWater = Math.max(highWater, sn);
@@ -1228,21 +1302,21 @@ public final class GameMemento {
             }
             switch (k) {
                 case ARRAY:
-                    for (Object x : (Object[]) o) { putSeq(x); }
+                    for (Object x : (Object[]) o) { putSeq(n, x); }
                     break;
                 case MAP:
-                    for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) { putSeq(e.getKey()); putSeq(e.getValue()); }
+                    for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) { putSeq(n, e.getKey()); putSeq(n, e.getValue()); }
                     break;
                 case MULTIMAP:
-                    for (Map.Entry<?, ?> e : ((Multimap<?, ?>) o).entries()) { putSeq(e.getKey()); putSeq(e.getValue()); }
+                    for (Map.Entry<?, ?> e : ((Multimap<?, ?>) o).entries()) { putSeq(n, e.getKey()); putSeq(n, e.getValue()); }
                     break;
                 case TABLE:
                     for (Table.Cell<?, ?, ?> c : ((Table<?, ?, ?>) o).cellSet()) {
-                        putSeq(c.getRowKey()); putSeq(c.getColumnKey()); putSeq(c.getValue());
+                        putSeq(n, c.getRowKey()); putSeq(n, c.getColumnKey()); putSeq(n, c.getValue());
                     }
                     break;
                 default: // COLLECTION
-                    for (Object x : (Collection<?>) o) { putSeq(x); }
+                    for (Object x : (Collection<?>) o) { putSeq(n, x); }
                     break;
             }
             if (k == Kind.MAP || k == Kind.COLLECTION) {
@@ -1282,7 +1356,19 @@ public final class GameMemento {
 
             final Field[] fs = ci.fields;
             int ri = 0, pi = 0;
-            for (int i = 0; i < fs.length; i++) {
+            for (int i = 0; FieldAccess.ON && i < fs.length; i++) {
+                final boolean stored = ci.stored[i];
+                if (ci.pk[i] == P_REF) {
+                    if (!stored && ci.leaf[i] && !debugBlindSpots) { continue; }
+                    final Object v = FieldAccess.get(o, ci.at[i]);
+                    if (stored) { sRefs[ri++] = v; }
+                    if (debugBlindSpots && v != null && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(fs[i], v); }
+                    if (!ci.leaf[i]) { enqueue(n, i, v); }
+                } else if (stored) {
+                    sPrims[pi++] = FieldAccess.getBits(o, ci.at[i], ci.width[i]);
+                }
+            }
+            for (int i = 0; !FieldAccess.ON && i < fs.length; i++) {
                 final boolean stored = ci.stored[i];
                 if (ci.pk[i] == P_REF) {
                     Object v = null;
@@ -1290,7 +1376,7 @@ public final class GameMemento {
                     if (stored) { sRefs[ri++] = v; }
                     if (v != null) {
                         if (debugBlindSpots && kindOf(v.getClass()) == Kind.LEAF) { noteBlind(fs[i], v); }
-                        enqueue(v);
+                        enqueue(n, i, v);
                     }
                 } else if (stored) {
                     long v = 0L;

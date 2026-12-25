@@ -74,6 +74,27 @@ public final class AnvilUndo {
     private AnvilUndo() {
     }
 
+    /**
+     * What the last mark of `recorded` saw of each object. A mark is whole in itself; it shares with the one before
+     * it the snapshot of every object that did not change, and finds its way by what that one met.
+     */
+    private static GameMemento.Recorder recorder;
+    private static Game recorded;
+
+    /** Each game has a recorder of its own, so that a game whose thread outlives it never meets the next one's. */
+    private static synchronized GameMemento.Recorder recorderOf(final Game game) {
+        if (recorder == null || recorded != game) {
+            recorder = new GameMemento.Recorder(true);
+            recorded = game;
+        }
+        return recorder;
+    }
+
+    private static synchronized void forgetRecorder() {
+        recorder = null;
+        recorded = null;
+    }
+
     /** What {@link #mark} saved. It holds copies and an undo writes all of them back, so a game that goes on from an
      *  {@link #undo} can be undone to it once more (V2Replay does), until the game is played on for good. */
     public static final class Mark {
@@ -133,7 +154,7 @@ public final class AnvilUndo {
                 roots = Arrays.copyOf(roots, roots.length + also.length);
                 System.arraycopy(also, 0, roots, roots.length - also.length, also.length);
             }
-            final GameMemento m = GameMemento.capture(roots);
+            final GameMemento m = recorderOf(game).captureStandalone(roots);
             if (!m.problems.isEmpty()) {
                 MARK_FAILURES.incrementAndGet();
                 System.err.println("[anvil-undo] mark problems: " + m.problems);
@@ -243,6 +264,7 @@ public final class AnvilUndo {
             roads = 0;
             due = null;
         }
+        forgetRecorder();
     }
 
     /** Marks taken, marks that failed, undos made and undos that were not clean, in this JVM. */
