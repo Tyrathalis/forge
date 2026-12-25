@@ -258,7 +258,7 @@ public final class V2Frame {
 
     /** The replay is over and the game stands as it left it: its records are taken out, and the writer is as it was
      *  at {@link #begin}. The caller puts the game back. */
-    static synchronized Held take(Game g, State before) {
+    static synchronized Held take(State before) {
         Held h = new Held();
         h.after = state();          // it writes the events the replay left, among the held records
         h.lines = held;

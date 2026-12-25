@@ -57,7 +57,7 @@ final class V2Replay {
         BooleanSupplier stock;
         /** The play is a callback of a resolution, whose no is an answer: the two roads' answers are compared. */
         boolean answers;
-        /** The play effect the seat has just agreed to, and the place of that yes (V2Controller.confirmed). */
+        /** The play effect the seat has just agreed to, and the place of that yes. */
         SpellAbility agreed;
         long agreedAt = -1;
         /** The play made for the game where the replay did not stand, recorded as it goes; null: `stock`. */
@@ -176,7 +176,7 @@ final class V2Replay {
                         V2Tape.off();
                         p.dangerouslySetController(seat);
                     }
-                    held = V2Frame.take(g, before);
+                    held = V2Frame.take(before);
                     if (held == null && why == null) {
                         why = "tracker";
                     }

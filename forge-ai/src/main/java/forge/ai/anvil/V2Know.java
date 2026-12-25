@@ -445,8 +445,8 @@ final class V2Know {
         final String n;
         if (copyOrClone(c)) {
             // what it copies, or what an effect has since named it (Witness Protection on a copy of a face-down
-            // card): its paper card is the card it was made from, which can be hidden (Neon's review of the build of
-            // version 6, N1 and N3). A copy of a face-down object copies its face-down characteristics and has no
+            // card): its paper card is the card it was made from, which can be hidden.
+            // A copy of a face-down object copies its face-down characteristics and has no
             // name (rule 708.2b): interface version 6, point 4
             n = c.getName();
         } else if (!c.isFaceDown() && face != forge.card.CardStateName.EmptyRoom
@@ -756,9 +756,8 @@ final class V2Know {
         return bottom ? BOTTOM : MIDDLE;
     }
 
-    /** Whether a play effect is resolving (PlayEffect), which turns a face-down exiled card face up for a moment. */
     /** Whether `sa` or an ability it may go on to, its sub-ability or an additional one (TwoPiles' UnchosenPile),
-     *  plays a card (Neon's review of the build, N5). */
+     *  plays a card. */
     private static boolean plays(SpellAbility sa, int depth) {
         for (; sa != null && depth < 32; sa = sa.getSubAbility(), depth++) {
             if (sa.getApi() == ApiType.Play) {
