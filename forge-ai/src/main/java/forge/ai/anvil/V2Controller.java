@@ -223,19 +223,19 @@ public class V2Controller extends V2Base {
     final V2Asks asks;
     /** The seat's draws of the share of asks at fixed stops that are put all the same (contracts 2.10). */
     private final V2Stops.Share share;
-    private int stockDepth;
+    int stockDepth;
+    /** Where the undo point's proof injects a refusal at the seat's own asks and steps. */
+    final V2Inject inject = new V2Inject(this);
     /** The audit of the seat's listing and bounds. */
     final V2Audit audit = new V2Audit(this);
 
     /** The option the last priority answer chose, until it is played. */
     private V2Opt.Built pending;
     /** The action being played under a mark. */
-    private V2Opt.Built open;
+    V2Opt.Built open;
     /** How far the engine's procedure is into the two choices the option carries: 0 before it has asked for
      *  the ability, 1 before it has asked for the optional costs, 2 past both. */
     private int opening;
-    private int calls;
-    private boolean injected;
     /** The last callback the heuristic answered inside the open action, for the reason of a refusal. */
     String last;
     /** The options closed for the window, by option identity: every continuation excluded, or closed whole at the third
@@ -267,176 +267,8 @@ public class V2Controller extends V2Base {
         this.ai = new CensusPlayerController(game, p, lp);
         this.answerer = answerer;
         this.asks = new V2Asks(this, answerer);
-        this.asks.before = this::atAsk;
-        this.asks.after = this::injectAfterAsk;
-    }
-
-    /** An ask of the seat's own is put inside the open action: what a refusal of it is counted after. A throw of
-     *  the proof's that waits on an answer lands here, at the next ask the action reaches. */
-    private void atAsk(String callback) {
-        if (open != null && stockDepth == 0) {
-            landWaiting(callback, true);
-            last = callback;
-        }
-    }
-
-    /** The undo point's proof injects at the seat's own asks inside an open action as it does at the heuristic's
-     *  callbacks (O-167): a throw there unwinds the engine's procedure from inside a step the model answers. It is
-     *  planned once the ask is written and answered and lands when the game has gone on from the answer (O-192): at the
-     *  first callback the action reaches once the answer is applied ({@link #landWaiting}), or at the action's end. A
-     *  throw inside the ask's own put came before the engine had the answer, so the undo was read with nothing of the
-     *  step applied. A refusal planned at the callback that opens the step ({@link #step}) takes its answer here, at
-     *  the step's first ask. An ask has no cancel of its own to inject. */
-    private void injectAfterAsk(String callback, boolean choice) {
-        Proof pr = proof;
-        if (pr == null || open == null || stockDepth != 0 || V2Probe.on()) {
-            return;
-        }
-        if (armed != null) {
-            if (answered == null) {
-                answered(callback);
-            }
-            return;
-        }
-        if (choice && !injected && (pr.inject(getGame(), ++calls, callback, false) & ~Proof.ASKED) == Proof.THROW) {
-            injected = true;
-            armed = callback;
-            armedMode = Proof.THROW;
-            armedStep = 0;
-            answered(callback);
-        }
-    }
-
-    /** The waiting refusal has its answer: the ask of `callback`, taken in the innermost open step. */
-    private void answered(String callback) {
-        answered = callback;
-        answeredIn = steps;
-        answeredBetween = between;
-    }
-
-    /** A refusal the proof planned that has not landed: the callback it was planned at; null when none waits. */
-    private String armed;
-    /** Its kind, Proof.THROW or Proof.CANCEL. */
-    private int armedMode;
-    /** The step it was planned at the opening of, by its depth; 0 where it was planned at an ask. */
-    private int armedStep;
-    /** Whether it was planned for a step that puts an ask alone (Proof.ASKED). */
-    private boolean armedIfAsked;
-    /** The callback of the first ask the seat answered since it was planned; null while there is none. */
-    private String answered;
-    /** The depth of the step that answer was taken in, while that step is open; 0 once it has ended, and where
-     *  the ask was put in no step. */
-    private int answeredIn;
-    /** Whether that step applies each answer before its next ask. */
-    private boolean answeredBetween;
-    /** The steps of the seat's own that are open inside the action, counted while the proof is on. */
-    private int steps;
-    /** Whether the innermost open step applies each answer before it puts its next ask: a payment plays the
-     *  source the seat chose before it asks for the next. A cost part or a targeting node gives its answers to the
-     *  engine when the step ends. */
-    private boolean between;
-
-    /** The waiting throw lands at `at`. */
-    private void land(String at) {
-        String planned = armed;
-        String after = answered;
-        armed = null;
-        answered = null;
-        Proof pr = proof;
-        if (pr != null) {
-            pr.landed(getGame(), Proof.THROW, planned, after, at);
-        }
-        asks.injected();
-        throw new Refused("injected throw at " + planned + (after == null ? " at the step's end, which put no ask"
-                : " after the answer to " + after + ", landed at " + at));
-    }
-
-    /**
-     * A callback the open action reaches, an ask of the seat's own (`ask`) or another: a throw that waits on an
-     * answer it has lands now where the answer is applied. It is applied once the step it was taken in has ended,
-     * since the engine acts on a step's result when the step returns (a cost part is paid, a target is set). Inside
-     * that step it is applied at the step's own next ask where the step applies answers between its asks (a
-     * payment's next source ask follows the play of the source chosen). A callback beneath that step is part of
-     * applying the answer (the cost of the mana ability a payment plays) and the throw waits past it. An ask put in
-     * no step is the engine's own, and the next callback follows it.
-     */
-    private void landWaiting(String callback, boolean ask) {
-        if (armed == null || armedMode != Proof.THROW || answered == null || open == null || stockDepth != 0
-                || V2Probe.on()) {
-            return;
-        }
-        if (answeredIn == 0 || (ask && answeredBetween && steps == answeredIn)) {
-            land(callback);
-        }
-    }
-
-    /**
-     * A step of the seat's own that the engine reads a cancel from (a cost part declined, no number announced, no
-     * target chosen, a payment given up), with the proof's injection at it. The proof is given `callback`, the name the
-     * step's asks are filed under, so that the name it aims at an ask by meets the step's opening, where a cancel can
-     * be planned as well as a throw. A cancel is `cancel` given in place of the step's result at the step's end, so the
-     * step's asks are written and answered before it. A throw waits for the step's first answered ask and lands once
-     * that answer is applied ({@link #landWaiting}); where the step puts no ask it lands at the step's end, or is
-     * passed over where the proof planned it for a step that asks (Proof.ASKED). `name` is what a refusal of the step
-     * is counted after, and `applies` says whether the step applies each answer before its next ask.
-     */
-    private <T> T step(String name, String callback, T cancel, boolean applies, Supplier<T> body) {
-        if (open != null && stockDepth == 0) {
-            landWaiting(name, false);
-            last = name;
-        }
-        Proof pr = proof;
-        if (pr == null || open == null || stockDepth != 0 || V2Probe.on()) {
-            return body.get();
-        }
-        final int mine = ++steps;
-        if (!injected) {
-            final int planned = pr.inject(getGame(), ++calls, callback, true);
-            final int mode = planned & ~Proof.ASKED;
-            if (mode == Proof.THROW || mode == Proof.CANCEL) {
-                injected = true;
-                armed = callback;
-                armedMode = mode;
-                armedStep = mine;
-                armedIfAsked = (planned & Proof.ASKED) != 0;
-                answered = null;
-            }
-        }
-        final boolean outer = between;
-        between = applies;
-        T result;
-        try {
-            result = body.get();
-        } finally {
-            steps = mine - 1;
-            between = outer;
-            if (answeredIn == mine) {
-                answeredIn = 0;     // the step the answer was taken in has ended
-            }
-        }
-        if (armed == null || armedStep != mine || open == null) {
-            return result;
-        }
-        if (answered == null && armedIfAsked) {
-            // planned for a step that asks, and this one asked nothing: the plan goes on to the next callback
-            armed = null;
-            injected = false;
-            pr.passed(getGame(), callback);
-            return result;
-        }
-        if (armedMode == Proof.CANCEL) {
-            String after = answered;
-            armed = null;
-            answered = null;
-            pr.landed(getGame(), Proof.CANCEL, callback, after, "the step's end");
-            asks.injected();
-            return cancel;
-        }
-        if (answered == null) {
-            land("the step's end");
-        }
-        armedStep = 0;      // the throw has its answer: it lands at the next callback, or at the action's end
-        return result;
+        this.asks.before = inject::atAsk;
+        this.asks.after = inject::injectAfterAsk;
     }
 
     @Override
@@ -473,23 +305,23 @@ public class V2Controller extends V2Base {
         }
         if (stockDepth == 0) {
             if (open != null) {
-                landWaiting(callback, false);
+                inject.landWaiting(callback, false);
             }
             opening = 2;
             last = callback;
             count(kind(callback) + callback);
             Proof pr = proof;
-            if (pr != null && open != null && !injected) {
+            if (pr != null && open != null && !inject.injected) {
                 String name = callback.substring(0, callback.indexOf('('));
                 boolean can = CANCEL.containsKey(name) || name.startsWith("cost:");   // no decision: a cancel
-                int mode = pr.inject(g, ++calls, callback, can) & ~Proof.ASKED;
+                int mode = pr.inject(g, ++inject.calls, callback, can) & ~Proof.ASKED;
                 if (mode == Proof.THROW) {
-                    injected = true;
+                    inject.injected = true;
                     asks.injected();
                     throw new Refused("injected throw at " + callback);
                 }
                 if (mode == Proof.CANCEL && can) {
-                    injected = true;
+                    inject.injected = true;
                     asks.injected();
                     return (T) CANCEL.get(name);
                 }
@@ -818,31 +650,31 @@ public class V2Controller extends V2Base {
         open = opt;
         opening = 0;
         last = null;
-        calls = 0;
-        injected = false;
-        armed = null;
-        answered = null;
-        answeredIn = 0;
-        steps = 0;
-        between = false;
+        inject.calls = 0;
+        inject.injected = false;
+        inject.armed = null;
+        inject.answered = null;
+        inject.answeredIn = 0;
+        inject.steps = 0;
+        inject.between = false;
         String why = null;
         boolean ok = false;
         try {
             ok = how != Proof.MARK_UNDO && PlaySpellAbility.playSpellAbility(this, p, sa);
             if (!ok) {
                 why = "refused after " + (last == null ? "no callback" : last.substring(0, last.indexOf('(')));
-            } else if (armed != null && pr != null) {
+            } else if (inject.armed != null && pr != null) {
                 // the action stood with a throw waiting on its answer: it reached no callback after that answer,
                 // so the throw lands here, with everything the answer led to done
                 ok = false;
-                why = "injected throw at " + armed + " after the answer to " + answered
+                why = "injected throw at " + inject.armed + " after the answer to " + inject.answered
                         + ", landed at the action's end";
-                String planned = armed;
-                armed = null;
-                pr.landed(g, Proof.THROW, planned, answered, "the action's end");
+                String planned = inject.armed;
+                inject.armed = null;
+                pr.landed(g, Proof.THROW, planned, inject.answered, "the action's end");
             } else if (take && pr != null && pr.stood(g, p)) {
                 ok = false;
-                injected = true;
+                inject.injected = true;
                 why = "injected at the end";
             } else if (take && pr == null && V2Judge.plant("exhaust") && ++plantedStood % 5 == 0) {
                 ok = false;         // planted: an action that stood is called refused, and its option exhausted
@@ -870,14 +702,14 @@ public class V2Controller extends V2Base {
         } finally {
             sc.close();
             open = null;
-            if (armed != null) {
+            if (inject.armed != null) {
                 // the engine refused the action, or it threw, before the planned refusal landed: the refusal is
                 // the game's own and is counted so
-                armed = null;
-                injected = false;
+                inject.armed = null;
+                inject.injected = false;
                 count("inject_unlanded");
             }
-            answered = null;
+            inject.answered = null;
             if (stockDepth != 0) {
                 stockDepth = 0;
                 p.dangerouslySetController(this);
@@ -913,7 +745,7 @@ public class V2Controller extends V2Base {
         final String shut = refused(opt, ex);
         V2Frame.closeRefused(g, why, at == null ? -1 : at.s, shut);
         if (pr != null) {
-            pr.undone(g, p, opt.sameAs(), why, injected, clean);
+            pr.undone(g, p, opt.sameAs(), why, inject.injected, clean);
             pr.refusal(opt.sameAs(), ex.last);
         }
         if (!clean) {
@@ -986,13 +818,13 @@ public class V2Controller extends V2Base {
         open = opt;
         opening = 0;
         last = null;
-        calls = 0;
-        injected = true;
+        inject.calls = 0;
+        inject.injected = true;
         try {
             out = play.get();
         } finally {
             open = null;
-            injected = false;
+            inject.injected = false;
             exit.run();
         }
         V2Frame.beforeUndo(g);
@@ -1023,8 +855,8 @@ public class V2Controller extends V2Base {
         open = opt;
         opening = opt == null ? 2 : 0;
         last = null;
-        calls = 0;
-        injected = true;        // the undo point's proof injects nothing into it
+        inject.calls = 0;
+        inject.injected = true;        // the undo point's proof injects nothing into it
         if (opt != null) {
             undecided(opt.way.base, x);
         }
@@ -1032,7 +864,7 @@ public class V2Controller extends V2Base {
             return opt == null ? play.test(this) : PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base);
         } finally {
             open = null;
-            injected = false;
+            inject.injected = false;
             asks.tape = null;
         }
     }
@@ -1207,7 +1039,7 @@ public class V2Controller extends V2Base {
             return stock(name, heuristic);
         }
         live();
-        return step(name, V2CostAsks.CB, null, false, () -> {
+        return inject.step(name, V2CostAsks.CB, null, false, () -> {
             try {
                 return mine.get();
             } catch (V2Asks.StepFault e) {
@@ -1301,7 +1133,7 @@ public class V2Controller extends V2Base {
                 () -> ComputerUtilMana.payManaCost(toPay, ability, p, effect));
         // an action the seat chose is undone when its payment fails; elsewhere nothing is, and the heuristic
         // pays what is left where it can
-        return step(V2Pay.CB, V2Pay.CB, false, true,
+        return inject.step(V2Pay.CB, V2Pay.CB, false, true,
                 () -> V2Pay.pay(this, asks, toPay, ability, matrix, effect, open != null, rest));
     }
 
@@ -1326,7 +1158,7 @@ public class V2Controller extends V2Base {
         if (STOCK_COSTS || !live()) {
             return super.announceRequirements(ability, min, max0, announce);
         }
-        return step(ANNOUNCE, ANNOUNCE, null, false, () -> announce(ability, min, max0, announce));
+        return inject.step(ANNOUNCE, ANNOUNCE, null, false, () -> announce(ability, min, max0, announce));
     }
 
     private static final String ANNOUNCE = "announceRequirements(SpellAbility,int,int,String)";
@@ -1886,7 +1718,7 @@ public class V2Controller extends V2Base {
         if (STOCK_TARGETS || !live()) {
             return super.chooseTargetsFor(currentAbility);
         }
-        return step(V2Targets.CB, V2Targets.CB, false, false,
+        return inject.step(V2Targets.CB, V2Targets.CB, false, false,
                 () -> V2Targets.choose(this, asks, currentAbility, () -> super.chooseTargetsFor(currentAbility)));
     }
 
