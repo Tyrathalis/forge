@@ -11,7 +11,6 @@ import java.util.function.Predicate;
 import com.google.common.collect.Table;
 
 import forge.game.Game;
-import forge.game.GameEndReason;
 import forge.game.GameEntity;
 import forge.game.GameObject;
 import forge.game.ability.AbilityKey;
@@ -79,9 +78,6 @@ final class V2Replay {
     /** A play is being made for the game and recorded as it goes. */
     private static boolean recording;
 
-    /** Time spent on the plays beside the game's own, in nanoseconds, for the box's log. */
-    private static long spent;
-
     /** Runs a play for the game, with its replay before it. What the heuristic's road returns. */
     static boolean run(V2Recorder seat, Play play) {
         final Game g = seat.getGame();
@@ -100,7 +96,6 @@ final class V2Replay {
     }
 
     private static boolean roads(V2Recorder seat, Game g, Player p, Play play) {
-        final long t0 = System.nanoTime();
         String why = play.why;
         V2Frame.Held held = null;
         String[] noted = null;
@@ -197,7 +192,6 @@ final class V2Replay {
                 }
             }
         }
-        spent += System.nanoTime() - t0;
         final boolean stood = why == null;
         if (stood) {
             V2Frame.mute(g, true);
@@ -250,14 +244,8 @@ final class V2Replay {
     private static final boolean TRACE = Boolean.getBoolean("anvil.v2.replay.trace");
     private static String detail = "";
 
-    static long spentMs() {
-        return spent / 1000000;
-    }
-
     private static boolean voided(Game g) {
-        V2Frame.count(g, "undo_void");
-        g.setAnvilCapReason("undo_void");
-        g.setGameOver(GameEndReason.Draw);
+        V2Controller.voided(g);
         return false;
     }
 

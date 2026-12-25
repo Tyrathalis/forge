@@ -226,8 +226,7 @@ final class V2Know {
     private Placing placing;
     private Put put;
     private Orders orders;
-    /** Counted for the end record. */
-    int lostShuffle, lostHand, lostLibrary, lostArranged, lostMixed, limbo, moves;
+    private Counts counts = new Counts();
 
     V2Know(Game g) {
         this.g = g;
@@ -246,6 +245,19 @@ final class V2Know {
         }
     }
 
+    /** What is counted for the end record. An undo takes back what the undone play counted. */
+    private static final class Counts implements Cloneable {
+        int lostShuffle, lostHand, lostLibrary, lostArranged, lostMixed, limbo, moves;
+
+        Counts copy() {
+            try {
+                return (Counts) clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
     /** What the tracker holds, copied: taken with a mark of the game, when nothing is queued. */
     static final class Saved {
         final Map<Integer, K> cards = new HashMap<>();
@@ -258,6 +270,7 @@ final class V2Know {
         Placing placing;        // never changed once it is set
         Put put;                // nor this
         Orders orders;          // nor this
+        Counts counts;
     }
 
     private static K copy(K k) {
@@ -327,6 +340,7 @@ final class V2Know {
         sv.placing = placing;
         sv.put = put;
         sv.orders = orders;
+        sv.counts = counts.copy();
         return sv;
     }
 
@@ -340,6 +354,7 @@ final class V2Know {
         arranger = sv.arranger;
         put = sv.put;
         orders = sv.orders;
+        counts = sv.counts.copy();
         placing = sv.placing;   // a recorded seat's replay marks the game while an ability resolves
     }
 
@@ -531,7 +546,7 @@ final class V2Know {
                 found.add(move(k, null, null, -1, libs, random));
             } else if (k.zone != loc[0] || k.zowner != (Integer) loc[1]) {
                 if (k.zone == null && k.seen && k.deck) {
-                    limbo++;
+                    counts.limbo++;
                 }
                 found.add(move(k, (Card) loc[3], (ZoneType) loc[0], (Integer) loc[1], libs, random));
             }
@@ -548,7 +563,7 @@ final class V2Know {
             }
         }
         found.sort((a, b) -> a.k.id - b.k.id);
-        moves += found.size();
+        counts.moves += found.size();
         queue.addAll(found);
         // cards that stayed in a library and changed places among themselves
         for (int o = 0; o < n; o++) {
@@ -918,7 +933,7 @@ final class V2Know {
                         k.pastMove = false;
                         for (int s = 0; s < n; s++) {
                             if (lose(k, s)) {
-                                lostShuffle++;
+                                counts.lostShuffle++;
                             }
                         }
                     }
@@ -936,7 +951,7 @@ final class V2Know {
                     }
                     for (K k : it.window) {
                         if (k != null && lose(k, s)) {
-                            lostArranged++;
+                            counts.lostArranged++;
                         }
                     }
                 }
@@ -1281,7 +1296,7 @@ final class V2Know {
             several = true;
             for (int s = 0; o.k.rzone == ZoneType.Library && s < n; s++) {
                 if (s != o.orderer && lose(o.k, s)) {
-                    lostArranged++;
+                    counts.lostArranged++;
                 }
             }
         }
@@ -1378,21 +1393,21 @@ final class V2Know {
             // what the move does to the seat's other cards in the place it left
             if (a == ZoneType.Hand && s != it.fromOwner) {
                 if (!(pub(b) && !fdThere)) {
-                    lostHand += loseZone(ZoneType.Hand, it.fromOwner, s, k);    // any of them may be the one that left
+                    counts.lostHand += loseZone(ZoneType.Hand, it.fromOwner, s, k);    // any of them may be the one that left
                 } else if (!t) {
                     for (K other : cards.values()) {                             // a copy it knew may be this one
                         if (other != k && other.rzone == ZoneType.Hand && other.rzowner == it.fromOwner
                                 && other.name.equals(k.name) && lose(other, s)) {
-                            lostHand++;
+                            counts.lostHand++;
                         }
                     }
                 }
             }
             if (a == ZoneType.Library && it.outClass == MIDDLE && !t) {
-                lostLibrary += loseZone(ZoneType.Library, it.fromOwner, s, k);  // it cannot tell which place emptied
+                counts.lostLibrary += loseZone(ZoneType.Library, it.fromOwner, s, k);  // it cannot tell which place emptied
             }
             if (b == ZoneType.Library && it.inClass == MIDDLE) {
-                lostLibrary += loseZone(ZoneType.Library, it.toOwner, s, k);
+                counts.lostLibrary += loseZone(ZoneType.Library, it.toOwner, s, k);
             }
             // what it does to the card itself
             if (b == null) {
@@ -1403,7 +1418,7 @@ final class V2Know {
                 // cards shuffled face down before they enter keep no link to what they were (point 4)
                 boolean link = t && (pub(a) || face) && !(it.mixed && fdThere);
                 if (it.mixed && fdThere && t) {
-                    lostMixed++;
+                    counts.lostMixed++;
                 }
                 if (t && !link) {
                     lose(k, s);
@@ -1729,13 +1744,13 @@ final class V2Know {
 
     Map<String, Integer> counters() {
         Map<String, Integer> out = new LinkedHashMap<>();
-        out.put("know_moves", moves);
-        out.put("know_lost_shuffle", lostShuffle);
-        out.put("know_lost_hand", lostHand);
-        out.put("know_lost_library", lostLibrary);
-        out.put("know_lost_arranged", lostArranged);
-        out.put("know_lost_mixed", lostMixed);
-        out.put("know_limbo", limbo);
+        out.put("know_moves", counts.moves);
+        out.put("know_lost_shuffle", counts.lostShuffle);
+        out.put("know_lost_hand", counts.lostHand);
+        out.put("know_lost_library", counts.lostLibrary);
+        out.put("know_lost_arranged", counts.lostArranged);
+        out.put("know_lost_mixed", counts.lostMixed);
+        out.put("know_limbo", counts.limbo);
         return out;
     }
 }

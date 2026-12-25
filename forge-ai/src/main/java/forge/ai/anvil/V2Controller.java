@@ -889,9 +889,7 @@ public class V2Controller extends V2Base {
         }
         if (!clean) {
             // the game is not what it was at the mark: it is void (the limit is the plan's hold condition)
-            count("undo_void");
-            g.setAnvilCapReason("undo_void");
-            g.setGameOver(GameEndReason.Draw);
+            voided(g);
             return false;
         }
         if (shut != null && pr == null && CLOSURES) {
@@ -1097,57 +1095,73 @@ public class V2Controller extends V2Base {
     }
 
     private String tried(Game g, Player p, V2Opt.Built opt) {
-        AnvilUndo.Mark mark = AnvilUndo.mark(g, opt.way.base);    // as the play and the judge mark it
+        return aside(opt, "audit_mark_failed", V2Probe::enter, () -> {
+            try {
+                if (PlaySpellAbility.playSpellAbility(this, p, opt.way.base)) {
+                    return "stood";
+                }
+                if (last == null) {
+                    return "none";
+                }
+                String name = last.substring(0, last.indexOf('('));
+                return name.equals("payManaCost") || name.equals("applyManaToCost") ? "pay"
+                        : name.equals("chooseTargetsFor") ? "tgt"
+                        : name.equals("announceRequirements") ? "announce"
+                        : name.startsWith("cost:") ? "cost" : "other";
+            } catch (Refused e) {
+                return "other";
+            } catch (RuntimeException e) {
+                return refusedBeneath(e) != null ? "other" : "threw";
+            }
+        }, V2Probe::exit);
+    }
+
+    /**
+     * Plays an option beside the game and undoes it whole: the game, the tracker, the answerer and the loop count
+     * are after it what they were before it. `play` says how the play ended; the undo point's proof injects nothing
+     * into it. "nomark", counted under `unmarked`, where the game could not be marked, and "void" where the undo was
+     * not clean, which ends the game.
+     */
+    private String aside(V2Opt.Built opt, String unmarked, Runnable enter, Supplier<String> play, Runnable exit) {
+        final Game g = getGame();
+        // the option's ability is held beside the game: a cast moves its host to the stack's copy of the card, and
+        // a copy the listing made (a commander's cast from the command zone) is not the game's to put back
+        final AnvilUndo.Mark mark = AnvilUndo.mark(g, opt.way.base);
         if (mark == null) {
-            count("audit_mark_failed");
+            count(unmarked);
             return "nomark";
         }
-        Object tracker = V2Frame.mark(g);
-        Object ans = answerer.save();
-        String out;
-        V2Probe.enter();
+        final Object tracker = V2Frame.mark(g);
+        final Object ans = answerer.save();
+        final Object loop = Census.saveLoop(g);     // what the play's callbacks count is undone with it (N15)
+        final String out;
+        enter.run();
         open = opt;
         opening = 0;
         last = null;
         calls = 0;
-        injected = true;        // the undo point's proof injects nothing into a trial
+        injected = true;
         try {
-            boolean ok = PlaySpellAbility.playSpellAbility(this, p, opt.way.base);
-            if (ok) {
-                out = "stood";
-            } else if (last == null) {
-                out = "none";
-            } else {
-                String name = last.substring(0, last.indexOf('('));
-                out = name.equals("payManaCost") || name.equals("applyManaToCost") ? "pay"
-                        : name.equals("chooseTargetsFor") ? "tgt"
-                        : name.equals("announceRequirements") ? "announce"
-                        : name.startsWith("cost:") ? "cost" : "other";
-            }
-        } catch (Refused e) {
-            out = "other";
-        } catch (RuntimeException e) {
-            out = refusedBeneath(e) != null ? "other" : "threw";
+            out = play.get();
         } finally {
             open = null;
             injected = false;
-            if (stockDepth != 0) {
-                stockDepth = 0;
-                p.dangerouslySetController(this);
-            }
-            V2Probe.exit();
+            exit.run();
         }
         V2Frame.beforeUndo(g);
-        boolean clean = AnvilUndo.undo(mark);
+        final boolean clean = AnvilUndo.undo(mark);
         V2Frame.afterUndo(g, tracker);
         answerer.restore(ans);
-        if (!clean) {
-            count("undo_void");
-            g.setAnvilCapReason("undo_void");
-            g.setGameOver(GameEndReason.Draw);
-            return "void";
-        }
-        return out;
+        Census.restoreLoop(g, loop);
+        return clean ? out : voided(g);
+    }
+
+    /** Ends a game whose undo was not clean: it is not known to be the game that was marked. */
+    static String voided(Game g) {
+        V2Frame.count(g, "undo_void");
+        g.setAnvilCapReason("undo_void");
+        g.setGameOver(GameEndReason.Draw);
+        return "void";
     }
 
     /** The seeded plays an option is judged under where its plays are too many to walk whole. */
@@ -1387,61 +1401,30 @@ public class V2Controller extends V2Base {
     }
 
     private String judgeOnce(V2Opt.Built opt, V2Judge.Pick pick, boolean free) {
-        final Game g = getGame();
-        final Player p = getPlayer();
-        // the option's ability is held beside the game: a cast moves its host to the stack's copy of the card, and
-        // a copy the listing made (a commander's cast from the command zone) is not the game's to put back
-        AnvilUndo.Mark mark = AnvilUndo.mark(g, opt.way.base);
-        if (mark == null) {
-            count("judge_mark_failed");
-            return "nomark";
-        }
-        Object tracker = V2Frame.mark(g);
-        Object ans = answerer.save();
-        final Object loop = Census.saveLoop(g);     // what the play's callbacks count is undone with it (N15)
-        String out;
-        V2Judge.enter(free);
-        asks.judge = pick;
-        open = opt;
-        opening = 0;
-        last = null;
-        calls = 0;
-        injected = true;        // the undo point's proof injects nothing into a judged play
         judged = null;
-        try {
-            out = PlaySpellAbility.playSpellAbility(this, p, opt.way.base) ? "stood" : "refused";
-            judged = out + " after " + last;
-        } catch (V2Judge.Stop e) {
-            out = "stop";
-            judged = "stop: " + e.getMessage();
-        } catch (Refused e) {
-            out = "refused";
-            judged = "refused: " + e.getMessage();
-        } catch (RuntimeException e) {
-            out = refusedBeneath(e) != null ? "refused" : beneath(e) ? "stop" : "threw";
-            judged = out + ": " + e;
-        } finally {
-            open = null;
-            injected = false;
-            asks.judge = null;
-            if (stockDepth != 0) {
-                stockDepth = 0;
-                p.dangerouslySetController(this);
+        return aside(opt, "judge_mark_failed", () -> {
+            V2Judge.enter(free);
+            asks.judge = pick;
+        }, () -> {
+            String out;
+            try {
+                out = PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base) ? "stood" : "refused";
+                judged = out + " after " + last;
+            } catch (V2Judge.Stop e) {
+                out = "stop";
+                judged = "stop: " + e.getMessage();
+            } catch (Refused e) {
+                out = "refused";
+                judged = "refused: " + e.getMessage();
+            } catch (RuntimeException e) {
+                out = refusedBeneath(e) != null ? "refused" : beneath(e) ? "stop" : "threw";
+                judged = out + ": " + e;
             }
+            return out;
+        }, () -> {
+            asks.judge = null;
             V2Judge.exit(free);
-        }
-        V2Frame.beforeUndo(g);
-        boolean clean = AnvilUndo.undo(mark);
-        V2Frame.afterUndo(g, tracker);
-        answerer.restore(ans);
-        Census.restoreLoop(g, loop);
-        if (!clean) {
-            count("undo_void");
-            g.setAnvilCapReason("undo_void");
-            g.setGameOver(GameEndReason.Draw);
-            return "void";
-        }
-        return out;
+        });
     }
 
     /**
