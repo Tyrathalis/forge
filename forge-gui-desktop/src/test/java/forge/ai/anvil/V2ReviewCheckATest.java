@@ -83,9 +83,9 @@ public class V2ReviewCheckATest extends V2SeatFixture {
         final V2Opt.Built opt = option(game, p, coil);
         final V2BoundTest.Asked x = xAsk(seat, opt);
         final boolean judged2 = V2BoundTest.pays(seat, opt, Map.of("X", 2));
-        AssertJUnit.assertEquals("X=2 offered iff the judge pays it: " + x + " judged=" + judged2 + " " + seat.judged,
+        AssertJUnit.assertEquals("X=2 offered iff the judge pays it: " + x + " judged=" + judged2 + " " + seat.audit.judged,
                 judged2, x.hi >= 2);
-        AssertJUnit.assertTrue("X=2 is offered: " + x + " judged=" + judged2 + " " + seat.judged, x.hi >= 2);
+        AssertJUnit.assertTrue("X=2 is offered: " + x + " judged=" + judged2 + " " + seat.audit.judged, x.hi >= 2);
     }
 
     /** 1c. Lightning Bolt, Rosheen Meanderer and Wizard's Rockets: Rosheen pays Rockets' X=1, which makes red. */
@@ -99,7 +99,7 @@ public class V2ReviewCheckATest extends V2SeatFixture {
         final V2Controller seat = sit(game, p, new Script());
         final V2Opt.Built opt = option(game, p, bolt);
         final boolean judged = V2BoundTest.pays(seat, opt, new HashMap<>());
-        AssertJUnit.assertNull("Bolt listed open: shut=" + opt.shut + " judged=" + judged + " " + seat.judged, opt.shut);
+        AssertJUnit.assertNull("Bolt listed open: shut=" + opt.shut + " judged=" + judged + " " + seat.audit.judged, opt.shut);
     }
 
     /** 1d. Sol Ring, untapped Reflecting Pool, tapped Wastes: the Pool makes {C}. */
@@ -122,7 +122,7 @@ public class V2ReviewCheckATest extends V2SeatFixture {
             }
         }
         final boolean judged = V2BoundTest.pays(seat, opt, new HashMap<>());
-        AssertJUnit.assertTrue("the Pool pays Sol Ring: " + seat.judged, judged);
+        AssertJUnit.assertTrue("the Pool pays Sol Ring: " + seat.audit.judged, judged);
     }
 
     /** 1d (live): the seat plays Sol Ring and picks the Pool. */
@@ -242,10 +242,10 @@ public class V2ReviewCheckATest extends V2SeatFixture {
         addCard("Contamination", p);
         final V2Controller seat = sit(game, p, new Script());
         final V2Opt.Built opt = option(game, p, coil);
-        final java.lang.reflect.Method m = V2Controller.class.getDeclaredMethod("judgeAll", V2Opt.Built.class,
+        final java.lang.reflect.Method m = V2Audit.class.getDeclaredMethod("judgeAll", V2Opt.Built.class,
                 boolean.class);
         m.setAccessible(true);
-        final String r = (String) m.invoke(seat, opt, true);
+        final String r = (String) m.invoke(seat.audit, opt, true);
         AssertJUnit.assertFalse("no X above a read bound was tried, yet the verdict is " + r, r.equals("x_above"));
     }
 

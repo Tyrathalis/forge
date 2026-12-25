@@ -19,7 +19,7 @@ import forge.game.zone.ZoneType;
 
 /**
  * The power of the audit of the payment bounds (Anvil's registry O-201; the bar of 12-21 in its running record).
- * Each test runs the audit itself on a board, on the road a game takes ({@code V2Controller.audit}), and reads what
+ * Each test runs the audit itself on a board, on the road a game takes ({@code V2Audit.audit}), and reads what
  * it counted. The audit must catch a deliberately unsound bound of each kind ({@link V2Judge#PLANT}) and the boards
  * the reviews of 12-21 reproduced where the listing closes a payable option, and must pass the two boards whose
  * lines in the deeper audit were the instrument's own.
@@ -35,7 +35,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     @AfterMethod
     public void unplant() {
         V2Judge.PLANT = null;
-        V2Controller.CLOSURES = false;
+        V2Audit.CLOSURES = false;
     }
 
     private static void settle(final Game game) {
@@ -52,9 +52,9 @@ public class V2AuditPowerTest extends V2SeatFixture {
             b.shut = shut;
         }
         try {
-            final Method m = V2Controller.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
+            final Method m = V2Audit.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
             m.setAccessible(true);
-            m.invoke(seat, game, p, List.of(b));
+            m.invoke(seat.audit, game, p, List.of(b));
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
@@ -300,7 +300,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     /** Mind Stone on a Wastes under Forsaken Monument and the opponent's Urborg: the {C} pays it and the {B} does
      *  not, and the seat picks the {B} first (the board of V2RefusalBoardsTest). */
     private Map<String, Integer> monument() {
-        V2Controller.CLOSURES = true;
+        V2Audit.CLOSURES = true;
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         addCard("Urborg, Tomb of Yawgmoth", oppOf(game));
@@ -346,7 +346,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
      *  option closes as exhausted, and no judged play stands. */
     @Test
     public void aSoundExhaustedClosureIsJudgedAndPasses() {
-        V2Controller.CLOSURES = true;
+        V2Audit.CLOSURES = true;
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         addCards("Mountain", 2, p);

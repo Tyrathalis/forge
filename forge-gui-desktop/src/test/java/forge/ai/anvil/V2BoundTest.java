@@ -97,7 +97,7 @@ public class V2BoundTest extends V2SeatFixture {
         do {
             AssertJUnit.assertTrue("the judge's walk is longer than " + WALK + " plays", ++plays <= WALK);
             final List<Asked> seen = new ArrayList<>();
-            final String r = seat.judge(opt, new V2Judge.Pick() {
+            final String r = seat.audit.judge(opt, new V2Judge.Pick() {
                 @Override
                 public List<Integer> pick(final V2Ask a) {
                     final List<Integer> f = fixed(a, values, also);
@@ -115,7 +115,7 @@ public class V2BoundTest extends V2SeatFixture {
                 return true;
             }
             if (DEBUG) {
-                System.err.println("[judge] " + opt.way.base.getHostCard() + " " + values + " -> " + seat.judged + " " + seen);
+                System.err.println("[judge] " + opt.way.base.getHostCard() + " " + values + " -> " + seat.audit.judged + " " + seen);
             }
         } while (walk.next());
         return false;
@@ -130,7 +130,7 @@ public class V2BoundTest extends V2SeatFixture {
     static List<Asked> asked(final V2Controller seat, final V2Opt.Built opt, final Map<String, Integer> values,
             final Function<V2Ask, List<Integer>> also) {
         final List<Asked> out = new ArrayList<>();
-        seat.judge(opt, new V2Judge.Pick() {
+        seat.audit.judge(opt, new V2Judge.Pick() {
             @Override
             public List<Integer> pick(final V2Ask a) {
                 final List<Integer> f = fixed(a, values, also);
@@ -610,8 +610,8 @@ public class V2BoundTest extends V2SeatFixture {
                 }
                 AssertJUnit.assertEquals(chosen + ": " + bounded, book, paid);
                 if (!chosen.isEmpty()) {
-                    AssertJUnit.assertEquals(chosen + ": " + seat.judged, !book,
-                            seat.judged.equals("refused: set_strands"));
+                    AssertJUnit.assertEquals(chosen + ": " + seat.audit.judged, !book,
+                            seat.audit.judged.equals("refused: set_strands"));
                 }
             }
         }

@@ -226,7 +226,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
             AssertJUnit.assertTrue("the walk is longer than 4000 plays", out.size() < 4000);
             V2Judge.collect(true);
             try {
-                final String r = seat.judge(opt, a -> {
+                final String r = seat.audit.judge(opt, a -> {
                     if (a.form.equals("number") && a.q != null && values.containsKey(a.q)
                             && a.cb.startsWith("announceRequirements")) {
                         return List.of(values.get(a.q));

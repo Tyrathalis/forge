@@ -19,7 +19,7 @@ import forge.game.zone.ZoneType;
 /**
  * An independent reviewer's attempts to break the audit of the payment bounds as repaired in 0fec7ce884 (Anvil's
  * registry O-201; review of 2026-12-21, data/runs/opus-2026-12-21-audit-instrument/out.md), kept as the tests of
- * what the review found. Each test runs {@code V2Controller.audit} on a board, as V2AuditPowerTest does, and prints
+ * what the review found. Each test runs {@code V2Audit.audit} on a board, as V2AuditPowerTest does, and prints
  * what it counted on a line that begins {@code [break]}. The four defects the review reproduced are fixed, and
  * their tests now assert the fix: a count above twelve is answered at its bound's top, a pass whose walk does not
  * finish is played under seeds, a play the wide pass alone pays is unsound, and an X of a source's own cost is not
@@ -61,12 +61,12 @@ public class V2AuditBreakTest extends V2SeatFixture {
         frame(game);
         final V2Opt.Built b = option(game, p, card, which);
         try {
-            final Field f = V2Controller.class.getDeclaredField("judgedOptions");
+            final Field f = V2Audit.class.getDeclaredField("judgedOptions");
             f.setAccessible(true);
-            f.setLong(seat, salt);
-            final Method m = V2Controller.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
+            f.setLong(seat.audit, salt);
+            final Method m = V2Audit.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
             m.setAccessible(true);
-            m.invoke(seat, game, p, List.of(b));
+            m.invoke(seat.audit, game, p, List.of(b));
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
@@ -265,7 +265,7 @@ public class V2AuditBreakTest extends V2SeatFixture {
         int plays = 0;
         do {
             V2Judge.collect(false, false);
-            livePays |= seat.judge(b, walk, false).equals("stood");
+            livePays |= seat.audit.judge(b, walk, false).equals("stood");
             plays++;
         } while (walk.next() && plays < 500);
         // and with the narrowings off
@@ -274,7 +274,7 @@ public class V2AuditBreakTest extends V2SeatFixture {
         int widePlays = 0;
         do {
             V2Judge.collect(false, true);
-            widePays |= seat.judge(b, wide, true).equals("stood");
+            widePays |= seat.audit.judge(b, wide, true).equals("stood");
             widePlays++;
         } while (wide.next() && widePlays < 500);
         V2Judge.collect(false, false);
@@ -395,7 +395,7 @@ public class V2AuditBreakTest extends V2SeatFixture {
             final boolean[] took = {false};
             final StringBuilder trail = new StringBuilder();
             V2Judge.collect(true, false);
-            final String r = seat.judge(b, new V2Judge.Pick() {
+            final String r = seat.audit.judge(b, new V2Judge.Pick() {
                 @Override
                 public List<Integer> pick(final V2Ask a) {
                     if (a.form.equals("number")) {

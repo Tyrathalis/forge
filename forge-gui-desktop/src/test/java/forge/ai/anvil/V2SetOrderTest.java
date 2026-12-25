@@ -48,7 +48,7 @@ public class V2SetOrderTest extends V2SeatFixture {
         boolean more = b.shut == null;
         for (int n = 0; more && !stood && n < 400; n++) {
             V2Judge.collect(false);
-            stood = seat.judge(b, walk, false).equals("stood");
+            stood = seat.audit.judge(b, walk, false).equals("stood");
             more = walk.next();
         }
         final Map<String, Integer> n = counters(game);

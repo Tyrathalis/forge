@@ -663,11 +663,11 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         frame(game);
         final V2Opt.Built opt = option(game, p, bears);
         final String before = loop(game);
-        final String r1 = seat.judge(opt, V2Judge.seeded(1));
+        final String r1 = seat.audit.judge(opt, V2Judge.seeded(1));
         final String after1 = loop(game);
         int at = 0;
         for (int k = 2; k <= 600 && !game.isGameOver(); k++) {
-            seat.judge(opt, V2Judge.seeded(k));
+            seat.audit.judge(opt, V2Judge.seeded(k));
             if (game.isGameOver()) {
                 at = k;
             }

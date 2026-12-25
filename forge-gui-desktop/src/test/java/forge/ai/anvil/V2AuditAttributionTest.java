@@ -18,7 +18,7 @@ import forge.game.zone.ZoneType;
 /**
  * The boards of an independent reviewer who made the audit of the payment bounds miss an unsound cut whose source
  * matters by its cost and not by its mana on the cost (Anvil's registry O-201;
- * docs/ops/opus-audit-attribution-review-2026-12-21.md). Each test runs {@code V2Controller.audit} on a board, as
+ * docs/ops/opus-audit-attribution-review-2026-12-21.md). Each test runs {@code V2Audit.audit} on a board, as
  * V2AuditPowerTest and V2AuditBreakTest do, and prints what it counted on a line that begins {@code [attr]}.
  * The two boards the audit missed are turned round: the seat's own pass, walked whole, never stands where a judged
  * play does, and the audit says so ("cut:live_none").
@@ -55,12 +55,12 @@ public class V2AuditAttributionTest extends V2SeatFixture {
         frame(game);
         final V2Opt.Built b = option(game, p, card);
         try {
-            final Field f = V2Controller.class.getDeclaredField("judgedOptions");
+            final Field f = V2Audit.class.getDeclaredField("judgedOptions");
             f.setAccessible(true);
-            f.setLong(seat, 0);
-            final Method m = V2Controller.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
+            f.setLong(seat.audit, 0);
+            final Method m = V2Audit.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
             m.setAccessible(true);
-            m.invoke(seat, game, p, List.of(b));
+            m.invoke(seat.audit, game, p, List.of(b));
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
@@ -94,7 +94,7 @@ public class V2AuditAttributionTest extends V2SeatFixture {
         int plays = 0;
         do {
             V2Judge.collect(free, wide);
-            stood |= seat.judge(b, walk, free).equals("stood");
+            stood |= seat.audit.judge(b, walk, free).equals("stood");
             plays++;
         } while (walk.next() && plays < 500);
         V2Judge.collect(false, false);

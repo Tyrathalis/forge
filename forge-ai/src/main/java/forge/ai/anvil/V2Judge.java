@@ -15,7 +15,7 @@ import java.util.SplittableRandom;
  *
  * A judge is either seeded (a random answer of each ask) or a walk (every answer of every ask in turn). The audit
  * walks an option whole where its plays are few and samples it under seeds where they are not
- * ({@code V2Controller.judgeAll}); the fork's tests walk small boards whole.
+ * ({@code V2Audit.judgeAll}); the fork's tests walk small boards whole.
  *
  * A deliberately unsound bound can be planted ({@link #PLANT}), to show that the audit catches it.
  */
