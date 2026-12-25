@@ -57,11 +57,6 @@ final class V2Pay {
      *  {@code applyManaToCost} makes one invocation of either one invocation of the other. */
     static final String CB = "payManaCost(ManaCost,CostPartMana,SpellAbility,String,ManaConversionMatrix,boolean)";
 
-    /** Sources alike in everything the seat is shown are one option; off: one option a source. */
-    private static final boolean MERGE = !Boolean.getBoolean("anvil.v2.pay.nomerge");
-    /** A source is offered only while the bound of the listing's mana test says the rest can be covered (15). */
-    private static final boolean BOUND = !Boolean.getBoolean("anvil.v2.pay.nobound");
-
     private V2Pay() {
     }
 
@@ -322,7 +317,7 @@ final class V2Pay {
                 o.ma = ma;
                 o.inelig = inelig;
                 o.built = V2Opt.build(g, p, ma, false);
-                String shown = MERGE ? shown(g, c) : null;
+                String shown = shown(g, c);       // sources alike in all of it are one option
                 String id = o.built.id;
                 int e = id.indexOf(",\"e\":");
                 o.same = shown == null ? null
@@ -341,7 +336,7 @@ final class V2Pay {
         }
         // the audit of the cuts reads the bound in a judged play without applying it (V2Judge.collecting)
         final boolean collect = V2Judge.collecting();
-        if (BOUND && !converted && (!V2Judge.free() || collect)) {
+        if (!converted && (!V2Judge.free() || collect)) {
             final V2Check.Board b = V2Check.board(g, p, cards);
             final List<ManaCostShard> left = cost.getUnpaidShards();
             final List<Opt> open = new ArrayList<>();
@@ -936,7 +931,7 @@ final class V2Pay {
         final Game g = seat.getGame();
         final ManaPool pool = p.getManaPool();
         final AbilityManaPart part = m.ma.getManaPart();
-        if (!BOUND || colors.isEmpty() || m.ma.getAllManaParts().size() != 1 || converted(pool)
+        if (colors.isEmpty() || m.ma.getAllManaParts().size() != 1 || converted(pool)
                 || !part.meetsManaRestrictions(m.sa) || V2Check.manaChanged(g)) {
             return null;
         }
