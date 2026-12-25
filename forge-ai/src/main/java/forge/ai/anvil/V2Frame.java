@@ -8,11 +8,13 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 
 import com.github.luben.zstd.ZstdOutputStream;
 
@@ -23,6 +25,7 @@ import forge.game.card.Card;
 import forge.game.phase.PhaseHandler;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
+import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 
 /**
@@ -525,19 +528,18 @@ public final class V2Frame {
     /** Parts of the writer switched off, to find which one moves a game
      *  (-Danvil.v2.skip=listing,obs,know,bus,tg,key). A frame written with any
      *  part off is not a frame. */
-    static final java.util.Set<String> SKIP = new java.util.HashSet<>(
-            java.util.Arrays.asList(System.getProperty("anvil.v2.skip", "").split(",")));
+    static final Set<String> SKIP = new HashSet<>(Arrays.asList(System.getProperty("anvil.v2.skip", "").split(",")));
 
     /** A diagnostic the driver supplies under -Danvil.v2.audit: it runs a part of the writer between two walks of
      *  the whole game and reports what the part left behind (contracts 2.9: a mask and a probe change nothing). */
     public interface Audit {
-        <T> T around(Game g, String part, java.util.function.Supplier<T> body);
+        <T> T around(Game g, String part, Supplier<T> body);
     }
 
     public static volatile Audit audit;
     private static final int AUDIT_GAME = Integer.getInteger("anvil.v2.audit.game", -1);
 
-    static <T> T audited(Game g, String part, java.util.function.Supplier<T> body) {
+    static <T> T audited(Game g, String part, Supplier<T> body) {
         final Audit a = audit;
         if (a == null || (AUDIT_GAME >= 0 && gameIdx != AUDIT_GAME)) {
             return body.get();
@@ -651,7 +653,7 @@ public final class V2Frame {
             if (a.weights != null) {
                 // the options cost a part of one budget
                 sb.append("\"budget\":{\"total\":").append(a.budget).append(",\"w\":")
-                        .append(java.util.Arrays.toString(a.weights).replace(" ", "")).append('}');
+                        .append(Arrays.toString(a.weights).replace(" ", "")).append('}');
             }
             if (a.whole) {
                 sb.append(a.weights != null ? "," : "").append("\"whole\":true");
@@ -744,7 +746,7 @@ public final class V2Frame {
                 know.ref(one, ((Card) o).getId(), null);
             } else if (o instanceof Player) {
                 one.append("{\"pi\":").append(know.seatOf((Player) o)).append('}');
-            } else if (o instanceof forge.game.zone.ZoneType) {
+            } else if (o instanceof ZoneType) {
                 one.append("{\"sy\":").append(Obs.q(o.toString().toLowerCase())).append(",\"sp\":\"zone\"}");
             } else {
                 continue;
@@ -777,7 +779,7 @@ public final class V2Frame {
             sb.append(",\"reads_hidden\":true");     // the heuristic's answer read cards the seat does not see
         }
         if (!a.forced && "model".equals(a.by) && a.logp != null) {
-            sb.append(",\"mdl\":{\"logp\":").append(java.util.Arrays.toString(a.logp).replace(" ", ""))
+            sb.append(",\"mdl\":{\"logp\":").append(Arrays.toString(a.logp).replace(" ", ""))
                     .append(",\"temp\":").append(a.temp).append(a.greedy ? ",\"greedy\":true}" : "}");
         }
         sb.append('}');

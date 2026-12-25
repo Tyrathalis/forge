@@ -2,7 +2,9 @@ package forge.ai.anvil;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -273,7 +275,7 @@ final class V2Targets {
                     // order that passes the limit on the way (a negative power last). A set is a set: it is added
                     // smallest first, where no running total passes the larger of the first and the whole (O-181).
                     order = new ArrayList<>(picks);
-                    order.sort(java.util.Comparator.comparingInt(
+                    order.sort(Comparator.comparingInt(
                             (Integer i) -> node.options.get(i) instanceof Card ? sa.hasParam("MaxTotalTargetPower")
                                     ? ((Card) node.options.get(i)).getNetPower()
                                     : ((Card) node.options.get(i)).getCMC() : 0));
@@ -422,7 +424,7 @@ final class V2Targets {
             if (left.isEmpty()) {
                 return false;
             }
-            final List<Integer> distinct = new ArrayList<>(new java.util.TreeSet<>(left));
+            final List<Integer> distinct = new ArrayList<>(new TreeSet<>(left));
             final V2Ask a = asks.about(new V2Ask(cb, "one"), sa);
             a.step = "divide";
             a.subj = ref(asks, t);

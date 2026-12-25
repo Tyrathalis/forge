@@ -3,17 +3,26 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 
+import forge.card.CardStateName;
+import forge.card.CardType;
 import forge.card.MagicColor;
 import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.game.Game;
+import forge.game.GameActionUtil;
 import forge.game.ability.AbilityUtils;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
@@ -22,17 +31,24 @@ import forge.game.card.CardLists;
 import forge.game.card.CardPlayOption;
 import forge.game.card.CounterEnumType;
 import forge.game.cost.Cost;
+import forge.game.cost.CostAddMana;
 import forge.game.cost.CostAdjustment;
+import forge.game.cost.CostDiscard;
+import forge.game.cost.CostExile;
 import forge.game.cost.CostPart;
 import forge.game.cost.CostPartMana;
 import forge.game.cost.CostPartWithList;
 import forge.game.cost.CostPayEnergy;
 import forge.game.cost.CostPayLife;
 import forge.game.cost.CostRemoveCounter;
+import forge.game.cost.CostReturn;
 import forge.game.cost.CostSacrifice;
 import forge.game.cost.CostTap;
+import forge.game.cost.CostTapType;
 import forge.game.cost.CostUntap;
+import forge.game.cost.CostUntapType;
 import forge.game.keyword.Keyword;
+import forge.game.keyword.KeywordInterface;
 import forge.game.mana.Mana;
 import forge.game.mana.ManaCostBeingPaid;
 import forge.game.player.Player;
@@ -276,7 +292,7 @@ final class V2Check {
                 }
             }
         }
-        for (forge.game.keyword.KeywordInterface k : p.getKeywords()) {
+        for (KeywordInterface k : p.getKeywords()) {
             if (k.getOriginal() != null && k.getOriginal().startsWith("PayLifeInsteadOf")) {
                 wild(b, "lifeformana");     // a part of a cost can be paid with life (the payers read it, not the engine)
             }
@@ -369,7 +385,7 @@ final class V2Check {
             out.add(ma);
             try {
                 ma.setActivatingPlayer(p);
-                out.addAll(forge.game.GameActionUtil.getAlternativeCosts(ma, p, false));
+                out.addAll(GameActionUtil.getAlternativeCosts(ma, p, false));
             } catch (RuntimeException e) {
                 wild(b, "error:" + e.getClass().getSimpleName());
             }
@@ -570,25 +586,24 @@ final class V2Check {
     }
 
     /** The parameters of a cost static that read nothing a cast changes before the engine reads the cost. */
-    private static final java.util.Set<String> COST_PARAMS = java.util.Set.of("Mode", "Description", "Amount",
+    private static final Set<String> COST_PARAMS = Set.of("Mode", "Description", "Amount",
             "Type", "ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected", "EffectZone", "AffectedZone",
             "Cost", "Color", "Secondary", "IgnoreGeneric", "ForEachShard", "RaiseTo", "PlayerTurn", "Phases",
             "OnlyFirstSpell", "Condition");
     /** The conditions of a cost static that a cast cannot change: whose turn it is, and day or night. Any other
      *  (delirium, metalcraft) can be met by the card's move or by a part of the cost paid first. */
-    private static final java.util.Set<String> COST_CONDITIONS = java.util.Set.of("PlayerTurn", "NotPlayerTurn",
-            "Night", "Day");
+    private static final Set<String> COST_CONDITIONS = Set.of("PlayerTurn", "NotPlayerTurn", "Night", "Day");
     private static final boolean PRINT = Integer.getInteger("anvil.v2.check.audit.print", 0) > 0;
-    private static final java.util.Set<String> PRINTED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Set<String> PRINTED = ConcurrentHashMap.newKeySet();
     private static final String[] COST_FILTERS = {"ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected"};
     /** The words of a filter that a cast does not change, beside the names of types: who and whose, the kind of
      *  ability, colours, and where a spell was cast from (which the read holds on the card). */
-    private static final java.util.Set<String> PLAIN_WORDS = java.util.Set.of("Card", "Self", "You", "Opponent",
+    private static final Set<String> PLAIN_WORDS = Set.of("Card", "Self", "You", "Opponent",
             "Player", "Activated", "Spell", "Static", "YouCtrl", "YouOwn", "OppCtrl", "OppOwn", "Other",
             "Permanent", "Historic", "token", "Colorless", "MultiColor", "MonoColor", "White", "Blue", "Black",
             "Red", "Green", "Equip", "Loyalty", "ManaAbility", "IsCommander", "Active");
     /** Words that read what the static's own card chose as it entered: fixed while that card is in play. */
-    private static final java.util.Set<String> CHOSEN_WORDS = java.util.Set.of("ChosenType", "NamedCard");
+    private static final Set<String> CHOSEN_WORDS = Set.of("ChosenType", "NamedCard");
 
     /** Whether a word of a filter reads only what the card is: a type, a colour, an owner, a controller. */
     private static boolean plainWord(String word, Card source) {
@@ -605,8 +620,7 @@ final class V2Check {
         if (w.startsWith("non") && w.length() > 3) {
             w = w.substring(3);
         }
-        return forge.card.CardType.isACardType(w) || forge.card.CardType.isASupertype(w)
-                || forge.card.CardType.isASubType(w);
+        return CardType.isACardType(w) || CardType.isASupertype(w) || CardType.isASubType(w);
     }
 
     /**
@@ -696,7 +710,7 @@ final class V2Check {
         if (!announced || !sa.hasParam("Announce")) {
             return false;
         }
-        final Set<String> vars = new java.util.HashSet<>();
+        final Set<String> vars = new HashSet<>();
         for (String v : sa.getParam("Announce").split(",")) {
             vars.add(v.trim());
         }
@@ -717,7 +731,7 @@ final class V2Check {
     /** Whether a restriction on what mana may be spent on reads only plain things of the spell. One that fails
      *  in the listing is believed only then: any other may pass once the cast has chosen (a kicked spell, a
      *  mana value with X in it), and its mana is counted as if it could be spent. */
-    private static boolean believed(forge.game.spellability.AbilityManaPart part) {
+    private static boolean believed(AbilityManaPart part) {
         if (part == null) {
             return true;
         }
@@ -828,7 +842,7 @@ final class V2Check {
                 for (ManaCostShard sh : m) {
                     s.costs++;
                 }
-            } else if (part instanceof forge.game.cost.CostAddMana || part instanceof forge.game.cost.CostUntapType) {
+            } else if (part instanceof CostAddMana || part instanceof CostUntapType) {
                 wild(b, "cost:" + part.getClass().getSimpleName());     // it makes mana, or readies a source
                 return null;
             } else {
@@ -962,8 +976,8 @@ final class V2Check {
     private static boolean lowers(CostPart part) {
         return part instanceof CostPartMana || part instanceof CostTap || part instanceof CostUntap
                 || part instanceof CostSacrifice || part instanceof CostPayLife || part instanceof CostPayEnergy
-                || part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile
-                || part instanceof forge.game.cost.CostTapType || part instanceof forge.game.cost.CostReturn;
+                || part instanceof CostDiscard || part instanceof CostExile
+                || part instanceof CostTapType || part instanceof CostReturn;
     }
 
     /** An amount the board sets and a payment made of taps and mana cannot raise: a count of permanents, the
@@ -1050,7 +1064,7 @@ final class V2Check {
     }
 
     /** Runs a read with a spell's card holding the zone it is cast from and the ability that casts it. */
-    private static <T> T asCast(SpellAbility sa, java.util.function.Supplier<T> read) {
+    private static <T> T asCast(SpellAbility sa, Supplier<T> read) {
         final Card host = sa.getHostCard();
         if (host == null || !sa.isSpell() || host.isInZone(ZoneType.Stack)) {
             return read.get();
@@ -1203,7 +1217,7 @@ final class V2Check {
         /** The graveyard's cards that may be delved. */
         int delve;
         /** A card that may be tapped for a keyword, with the unit it pays. */
-        final Map<Card, Integer> tap = new java.util.IdentityHashMap<>();
+        final Map<Card, Integer> tap = new IdentityHashMap<>();
         /** The cards only waterbend may tap, and how many of them may pay. */
         final List<Card> bend = new ArrayList<>();
         int bendMost;
@@ -1223,7 +1237,7 @@ final class V2Check {
                 || (stage <= TAPPED_FOR_MANA && sa.hasParam("TapCreaturesForMana"));
         final boolean improvise = spell && stage <= IMPROVISED && host.hasKeyword(Keyword.IMPROVISE);
         Integer bend = sa.getMaxWaterbend();
-        final forge.game.cost.Cost own = sa.getPayCosts();
+        final Cost own = sa.getPayCosts();
         if (own != null && own.getMaxWaterbend() != null && !StringUtils.isNumeric(own.getMaxWaterbend())) {
             // a waterbend of X before X is announced reads 0: it may tap every artifact and creature (Katara)
             bend = Integer.MAX_VALUE;
@@ -1319,7 +1333,7 @@ final class V2Check {
         final boolean[] use = new boolean[n];
         // A card's abilities that tap it are alternatives: one of them is used, so the card counts for the most
         // units any of them makes, each unit of any type any of them gives it. Other sources count one by one.
-        final Map<Card, List<Integer>> tapped = new java.util.IdentityHashMap<>();
+        final Map<Card, List<Integer>> tapped = new IdentityHashMap<>();
         final List<List<Integer>> groups = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             final Source s = b.sources.get(i);
@@ -1405,8 +1419,7 @@ final class V2Check {
             }
         }
         // a card a keyword may tap is the alternative to the ways it taps for mana: one unit, of its own kind
-        final Map<Card, Integer> keyed = keys == null ? new java.util.IdentityHashMap<>()
-                : new java.util.IdentityHashMap<>(keys.tap);
+        final Map<Card, Integer> keyed = keys == null ? new IdentityHashMap<>() : new IdentityHashMap<>(keys.tap);
         final List<Card> bend = keys == null ? new ArrayList<>() : new ArrayList<>(keys.bend);
         if (gone != null) {
             keyed.keySet().removeAll(gone);
@@ -1485,7 +1498,7 @@ final class V2Check {
         }
         // a permission to cast it with mana of any type, or of any colour (Tinybones' stash, Gonti): every unit may
         // then pay any part (O-197)
-        final forge.game.card.CardPlayOption play = sa.getMayPlayOption();
+        final CardPlayOption play = sa.getMayPlayOption();
         if (play != null && (play.isIgnoreManaCostType() || play.isIgnoreManaCostColor()
                 || play.isIgnoreSnowSourceManaCostColor())) {
             for (int i = 0; i < units.size(); i++) {
@@ -1592,7 +1605,7 @@ final class V2Check {
         if (sa.isBestow() || sa.hasParam("Prototype") || sa.isCastFaceDown()) {
             return true;
         }
-        final forge.card.CardStateName face = sa.getCardStateName();
+        final CardStateName face = sa.getCardStateName();
         return face != null && host.hasState(face) && host.getCurrentStateName() != face;
     }
 
@@ -1677,7 +1690,7 @@ final class V2Check {
             }
         }
         for (CostPart part : base.getCostParts()) {
-            if (part instanceof forge.game.cost.CostAddMana || part instanceof forge.game.cost.CostUntapType) {
+            if (part instanceof CostAddMana || part instanceof CostUntapType) {
                 return "cost:mana";     // the option's own cost makes mana, or readies a source
             }
         }
@@ -1863,14 +1876,14 @@ final class V2Check {
     }
 
     /** An X named as a value in a parameter: the variable alone, or after a comparison (`cmcLEX`). */
-    private static final java.util.regex.Pattern X_VALUE =
-            java.util.regex.Pattern.compile("(?<![A-Za-z])X(?![A-Za-z])|(LE|GE|EQ|LT|GT|NE)X(?![A-Za-z])");
+    private static final Pattern X_VALUE =
+            Pattern.compile("(?<![A-Za-z])X(?![A-Za-z])|(LE|GE|EQ|LT|GT|NE)X(?![A-Za-z])");
 
     /** Whether any targeting node of the chain names X among the parameters that say what it may target and how
      *  many (ValidTgts, Target*, Tgt*), so that its candidates or its count turn on the announced value. A node
      *  that names none is counted as it stands whatever X is (Logic Knot's X is its `UnlessCost`). */
     private static boolean readsX(SpellAbility sa) {
-        final Set<String> announced = new java.util.HashSet<>();
+        final Set<String> announced = new HashSet<>();
         for (String key : new String[] {"Announce", "AnnounceType"}) {
             if (sa.hasParam(key)) {
                 for (String v : sa.getParam(key).split(",")) {
@@ -1903,8 +1916,7 @@ final class V2Check {
         return false;
     }
 
-    private static final java.util.regex.Pattern COMPARED =
-            java.util.regex.Pattern.compile("(LE|GE|EQ|LT|GT|NE)([A-Za-z0-9_]+)$");
+    private static final Pattern COMPARED = Pattern.compile("(LE|GE|EQ|LT|GT|NE)([A-Za-z0-9_]+)$");
 
     /** Whether a parameter's value names X, an announced value, or a variable of the script that reads either
      *  (Erebos's Intervention's `XX`, Count$xPaid twice over): what it names cannot be read before the cast sets
@@ -1920,7 +1932,7 @@ final class V2Check {
             if (w.isEmpty()) {
                 continue;
             }
-            final java.util.regex.Matcher m = COMPARED.matcher(w);
+            final Matcher m = COMPARED.matcher(w);
             for (String name : m.find() ? new String[] {w, m.group(2)} : new String[] {w}) {
                 if (announced.contains(name)) {
                     return true;

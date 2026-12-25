@@ -27,7 +27,7 @@ class V2Costs extends CostDecisionMakerBase {
     }
 
     /** The seat's own decision maker, told that a new part begins. */
-    private forge.game.cost.CostDecisionMakerBase mine() {
+    private CostDecisionMakerBase mine() {
         if (mine instanceof V2CostDecision) {
             ((V2CostDecision) mine).part();
         }

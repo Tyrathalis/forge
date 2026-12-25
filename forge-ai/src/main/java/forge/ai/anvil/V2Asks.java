@@ -1,25 +1,35 @@
 package forge.ai.anvil;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
 
 import forge.card.ColorSet;
+import forge.card.ICardFace;
 import forge.card.MagicColor;
 import forge.card.mana.ManaCostShard;
 import forge.game.CardTraitBase;
 import forge.game.Game;
-import forge.game.spellability.SpellAbilityStackInstance;
-import forge.game.GameObject;
+import forge.game.GameActionUtil;
+import forge.game.GameEndReason;
 import forge.game.GameEntity;
+import forge.game.GameObject;
 import forge.game.ability.AbilityUtils;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
@@ -28,6 +38,7 @@ import forge.game.card.CardView;
 import forge.game.card.CounterType;
 import forge.game.combat.Combat;
 import forge.game.combat.CombatUtil;
+import forge.game.cost.Cost;
 import forge.game.player.DelayedReveal;
 import forge.game.player.Player;
 import forge.game.player.PlayerActionConfirmMode;
@@ -35,7 +46,9 @@ import forge.game.player.PlayerController;
 import forge.game.player.PlayerController.BinaryChoiceType;
 import forge.game.replacement.ReplacementEffect;
 import forge.game.spellability.AbilitySub;
+import forge.game.spellability.OptionalCostValue;
 import forge.game.spellability.SpellAbility;
+import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.WrappedAbility;
 import forge.game.zone.Zone;
@@ -316,7 +329,7 @@ final class V2Asks {
     // failed prefixes
 
     /** The scopes of failed prefixes open now, innermost first: the open action's and a re-asked invocation's. */
-    private final java.util.ArrayDeque<V2Excl> scopes = new java.util.ArrayDeque<>();
+    private final ArrayDeque<V2Excl> scopes = new ArrayDeque<>();
 
     /** A scope opened by {@link #enter}: every ask of the seat until it closes is a step of its path. */
     final class Scope implements AutoCloseable {
@@ -418,8 +431,8 @@ final class V2Asks {
     }
 
     /** The path's length in each open scope now, for {@link #blameBefore}. */
-    java.util.Map<V2Excl, Integer> stepsNow() {
-        java.util.Map<V2Excl, Integer> at = new java.util.IdentityHashMap<>();
+    Map<V2Excl, Integer> stepsNow() {
+        Map<V2Excl, Integer> at = new IdentityHashMap<>();
         for (V2Excl ex : scopes) {
             at.put(ex, ex.steps());
         }
@@ -427,8 +440,8 @@ final class V2Asks {
     }
 
     /** The failure to come lies before the steps taken since `at` ({@link #stepsNow}), in every scope then open. */
-    void blameBefore(java.util.Map<V2Excl, Integer> at) {
-        for (java.util.Map.Entry<V2Excl, Integer> e : at.entrySet()) {
+    void blameBefore(Map<V2Excl, Integer> at) {
+        for (Map.Entry<V2Excl, Integer> e : at.entrySet()) {
             e.getKey().blameBefore(e.getValue());
         }
     }
@@ -472,7 +485,7 @@ final class V2Asks {
         g.setAnvilCapReason("wire_void");
         V2Frame.shut(g);
         if (!g.isGameOver()) {
-            g.setGameOver(forge.game.GameEndReason.Draw);
+            g.setGameOver(GameEndReason.Draw);
         }
     }
 
@@ -613,7 +626,7 @@ final class V2Asks {
         }
     }
 
-    private final java.util.ArrayDeque<Call> calls = new java.util.ArrayDeque<>();
+    private final ArrayDeque<Call> calls = new ArrayDeque<>();
 
     /** Opens an invocation of `cb`: the asks of that callback written until it is closed are its asks, in order.
      *  An ask of another callback beneath it (a colour a source makes, a cost a source has) is its own. */
@@ -683,10 +696,10 @@ final class V2Asks {
     V2Judge.Pick judge;
 
     /** What the model's seat runs before each of its asks is put: the name a refusal is counted under. */
-    java.util.function.Consumer<String> before;
+    Consumer<String> before;
     /** What the model's seat runs once an ask of its own is written and answered, with whether it was a choice: the
      *  undo point's proof injects there. */
-    java.util.function.BiConsumer<String, Boolean> after;
+    BiConsumer<String, Boolean> after;
 
     /** A yes or no that decides a payment or a play, with what the payment needs where it is mana, and its subject
      *  (the creature whose attack or block is paid for; null: none). Where `canYes` is false the payment cannot be
@@ -915,7 +928,7 @@ final class V2Asks {
 
     /** The same, `weight` what each option takes of `budget`; null: no budget. */
     private List<SpellAbility> abilities(String cb, String form, String obs, List<SpellAbility> options, int min,
-            int max, boolean rep, SpellAbility sa, int budget, java.util.function.ToIntFunction<SpellAbility> weight,
+            int max, boolean rep, SpellAbility sa, int budget, ToIntFunction<SpellAbility> weight,
             Supplier<? extends Iterable<? extends SpellAbility>> stock0) {
         Once<Iterable<? extends SpellAbility>> stock = first(stock0);
         Game g = g();
@@ -1255,7 +1268,7 @@ final class V2Asks {
 
     /** The count of a keyword's cost: the engine gives no maximum, and the ask's is the most the seat's mana
      *  can pay beside the ability's own cost, where the payability bound says (O-072). */
-    int chooseNumberForKeywordCost(SpellAbility sa, forge.game.cost.Cost cost, int max, IntSupplier stock) {
+    int chooseNumberForKeywordCost(SpellAbility sa, Cost cost, int max, IntSupplier stock) {
         final int read0 = V2Judge.free() && !V2Judge.collecting() ? -1 : V2Opt.most(g(), me(), sa, cost);
         final int read = V2Judge.plant("kw") && read0 > 0 ? read0 - 1 : read0;     // planted: one fewer
         final int most = V2Judge.free() ? -1 : read;    // the audit of the cuts reads it and does not apply it
@@ -1445,7 +1458,7 @@ final class V2Asks {
         }
         String said = sa.hasParam("ChoiceTitle") ? sa.getParam("ChoiceTitle")
                 : sa.getRootAbility().getParamOrDefault("SpellDescription", "");
-        return said.toLowerCase(java.util.Locale.ROOT).contains("up to");
+        return said.toLowerCase(Locale.ROOT).contains("up to");
     }
 
     /** The cards of a hand an effect has its player reveal. */
@@ -1497,17 +1510,16 @@ final class V2Asks {
     }
 
     /** One of the card faces an effect offers, by its name. */
-    forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces,
-            Supplier<forge.card.ICardFace> stock) {
+    ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, Supplier<ICardFace> stock) {
         List<String> names = new ArrayList<>();
-        for (forge.card.ICardFace f : faces) {
+        for (ICardFace f : faces) {
             names.add(f.getName());
         }
         String r = symbol("chooseSingleCardFace(SpellAbility,List,String)", "card", names, sa, () -> {
-            forge.card.ICardFace f = stock.get();
+            ICardFace f = stock.get();
             return f == null ? null : f.getName();
         });
-        for (forge.card.ICardFace f : faces) {
+        for (ICardFace f : faces) {
             if (f.getName().equals(r)) {
                 return f;
             }
@@ -1611,9 +1623,9 @@ final class V2Asks {
      * cannot cover is not offered, counted; the cast with none always is. A cast with more than four optional costs is
      * offered with none and with all of them, and the ask carries `trunc` (O-168).
      */
-    List<forge.game.spellability.OptionalCostValue> chooseOptionalCosts(SpellAbility chosen,
-            List<forge.game.spellability.OptionalCostValue> costs, java.util.function.Predicate<SpellAbility> payable,
-            Supplier<List<forge.game.spellability.OptionalCostValue>> stock) {
+    List<OptionalCostValue> chooseOptionalCosts(SpellAbility chosen,
+            List<OptionalCostValue> costs, Predicate<SpellAbility> payable,
+            Supplier<List<OptionalCostValue>> stock) {
         String cb = "chooseOptionalCosts(SpellAbility,List)";
         String obs = obs();
         V2Ask a = about(new V2Ask(cb, "one"), chosen);
@@ -1622,8 +1634,8 @@ final class V2Asks {
         final boolean cut = n > V2Opt.MAX_OPTIONAL;
         final List<Integer> masks = new ArrayList<>();
         for (int mask = 0; mask < (1 << n); mask = cut && mask == 0 ? (1 << n) - 1 : mask + 1) {
-            List<forge.game.spellability.OptionalCostValue> pick = optionalPick(costs, mask);
-            SpellAbility v = forge.game.GameActionUtil.addOptionalCosts(chosen, pick);
+            List<OptionalCostValue> pick = optionalPick(costs, mask);
+            SpellAbility v = GameActionUtil.addOptionalCosts(chosen, pick);
             v.setActivatingPlayer(me());
             if (mask != 0 && !payable.test(v)) {
                 count("optional_cost_closed");
@@ -1641,7 +1653,7 @@ final class V2Asks {
                 return null;
             }
             int mask = 0;
-            for (forge.game.spellability.OptionalCostValue v : r) {
+            for (OptionalCostValue v : r) {
                 int at = costs.indexOf(v);
                 if (at < 0) {
                     return null;
@@ -1653,9 +1665,8 @@ final class V2Asks {
         }, p -> optionalPick(costs, masks.get(p.get(0))));
     }
 
-    private static List<forge.game.spellability.OptionalCostValue> optionalPick(
-            List<forge.game.spellability.OptionalCostValue> costs, int mask) {
-        List<forge.game.spellability.OptionalCostValue> out = new ArrayList<>();
+    private static List<OptionalCostValue> optionalPick(List<OptionalCostValue> costs, int mask) {
+        List<OptionalCostValue> out = new ArrayList<>();
         for (int i = 0; i < costs.size(); i++) {
             if ((mask & (1 << i)) != 0) {
                 out.add(costs.get(i));
@@ -1751,7 +1762,7 @@ final class V2Asks {
         // (its last optional pass does not read the total). A recorded heuristic's answer is played as it is.
         final boolean paws = sa.hasParam("Pawprint");
         final int budget = paws ? AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParam("Pawprint"), sa) : -1;
-        final java.util.function.ToIntFunction<SpellAbility> weight = !paws ? null
+        final ToIntFunction<SpellAbility> weight = !paws ? null
                 : m -> m.hasParam("Pawprint") ? AbilityUtils.calculateAmount(m.getHostCard(), m.getParam("Pawprint"), m)
                         : 0;
         Once<List<AbilitySub>> once = new Once<>(who == null ? stock : () -> {
@@ -1797,7 +1808,7 @@ final class V2Asks {
             return null;
         }
         final List<T> out = new ArrayList<>(l);
-        java.util.Collections.reverse(out);
+        Collections.reverse(out);
         return out;
     }
 

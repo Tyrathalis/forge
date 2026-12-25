@@ -1,5 +1,7 @@
 package forge.ai.anvil;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * The probe mark of the v2 interface (Anvil's docs/design/v2-interface.md): a callback the engine reaches while it
  * lists options or tests a cost is a probe and never an ask. The depth is raised around a test-mode cost calculation
@@ -31,8 +33,7 @@ public final class V2Probe {
 
     /** A stock seat's own deliberation, which the heuristic runs on a thread
      *  of its own while the game thread waits: the mark holds on every thread. */
-    private static final java.util.concurrent.atomic.AtomicInteger DELIBERATING =
-            new java.util.concurrent.atomic.AtomicInteger();
+    private static final AtomicInteger DELIBERATING = new AtomicInteger();
 
     public static void enterAll() {
         DELIBERATING.incrementAndGet();

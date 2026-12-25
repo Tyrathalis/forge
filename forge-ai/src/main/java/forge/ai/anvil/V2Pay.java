@@ -1,22 +1,42 @@
 package forge.ai.anvil;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
+import org.apache.commons.lang3.StringUtils;
+
+import forge.ai.ComputerUtilMana;
 import forge.card.ColorSet;
 import forge.card.MagicColor;
 import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
+import forge.game.CardTraitBase;
 import forge.game.Game;
 import forge.game.GameActionUtil;
+import forge.game.ability.AbilityUtils;
+import forge.game.ability.ApiType;
 import forge.game.card.Card;
-import forge.game.zone.ZoneType;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
+import forge.game.card.CardUtil;
+import forge.game.card.CardView;
+import forge.game.cost.Cost;
+import forge.game.keyword.Keyword;
+import forge.game.keyword.KeywordInterface;
 import forge.game.mana.Mana;
 import forge.game.mana.ManaConversionMatrix;
 import forge.game.mana.ManaCostBeingPaid;
@@ -26,6 +46,7 @@ import forge.game.player.Player;
 import forge.game.spellability.AbilityManaPart;
 import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.zone.ZoneType;
 
 /**
  * The model's seat pays mana as a person does (Anvil's docs/design/v2-interface.md): one ask for each source,
@@ -81,7 +102,7 @@ final class V2Pay {
 
         /** A replay of the heuristic's payment taps the source the heuristic tapped, which may be another than the
          *  first of those the option stands for. False: it stands for no such source. */
-        boolean take(java.util.function.Predicate<SpellAbility> which) {
+        boolean take(Predicate<SpellAbility> which) {
             if (which.test(ma)) {
                 return true;
             }
@@ -96,8 +117,8 @@ final class V2Pay {
     }
 
     /** The mana a payment can see: what floats and what is on the cost, by identity. */
-    private static java.util.Set<Mana> manaNow(ManaPool pool, SpellAbility sa) {
-        final java.util.Set<Mana> out = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private static Set<Mana> manaNow(ManaPool pool, SpellAbility sa) {
+        final Set<Mana> out = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Mana m : pool) {
             out.add(m);
         }
@@ -186,7 +207,7 @@ final class V2Pay {
                 }
             }
         }
-        forge.game.card.CardView v = c.getView();
+        CardView v = c.getView();
         if (v != null && ((v.getChosenColors() != null && !v.getChosenColors().isEmpty())
                 || (v.getChosenType() != null && !v.getChosenType().isEmpty())
                 || (v.getChosenType2() != null && !v.getChosenType2().isEmpty())
@@ -215,8 +236,7 @@ final class V2Pay {
     /** The options of a payment's next step, for a test. */
     static List<String> optionsFor(Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa) {
         final List<String> out = new ArrayList<>();
-        for (Opt o : options(g, p, cost, sa, 0, false,
-                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()))) {
+        for (Opt o : options(g, p, cost, sa, 0, false, Collections.newSetFromMap(new IdentityHashMap<>()))) {
             out.add(o.json);
         }
         return out;
@@ -232,7 +252,7 @@ final class V2Pay {
     }
 
     private static List<Opt> options(Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa,
-            int life, boolean effect, java.util.Set<SpellAbility> shut) {
+            int life, boolean effect, Set<SpellAbility> shut) {
         final ManaPool pool = p.getManaPool();
         final List<Opt> out = new ArrayList<>();
         byte canUse = 0;
@@ -286,7 +306,7 @@ final class V2Pay {
         // a wide judged play offers what the seat's own payment narrows away before any bound, each as a cut of its own
         // kind (O-201)
         final boolean wide = V2Judge.wide();
-        final Map<Card, Boolean> added = new java.util.IdentityHashMap<>();
+        final Map<Card, Boolean> added = new IdentityHashMap<>();
         for (Card c : cards) {
             if (c.getManaAbilities().isEmpty()) {
                 continue;
@@ -494,14 +514,14 @@ final class V2Pay {
             }
             String amount = null;
             for (SpellAbility ma : c.getManaAbilities()) {
-                final forge.game.cost.Cost mc = ma.getPayCosts();
+                final Cost mc = ma.getPayCosts();
                 if (mc == null || !mc.hasTapCost() || mc.getCostParts().size() != 1) {
                     return false;
                 }
-                final forge.game.spellability.AbilityManaPart mp = ma.getManaPart();
+                final AbilityManaPart mp = ma.getManaPart();
                 final String n = ma.getParamOrDefault("Amount", "1");
                 final String made = mp == null ? null : mp.getOrigProduced();
-                if (mp == null || ma.getSubAbility() != null || !org.apache.commons.lang3.StringUtils.isNumeric(n)
+                if (mp == null || ma.getSubAbility() != null || !StringUtils.isNumeric(n)
                         || (amount != null && !amount.equals(n)) || made == null || made.contains("Special")
                         || (made.trim().contains(" ") && !made.startsWith("Combo"))
                         || !isEmpty(mp.getManaRestrictions()) || !isEmpty(mp.getExtraManaRestriction())) {
@@ -535,8 +555,8 @@ final class V2Pay {
         int stalls = 0;
         // a source whose activation the engine refused, or that put nothing toward the cost, is closed for the
         // rest of this payment, as a refused action is closed for the rest of its priority
-        final java.util.Set<SpellAbility> shut = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        final java.util.Map<V2Excl, Integer> began = asks.stepsNow();
+        final Set<SpellAbility> shut = Collections.newSetFromMap(new IdentityHashMap<>());
+        final Map<V2Excl, Integer> began = asks.stepsNow();
         // the audit of the cuts: each cut pick of this payment with the mana that came of it, to be read when the
         // payment has stood
         final List<Object[]> pending = new ArrayList<>();
@@ -595,7 +615,7 @@ final class V2Pay {
                 final int before = cost.getUnpaidShards().size();
                 final int floating = pool.totalMana();
                 final boolean reads = V2Judge.collecting() || V2Judge.wide();
-                final java.util.Set<Mana> had = reads && o.kind == 'a' ? manaNow(pool, sa) : null;
+                final Set<Mana> had = reads && o.kind == 'a' ? manaNow(pool, sa) : null;
                 final int cutsAt = V2Judge.cutsAt();
                 String cutWhat = !o.cut ? null : o.cutKind + ":" + a.opts.get(opts.indexOf(o)) + " need " + a.need;
                 if (o.cut) {
@@ -633,14 +653,14 @@ final class V2Pay {
                             pending.add(new Object[] {cutWhat, null});  // read dead whatever is spent after it
                         } else if (cutWhat != null) {
                             // the mana that came of the pick, its triggers' among it (Wild Growth on a land)
-                            final java.util.Set<Mana> came = manaNow(pool, sa);
+                            final Set<Mana> came = manaNow(pool, sa);
                             came.removeAll(had);
                             // not the mana another card's ability made as the seat paid this pick's own cost: what
                             // is left of it came of that source, which the seat is offered (Rakdos Carnarium's {B}
                             // beside Arena of Glory)
                             final Card picked0 = o.ma.getHostCard();
                             came.removeIf(m -> {
-                                final forge.game.spellability.AbilityManaPart part = m.getManaAbility();
+                                final AbilityManaPart part = m.getManaAbility();
                                 final SpellAbility from = part == null ? null : part.getSourceSA();
                                 return from != null && from.getRootAbility().isActivatedAbility()
                                         && from.getHostCard() != picked0;
@@ -648,8 +668,7 @@ final class V2Pay {
                             pending.add(new Object[] {cutWhat, came});
                         }
                         for (Mana m : cutColours) {
-                            final java.util.Set<Mana> one =
-                                    java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                            final Set<Mana> one = Collections.newSetFromMap(new IdentityHashMap<>());
                             one.add(m);
                             pending.add(new Object[] {"pay_colour:" + m + " of " + o.ma.getHostCard() + " need "
                                     + a.need, one});
@@ -679,7 +698,7 @@ final class V2Pay {
                     continue;
                 }
                 for (Mana m : sa.getPayingMana()) {
-                    if (((java.util.Set<?>) cutPick[1]).contains(m)) {
+                    if (((Set<?>) cutPick[1]).contains(m)) {
                         V2Judge.stand((String) cutPick[0]);
                         break;
                     }
@@ -711,7 +730,7 @@ final class V2Pay {
             String what) {
         boolean can;
         try {
-            can = V2Opt.quiet(g, "pay_audit", () -> forge.ai.ComputerUtilMana.canPayManaCost(
+            can = V2Opt.quiet(g, "pay_audit", () -> ComputerUtilMana.canPayManaCost(
                     new ManaCostBeingPaid(cost), sa, p, effect));
         } catch (RuntimeException e) {
             V2Frame.count(g, "pay_audit:" + what + ":error");
@@ -767,7 +786,7 @@ final class V2Pay {
         }
         // the audit of the cuts (V2Judge.collecting): the colours the live seat would not have let it make
         final int colourCut = viableCut != 0 && (produced & viableCut) != 0 ? produced & ~viableCut : 0;
-        if (chosen.getApi() == forge.game.ability.ApiType.ManaReflected) {
+        if (chosen.getApi() == ApiType.ManaReflected) {
             // A reflected land (Reflecting Pool, Cactus Preserve) makes no colour by its own script, so the engine's
             // menu was every type it can reflect, those the payment cannot use among them, and a colour so picked was
             // wasted (O-189). The menu is cut to the reflected types the payment can use, and never below them: any
@@ -776,7 +795,7 @@ final class V2Pay {
             // stands, since a colour set cannot name it; where the payment can use nothing the land reflects, the land
             // is closed for this payment.
             int reflect = 0;
-            for (String name : forge.game.card.CardUtil.getReflectableManaColors(chosen)) {
+            for (String name : CardUtil.getReflectableManaColors(chosen)) {
                 reflect |= MagicColor.Constant.COLORLESS.equals(name) ? ManaAtom.COLORLESS : MagicColor.fromName(name);
             }
             final int usable = (canUse & ManaAtom.GENERIC) != 0 ? reflect
@@ -858,10 +877,9 @@ final class V2Pay {
     }
 
     /** What a script says where it reads the colours or kinds of mana spent on its own spell or ability. */
-    private static final java.util.regex.Pattern COUNTS = java.util.regex.Pattern.compile(
+    private static final Pattern COUNTS = Pattern.compile(
             "\\bConverge\\b|\\bSunburst\\b|\\bAdamant\\b|EachSpentToCast|NoDifferentColors|Mana(Not)?Spent\\$");
-    private static final java.util.regex.Pattern ABILITY_COUNTS = java.util.regex.Pattern.compile(
-            "ManaColorsPaid|ActivationColor|RememberCostMana");
+    private static final Pattern ABILITY_COUNTS = Pattern.compile("ManaColorsPaid|ActivationColor|RememberCostMana");
 
     /** Whether the spell or ability being paid for reads the colours or kinds of the mana spent on it (sunburst,
      *  converge, adamant, a colour that "was spent to cast this spell"). */
@@ -870,20 +888,20 @@ final class V2Pay {
         if (host == null) {
             return false;
         }
-        final java.util.regex.Pattern p = sa.isSpell() ? COUNTS : ABILITY_COUNTS;
+        final Pattern p = sa.isSpell() ? COUNTS : ABILITY_COUNTS;
         for (String text : host.getSVars().values()) {
             if (text != null && p.matcher(text).find()) {
                 return true;
             }
         }
         if (sa.isSpell()) {
-            for (forge.game.keyword.KeywordInterface k : host.getKeywords()) {
+            for (KeywordInterface k : host.getKeywords()) {
                 if (p.matcher(k.getOriginal()).find()) {
                     return true;
                 }
             }
         }
-        final List<forge.game.CardTraitBase> traits = new ArrayList<>();
+        final List<CardTraitBase> traits = new ArrayList<>();
         for (SpellAbility a : host.getAllSpellAbilities()) {
             for (SpellAbility s = a; s != null; s = s.getSubAbility()) {
                 traits.add(s);
@@ -892,7 +910,7 @@ final class V2Pay {
         host.getTriggers().forEach(traits::add);
         host.getReplacementEffects().forEach(traits::add);
         host.getStaticAbilities().forEach(traits::add);
-        for (forge.game.CardTraitBase t : traits) {
+        for (CardTraitBase t : traits) {
             for (Map.Entry<String, String> e : t.getMapParams().entrySet()) {
                 if (p.matcher(e.getKey() + "$ " + e.getValue()).find()) {
                     return true;
@@ -945,7 +963,7 @@ final class V2Pay {
                 return null;
             }
             final List<int[]> out = new ArrayList<>();
-            final Map<String, Boolean> known = new java.util.HashMap<>();
+            final Map<String, Boolean> known = new HashMap<>();
             for (int[] way : all) {
                 final ManaCostBeingPaid sim = new ManaCostBeingPaid(m.cost);
                 final List<Mana> floats = new ArrayList<>();
@@ -1022,10 +1040,9 @@ final class V2Pay {
             return ColorSet.fromMask(mask);
         }
         final Card host = m.ma.getHostCard();
-        final int each = !m.ma.hasParam("Each") ? 1
-                : forge.game.ability.AbilityUtils.calculateAmount(host, m.ma.getParam("Each"), m.ma);
+        final int each = !m.ma.hasParam("Each") ? 1 : AbilityUtils.calculateAmount(host, m.ma.getParam("Each"), m.ma);
         final int amount = !m.ma.hasParam("Amount") ? 1
-                : forge.game.ability.AbilityUtils.calculateAmount(host, m.ma.getParam("Amount"), m.ma);
+                : AbilityUtils.calculateAmount(host, m.ma.getParam("Amount"), m.ma);
         if (amount != 1 || each < 1) {
             return ColorSet.fromMask(mask);
         }
@@ -1061,7 +1078,7 @@ final class V2Pay {
      */
     static Map<Card, ManaCostShard> convoke(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCost manaCost,
             CardCollectionView untapped, boolean artifacts, boolean creatures, Integer maxReduction,
-            java.util.function.Supplier<Map<Card, ManaCostShard>> stock) {
+            Supplier<Map<Card, ManaCostShard>> stock) {
         final List<Card> can = new ArrayList<>();
         for (Card c : untapped) {
             can.add(c);
@@ -1075,7 +1092,7 @@ final class V2Pay {
         final Player p = seat.getPlayer();
         final Card host = sa.getHostCard();
         final int stage = artifacts && creatures ? V2Check.WATERBENT : artifacts ? V2Check.IMPROVISED
-                : sa.isSpell() && host != null && host.hasKeyword(forge.game.keyword.Keyword.CONVOKE)
+                : sa.isSpell() && host != null && host.hasKeyword(Keyword.CONVOKE)
                         ? V2Check.CONVOKED : V2Check.TAPPED_FOR_MANA;
         final int most = max;
         final boolean collect = V2Judge.collecting();
@@ -1130,7 +1147,7 @@ final class V2Pay {
                     // order its exclusion records
                     final List<Card> order = offered;
                     chosen = new ArrayList<>(chosen);
-                    chosen.sort(java.util.Comparator.comparingInt(order::indexOf));
+                    chosen.sort(Comparator.comparingInt(order::indexOf));
                     // A member that would pay nothing is not tapped, so such a set is not the set applied: it is
                     // refused at the ask as a stranding set is (O-195). The order it is applied in is the offer's where
                     // every card pays in that order and the rest can be paid, else one in which they do (O-201:
@@ -1282,20 +1299,20 @@ final class V2Pay {
      * parts, O-201). A person who taps the cards one by one chooses the order as well.
      */
     static List<Card> payingOrder(List<Card> set, ManaCostBeingPaid cost, boolean artifacts,
-            java.util.function.Predicate<ManaCostBeingPaid> rest) {
+            Predicate<ManaCostBeingPaid> rest) {
         return payingOrder(set, cost, artifacts, rest, !artifacts && orderMatters(set, cost));
     }
 
     /** The search itself; `any`: whether another order than the set's own is tried. */
     static List<Card> payingOrder(List<Card> set, ManaCostBeingPaid cost, boolean artifacts,
-            java.util.function.Predicate<ManaCostBeingPaid> rest, boolean any) {
+            Predicate<ManaCostBeingPaid> rest, boolean any) {
         final List<Card> out = new ArrayList<>();
-        return order(new ArrayList<>(set), cost, artifacts, rest, any, out, new java.util.HashSet<>()) ? out : null;
+        return order(new ArrayList<>(set), cost, artifacts, rest, any, out, new HashSet<>()) ? out : null;
     }
 
     private static boolean order(List<Card> to, ManaCostBeingPaid left, boolean artifacts,
-            java.util.function.Predicate<ManaCostBeingPaid> rest, boolean any, List<Card> out,
-            java.util.Set<String> dead) {
+            Predicate<ManaCostBeingPaid> rest, boolean any, List<Card> out,
+            Set<String> dead) {
         if (to.isEmpty()) {
             return rest == null || rest.test(left);
         }
@@ -1306,12 +1323,12 @@ final class V2Pay {
             for (Card c : to) {
                 many[c.getColor().getColor() & 63]++;
             }
-            state.append(java.util.Arrays.toString(many)).append(left.toString(false, null));
+            state.append(Arrays.toString(many)).append(left.toString(false, null));
             if (dead.contains(state.toString())) {
                 return false;
             }
         }
-        final java.util.Set<Byte> seen = new java.util.HashSet<>();
+        final Set<Byte> seen = new HashSet<>();
         for (int i = 0; i < (any ? to.size() : 1); i++) {
             final Card c = to.get(i);
             if (any && !seen.add(c.getColor().getColor())) {
@@ -1429,7 +1446,7 @@ final class V2Pay {
      *  card that pays nothing is not tapped, so the bounds of the ask count only sets whose every card pays. */
     private static List<Card> completing(V2Check.Board b, SpellAbility sa, ManaCost cost, List<Card> set,
             boolean artifacts, V2Check.Keys later) {
-        final java.util.Set<Card> gone = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        final Set<Card> gone = Collections.newSetFromMap(new IdentityHashMap<>());
         gone.addAll(set);
         return payingOrder(set, new ManaCostBeingPaid(cost), artifacts,
                 left -> V2Check.rest(b, sa, left.getUnpaidShards(), null, false, later, gone));
@@ -1459,11 +1476,11 @@ final class V2Pay {
     private static boolean completes(V2Check.Board b, SpellAbility sa, ManaCost cost, List<Card> set,
             boolean artifacts, V2Check.Keys later) {
         return completes(b, sa, new ManaCostBeingPaid(cost), set, 0, artifacts, later,
-                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+                Collections.newSetFromMap(new IdentityHashMap<>()));
     }
 
     private static boolean completes(V2Check.Board b, SpellAbility sa, ManaCostBeingPaid left, List<Card> set, int at,
-            boolean artifacts, V2Check.Keys later, java.util.Set<Card> gone) {
+            boolean artifacts, V2Check.Keys later, Set<Card> gone) {
         if (at == set.size()) {
             return V2Check.rest(b, sa, left.getUnpaidShards(), null, false, later, gone);
         }
@@ -1513,7 +1530,7 @@ final class V2Pay {
      * rest payable run from the least to the most.
      */
     static CardCollectionView delve(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCostBeingPaid atDelve,
-            int generic, CardCollection grave, java.util.function.Supplier<CardCollectionView> stock) {
+            int generic, CardCollection grave, Supplier<CardCollectionView> stock) {
         final List<Card> can = new ArrayList<>(grave);
         can.sort((x, y) -> Integer.compare(x.getId(), y.getId()));
         final int max = Math.min(generic, can.size());
@@ -1584,7 +1601,7 @@ final class V2Pay {
     }
 
     /** A callback that is one ask and has a stock answer: at a fault the stock answer is applied once. */
-    static <T> T fault(V2Asks asks, String cb, V2Asks.StepFault e, java.util.function.Supplier<T> stock) {
+    static <T> T fault(V2Asks asks, String cb, V2Asks.StepFault e, Supplier<T> stock) {
         if (asks.lost()) {
             return asks.voided(stock);
         }

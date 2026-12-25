@@ -9,10 +9,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.SortedSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableMap;
-
 import com.google.common.collect.Multimap;
 import com.google.common.eventbus.Subscribe;
 
@@ -75,13 +76,13 @@ final class V2Events {
         Obs.ev(g, kind.startsWith("GameEvent") ? kind.substring(9) : kind, count++, f);
     }
 
-    private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile("^\\[?\\{\"(e|pi)\":(-?\\d+)\\}");
+    private static final Pattern ID = Pattern.compile("^\\[?\\{\"(e|pi)\":(-?\\d+)\\}");
 
     /** Members in the order of the frame's ids: a seat before a card, each by its number, then by text. */
     private static void inOrder(List<String> parts) {
         parts.sort((a, b) -> {
-            java.util.regex.Matcher ma = ID.matcher(a);
-            java.util.regex.Matcher mb = ID.matcher(b);
+            Matcher ma = ID.matcher(a);
+            Matcher mb = ID.matcher(b);
             boolean fa = ma.find();
             boolean fb = mb.find();
             if (fa && fb) {

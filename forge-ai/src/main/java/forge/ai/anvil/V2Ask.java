@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import forge.game.GameEntity;
 import forge.game.card.Card;
 import forge.game.spellability.SpellAbility;
 
@@ -33,8 +34,8 @@ final class V2Ask {
     String aboutKey() {
         final StringBuilder sb = new StringBuilder();
         for (Object o : about) {
-            sb.append('|').append(o instanceof forge.game.GameEntity
-                    ? o.getClass().getSimpleName() + ((forge.game.GameEntity) o).getId() : o);
+            sb.append('|').append(o instanceof GameEntity
+                    ? o.getClass().getSimpleName() + ((GameEntity) o).getId() : o);
         }
         return sb.toString();
     }

@@ -14,13 +14,13 @@ import java.util.SortedSet;
 
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableMap;
-
 import com.google.common.collect.Multimap;
 import com.google.common.eventbus.Subscribe;
 
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.card.CardView;
+import forge.game.card.CounterType;
 import forge.game.event.GameEvent;
 import forge.game.event.GameEventCardChangeZone;
 import forge.game.event.GameEventGameStarted;
@@ -327,8 +327,8 @@ final class V2Bus {
             members(f, members, set || !ordered(v));
         } else if (v instanceof Collection) {
             f.add("[]");
-        } else if (v instanceof forge.game.card.CounterType) {
-            f.add(Obs.q(((forge.game.card.CounterType) v).getName()));
+        } else if (v instanceof CounterType) {
+            f.add(Obs.q(((CounterType) v).getName()));
         } else {
             // an engine object with no rule: its class only, never its text
             f.add("{\"o\":" + Obs.q(v.getClass().getSimpleName()) + "}");

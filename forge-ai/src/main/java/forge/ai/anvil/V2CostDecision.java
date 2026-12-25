@@ -113,10 +113,10 @@ class V2CostDecision extends CostDecisionMakerBase {
     /** A part's name in a step: the class the engine's visitor reads it as, which for a part the visitor has no
      *  visit of its own for is the class it extends (teamwork is a tap of creatures, waterbending a mana part). */
     static String name(final CostPart cost) {
-        if (cost instanceof forge.game.cost.CostTeamwork) {
+        if (cost instanceof CostTeamwork) {
             return "CostTapType";
         }
-        if (cost instanceof forge.game.cost.CostWaterbend) {
+        if (cost instanceof CostWaterbend) {
             return "CostPartMana";
         }
         return cost.getClass().getSimpleName();

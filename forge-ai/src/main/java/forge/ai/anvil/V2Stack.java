@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 import forge.game.Game;
+import forge.game.GameObject;
 import forge.game.card.Card;
 import forge.game.keyword.Keyword;
 import forge.game.mana.Mana;
@@ -119,7 +120,7 @@ final class V2Stack {
             return tgt;
         }
         final boolean divided = s.isDividedAsYouChoose();
-        for (forge.game.GameObject t : s.getTargets()) {
+        for (GameObject t : s.getTargets()) {
             final Object ref;
             if (t instanceof Card) {
                 ref = V2Frame.late(g, ((Card) t).getId(), null);

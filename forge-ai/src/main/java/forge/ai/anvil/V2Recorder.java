@@ -2,18 +2,22 @@ package forge.ai.anvil;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-import org.apache.commons.lang3.tuple.ImmutablePair;
-
 import com.google.common.collect.ListMultimap;
+import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.Pair;
 
 import forge.LobbyPlayer;
+import forge.card.CardStateName;
 import forge.card.ColorSet;
+import forge.card.ICardFace;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.game.Game;
@@ -25,10 +29,10 @@ import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.card.CardView;
 import forge.game.card.CounterType;
+import forge.game.card.sticker.Sticker;
 import forge.game.combat.Combat;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPartMana;
-import forge.game.card.sticker.Sticker;
 import forge.game.keyword.KeywordInterface;
 import forge.game.mana.ManaConversionMatrix;
 import forge.game.player.DelayedReveal;
@@ -90,7 +94,7 @@ public class V2Recorder extends CensusPlayerController {
     private V2Opt.Built picked;
     private long pickedAt = -1;
     /** The X each option's ability held as it was listed, before the heuristic weighed it, where it held one. */
-    private final Map<SpellAbility, Integer> listedX = new java.util.IdentityHashMap<>();
+    private final Map<SpellAbility, Integer> listedX = new IdentityHashMap<>();
 
     private void count(String key) {
         V2Frame.count(getGame(), key);
@@ -103,7 +107,7 @@ public class V2Recorder extends CensusPlayerController {
     // priority and the action it opens
 
     /** The listing the frame writes, which the stock seat does not make: its callbacks feed no loop count. */
-    private List<V2Opt.Built> quietListing(forge.game.Game g) {
+    private List<V2Opt.Built> quietListing(Game g) {
         Census.enterQuiet();
         try {
             return V2Opt.listingAll(g, getPlayer());
@@ -278,7 +282,7 @@ public class V2Recorder extends CensusPlayerController {
 
     /** Whether no face of a card changes how it enters: a land's own questions are all replacement effects. */
     private static boolean plain(Card land) {
-        for (forge.card.CardStateName st : land.getStates()) {
+        for (CardStateName st : land.getStates()) {
             if (!land.getState(st).getReplacementEffects().isEmpty()) {
                 return false;
             }
@@ -763,9 +767,8 @@ public class V2Recorder extends CensusPlayerController {
     }
 
     @Override
-    public org.apache.commons.lang3.tuple.Pair<forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>
-            chooseTarget(SpellAbility sa, List<org.apache.commons.lang3.tuple.Pair<
-                    forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>> allTargets) {
+    public Pair<SpellAbilityStackInstance, GameObject>
+            chooseTarget(SpellAbility sa, List<Pair< SpellAbilityStackInstance, GameObject>> allTargets) {
         if (!live()) {
             return super.chooseTarget(sa, allTargets);
         }
@@ -783,8 +786,7 @@ public class V2Recorder extends CensusPlayerController {
     // the asks which the recorded seat writes as v2's seat asks them
 
     @Override
-    public String chooseCardName(SpellAbility sa, java.util.function.Predicate<forge.card.ICardFace> cpp, String valid,
-            String message) {
+    public String chooseCardName(SpellAbility sa, Predicate<ICardFace> cpp, String valid, String message) {
         if (!live()) {
             return super.chooseCardName(sa, cpp, valid, message);
         }
@@ -793,12 +795,12 @@ public class V2Recorder extends CensusPlayerController {
     }
 
     @Override
-    public String chooseCardName(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+    public String chooseCardName(SpellAbility sa, List<ICardFace> faces, String message) {
         if (!live()) {
             return super.chooseCardName(sa, faces, message);
         }
-        List<String> names = new java.util.ArrayList<>();
-        for (forge.card.ICardFace f : faces) {
+        List<String> names = new ArrayList<>();
+        for (ICardFace f : faces) {
             if (f != null && !names.contains(f.getName())) {
                 names.add(f.getName());
             }
@@ -832,7 +834,7 @@ public class V2Recorder extends CensusPlayerController {
     }
 
     @Override
-    public forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+    public ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, String message) {
         if (!live()) {
             return super.chooseSingleCardFace(sa, faces, message);
         }
@@ -1072,7 +1074,7 @@ public class V2Recorder extends CensusPlayerController {
 
     /** The catalogue's asks this seat writes nowhere but in a replay, by name: each call of one is counted. A new
      *  override of one here takes it off the list. */
-    private static final java.util.Set<String> LEFT_OUT = java.util.Set.of(
+    private static final Set<String> LEFT_OUT = Set.of(
             "addKeywordCost", "announceRequirements", "chooseCardToKeepStickers",
             "chooseCardsForEffectMultiple", "chooseContraptionsToCrank",
             "chooseDiceToReroll", "chooseFlipResult", "chooseNewTargetsFor",

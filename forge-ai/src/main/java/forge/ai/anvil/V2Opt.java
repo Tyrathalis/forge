@@ -1,8 +1,11 @@
 package forge.ai.anvil;
 
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -11,8 +14,11 @@ import java.util.regex.Pattern;
 import forge.game.CardTraitBase;
 import forge.game.Game;
 import forge.game.GameActionUtil;
+import forge.game.ability.ApiType;
 import forge.game.card.Card;
+import forge.game.cost.Cost;
 import forge.game.cost.CostPart;
+import forge.game.cost.CostTap;
 import forge.game.player.Player;
 import forge.game.spellability.OptionalCost;
 import forge.game.spellability.OptionalCostValue;
@@ -495,7 +501,7 @@ final class V2Opt {
 
     /** The most times the seat can pay `each`, a keyword's cost, beside the cost of `sa` (a number ask's
      *  maximum, contracts 2.1.3); -1 where the bound does not say. */
-    static int most(Game g, Player p, SpellAbility sa, forge.game.cost.Cost each) {
+    static int most(Game g, Player p, SpellAbility sa, Cost each) {
         if (off("pay")) {
             return -1;
         }
@@ -589,7 +595,7 @@ final class V2Opt {
         if (base.isLandAbility()) {
             Way w = new Way();
             w.base = base;
-            out.add(new java.util.AbstractMap.SimpleEntry<>(base, w));
+            out.add(new AbstractMap.SimpleEntry<>(base, w));
             return out;
         }
         List<SpellAbility> adds = GameActionUtil.getAdditionalCostSpell(base);
@@ -620,7 +626,7 @@ final class V2Opt {
                 }
                 SpellAbility v = GameActionUtil.addOptionalCosts(withAdd, pick);
                 v.setActivatingPlayer(p);
-                out.add(new java.util.AbstractMap.SimpleEntry<>(v, w));
+                out.add(new AbstractMap.SimpleEntry<>(v, w));
             }
         }
         return out;
@@ -640,13 +646,11 @@ final class V2Opt {
      *  priority as well: one with a cost beside the tap or an effect beside the mana (a sacrifice, a payment, damage, a
      *  card drawn). */
     static boolean plainTap(SpellAbility sa) {
-        final forge.game.cost.Cost cost = sa.getPayCosts();
-        if (cost == null || cost.getCostParts().size() != 1
-                || !(cost.getCostParts().get(0) instanceof forge.game.cost.CostTap)) {
+        final Cost cost = sa.getPayCosts();
+        if (cost == null || cost.getCostParts().size() != 1 || !(cost.getCostParts().get(0) instanceof CostTap)) {
             return false;
         }
-        return (sa.getApi() == forge.game.ability.ApiType.Mana
-                || sa.getApi() == forge.game.ability.ApiType.ManaReflected) && sa.getSubAbility() == null;
+        return (sa.getApi() == ApiType.Mana || sa.getApi() == ApiType.ManaReflected) && sa.getSubAbility() == null;
     }
 
     /** A diagnostic: no mana ability is listed at priority (-Danvil.v2.skip=mana). */
@@ -665,9 +669,9 @@ final class V2Opt {
         if (given.size() < 2) {
             return all;
         }
-        given.sort(java.util.Comparator.comparingInt(sa -> sa.getMayPlay().getId()));
+        given.sort(Comparator.comparingInt(sa -> sa.getMayPlay().getId()));
         List<SpellAbility> out = new ArrayList<>(all.size());
-        java.util.Iterator<SpellAbility> next = given.iterator();
+        Iterator<SpellAbility> next = given.iterator();
         for (SpellAbility sa : all) {
             out.add(sa != null && sa.getMayPlay() != null ? next.next() : sa);
         }

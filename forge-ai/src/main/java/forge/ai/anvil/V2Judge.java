@@ -3,6 +3,7 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.SplittableRandom;
 
 /**
  * The payment judge (Anvil's docs/design/v2-interface.md; O-187). It judges an option
@@ -230,7 +231,7 @@ final class V2Judge {
      * 16 (O-201).
      */
     static Pick seeded(long seed) {
-        final java.util.SplittableRandom r = new java.util.SplittableRandom(seed);
+        final SplittableRandom r = new SplittableRandom(seed);
         return a -> {
             if (a.form.equals("number")) {
                 final List<Integer> values = numbers(a);
