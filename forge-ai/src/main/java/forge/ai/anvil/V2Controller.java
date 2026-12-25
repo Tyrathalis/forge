@@ -242,7 +242,7 @@ public class V2Controller extends V2Base {
 
     /** An ask of the seat's own is put inside the open action: what a refusal of it is counted after. A throw of
      *  the proof's that waits on an answer lands here, at the next ask the action reaches. */
-    private void atAsk(String callback, boolean choice) {
+    private void atAsk(String callback) {
         if (open != null && stockDepth == 0) {
             landWaiting(callback, true);
             last = callback;

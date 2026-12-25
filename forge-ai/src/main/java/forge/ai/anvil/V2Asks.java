@@ -210,9 +210,8 @@ final class V2Asks {
             count("rowless:" + a.cb);
             return fault(a.cb, "record", stock);
         }
-        puts++;
         if (before != null) {
-            before.accept(a.cb, n > 1);
+            before.accept(a.cb);
         }
         long s = write(a);
         List<Integer> picks;
@@ -271,11 +270,6 @@ final class V2Asks {
                 nested--;
             }
         };
-    }
-
-    /** Whether a callback of the recorded seat is part of a set that is asked whole. */
-    boolean nested() {
-        return nested > 0;
     }
 
     /**
@@ -688,23 +682,15 @@ final class V2Asks {
     /** Who answers the seat's asks in a judged play; null in play. */
     V2Judge.Pick judge;
 
-    /** What the model's seat runs before each of its asks is put, with whether the ask is a choice (it has more
-     *  than one answer): the name a refusal is counted under. */
-    java.util.function.BiConsumer<String, Boolean> before;
+    /** What the model's seat runs before each of its asks is put: the name a refusal is counted under. */
+    java.util.function.Consumer<String> before;
     /** What the model's seat runs once an ask of its own is written and answered, with whether it was a choice: the
      *  undo point's proof injects there. */
     java.util.function.BiConsumer<String, Boolean> after;
-    /** The asks of the model's seat so far, forced ones among them. */
-    int puts;
 
-    /** A yes or no that decides a payment or a play, with what the payment needs where it is mana. Where
-     *  `canYes` is false the payment cannot be made: the seat has no decision, nothing is asked and the answer
-     *  is no. */
-    boolean decide(String cb, SpellAbility sa, String need, boolean canYes, BooleanSupplier stock) {
-        return decide(cb, sa, null, need, canYes, stock);
-    }
-
-    /** The same about a subject: the creature whose attack or block is paid for. */
+    /** A yes or no that decides a payment or a play, with what the payment needs where it is mana, and its subject
+     *  (the creature whose attack or block is paid for; null: none). Where `canYes` is false the payment cannot be
+     *  made: the seat has no decision, nothing is asked and the answer is no. */
     boolean decide(String cb, SpellAbility sa, String subj, String need, boolean canYes, BooleanSupplier stock,
             Object... given) {
         if (!canYes && !stockAnswers() && !lost()) {

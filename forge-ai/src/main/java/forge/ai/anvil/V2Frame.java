@@ -342,10 +342,6 @@ public final class V2Frame {
         }
     }
 
-    static int gameIndex() {
-        return gameIdx;
-    }
-
     public static synchronized void startGame(int idx0, long seed, Game g, String fmt) {
         if (file == null) {
             return;

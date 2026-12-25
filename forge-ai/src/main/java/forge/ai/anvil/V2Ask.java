@@ -357,7 +357,7 @@ final class V2Ask {
             next.add(i);
             int held = 0;
             for (List<Integer> o : out) {
-                if ((form.equals("number") ? false : onFace(o, null)) && holds(o, next)) {
+                if (onFace(o, null) && holds(o, next)) {
                     held++;
                 }
             }

@@ -215,7 +215,7 @@ final class V2Pay {
     /** The options of a payment's next step, for a test. */
     static List<String> optionsFor(Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa) {
         final List<String> out = new ArrayList<>();
-        for (Opt o : options(null, g, p, cost, sa, 0, false,
+        for (Opt o : options(g, p, cost, sa, 0, false,
                 java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()))) {
             out.add(o.json);
         }
@@ -231,7 +231,7 @@ final class V2Pay {
         return converted;
     }
 
-    private static List<Opt> options(V2Controller seat, Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa,
+    private static List<Opt> options(Game g, Player p, ManaCostBeingPaid cost, SpellAbility sa,
             int life, boolean effect, java.util.Set<SpellAbility> shut) {
         final ManaPool pool = p.getManaPool();
         final List<Opt> out = new ArrayList<>();
@@ -545,7 +545,7 @@ final class V2Pay {
                 if (matrix != null) {
                     pool.applyCardMatrix(matrix);
                 }
-                final List<Opt> opts = options(seat, g, p, cost, sa, life, effect, shut);
+                final List<Opt> opts = options(g, p, cost, sa, life, effect, shut);
                 if (opts.isEmpty() || stalls > 2) {
                     V2Frame.count(g, opts.isEmpty() ? "pay_dead_end" : "pay_stalled");
                     if (AUDIT) {
@@ -1080,7 +1080,7 @@ final class V2Pay {
         final int most = max;
         final boolean collect = V2Judge.collecting();
         final Sets read = V2Judge.free() && !collect ? null : V2Opt.quiet(g, "set_bound",
-                () -> sets(seat, g, p, sa, manaCost, can, artifacts, most, stage));
+                () -> sets(g, p, sa, manaCost, can, artifacts, most, stage));
         if (V2Judge.plant("set") && read != null && !read.none() && read.hi > read.lo) {
             read.hi--;          // a planted unsound bound: one card fewer
         }
@@ -1135,18 +1135,18 @@ final class V2Pay {
                     // refused at the ask as a stranding set is (O-195). The order it is applied in is the offer's where
                     // every card pays in that order and the rest can be paid, else one in which they do (O-201:
                     // {R/G}{G}{G/W} by two Bears and then a Goblin).
-                    final List<Card> applied = applied(seat, g, p, sa, manaCost, chosen, artifacts, stage);
+                    final List<Card> applied = applied(g, p, sa, manaCost, chosen, artifacts, stage);
                     final boolean idle = applied == null || V2Judge.plant("idle") && chosen.size() > 1;
                     if (!idle) {
                         chosen = applied;
                     }
                     if (!idle && (sets == null || sets.none()
-                            || !strands(seat, g, p, sa, manaCost, chosen, artifacts, stage))) {
+                            || !strands(g, p, sa, manaCost, chosen, artifacts, stage))) {
                         if (collect && read != null && !idle) {
                             final String kind = read.none() ? "set_none"
                                     : !read.members.containsAll(chosen) ? "set_member"
                                     : chosen.size() < read.lo || chosen.size() > read.hi ? "set_size"
-                                    : strands(seat, g, p, sa, manaCost, chosen, artifacts, stage) ? "set_strands" : null;
+                                    : strands(g, p, sa, manaCost, chosen, artifacts, stage) ? "set_strands" : null;
                             if (kind != null) {
                                 V2Judge.cut(kind + ":" + chosen + " of " + read.members + " " + read.lo + ".." + read.hi
                                         + " for " + host);
@@ -1354,7 +1354,7 @@ final class V2Pay {
      * cards alike in what they pay now and later, and that make no mana by a tap, are one kind, and a set is a
      * count of each kind. Null where the bound does not read the board or there are too many sets to weigh.
      */
-    static Sets sets(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> can,
+    static Sets sets(Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> can,
             boolean artifacts, int max, int stage) {
         final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
         if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
@@ -1437,7 +1437,7 @@ final class V2Pay {
 
     /** The order a set answered is applied in: one that leaves the rest payable where the bound reads the board and
      *  there is one, else one in which every card pays, else null. */
-    private static List<Card> applied(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost,
+    private static List<Card> applied(Game g, Player p, SpellAbility sa, ManaCost cost,
             List<Card> set, boolean artifacts, int stage) {
         if (!artifacts && orderMatters(set, new ManaCostBeingPaid(cost))) {
             final List<Card> best = V2Opt.quiet(g, "set_order", () -> {
@@ -1488,7 +1488,7 @@ final class V2Pay {
 
     /** Whether a set answered leaves no completion of the payment, so that it is excluded and asked again. False where
      *  the bound does not read the board. */
-    static boolean strands(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> set,
+    static boolean strands(Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> set,
             boolean artifacts, int stage) {
         if (V2Judge.plant("strands") && !set.isEmpty()) {
             return true;        // planted: every set that taps a card is read as stranding the cost
