@@ -26,11 +26,6 @@ public class V2RefusalBoardsTest extends V2SeatFixture {
         System.out.println("[boards] " + s);
     }
 
-    private static void settle(final Game game) {
-        game.getAction().checkStaticAbilities();
-        game.getTriggerHandler().resetActiveTriggers();
-    }
-
     private static List<List<Integer>> combos(final int n, final int k) {
         final List<List<Integer>> out = new ArrayList<>();
         combos(n, k, 0, new ArrayList<>(), out);

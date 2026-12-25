@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 import forge.game.Game;
+import forge.game.GameObject;
 import forge.game.card.Card;
 import forge.game.keyword.Keyword;
 import forge.game.mana.Mana;
@@ -15,9 +16,9 @@ import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.zone.ZoneType;
 
 /**
- * What stands on the stack, as the table saw it announced (Anvil's docs/design/v2-interface.md, interface version 7,
- * point 2): the instantiated ability's nodes with their targets, the X, the mana spent and the occurrence. One writer
- * serves the observation's stack entry and the cast's event, so the two cannot differ.
+ * What stands on the stack, as the table saw it announced (Anvil's docs/design/v2-interface.md): the instantiated
+ * ability's nodes with their targets, the X, the mana spent and the occurrence. One writer serves the observation's
+ * stack entry and the cast's event, so the two cannot differ.
  *
  * <p>All of it is public but for a face-down spell's, whose modes, targets, X, payment and way of casting would each
  * say something of the face: such a spell has its root alone, under the key every face-down card's abilities share
@@ -119,7 +120,7 @@ final class V2Stack {
             return tgt;
         }
         final boolean divided = s.isDividedAsYouChoose();
-        for (forge.game.GameObject t : s.getTargets()) {
+        for (GameObject t : s.getTargets()) {
             final Object ref;
             if (t instanceof Card) {
                 ref = V2Frame.late(g, ((Card) t).getId(), null);

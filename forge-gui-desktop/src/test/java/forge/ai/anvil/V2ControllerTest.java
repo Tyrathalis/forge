@@ -4,10 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.testng.AssertJUnit;
-import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
-import forge.ai.AITest;
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.player.Player;
@@ -19,74 +17,7 @@ import forge.game.zone.ZoneType;
  * engine refuses is undone in the callback that took the mark, so the game is the marked game again and the seat
  * is asked the same question without the refused continuation.
  */
-public class V2ControllerTest extends AITest {
-
-    /** Always the first option after the pass, or the one a test names. */
-    private static final class First implements V2Answerer {
-        int asked;
-        int pick = 1;
-
-        /** A whole answer in an ask's form: at priority the option named, elsewhere the first option alone. */
-        @Override
-        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
-            asked++;
-            return List.of(a.priority ? pick : 0);
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[] {0.0};
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
-        public String name() {
-            return "test";
-        }
-
-        @Override
-        public Object save() {
-            return asked;
-        }
-
-        @Override
-        public void restore(final Object saved) {
-            asked = (Integer) saved;
-        }
-    }
-
-    private static String state(final Game game) {
-        final StringBuilder sb = new StringBuilder();
-        for (final Player p : game.getPlayers()) {
-            sb.append(p.getName()).append(" life=").append(p.getLife()).append(" pool=")
-                    .append(p.getManaPool().totalMana()).append('\n');
-            for (final ZoneType z : new ZoneType[] { ZoneType.Hand, ZoneType.Library, ZoneType.Battlefield,
-                    ZoneType.Graveyard, ZoneType.Exile }) {
-                sb.append(' ').append(z).append(':');
-                for (final Card c : p.getCardsIn(z)) {
-                    sb.append(' ').append(c.getName()).append('#').append(c.getId()).append(c.isTapped() ? "T" : "");
-                }
-                sb.append('\n');
-            }
-        }
-        sb.append("stack=").append(game.getStack().size()).append(" log=").append(game.getGameLog().size());
-        return sb.toString();
-    }
-
-    private V2Controller seat(final Game game, final Player p, final V2Answerer answerer) {
-        final V2Controller c = new V2Controller(game, p, p.getLobbyPlayer(), answerer);
-        p.dangerouslySetController(c);
-        return c;
-    }
-
-    @AfterMethod
-    public void noProof() {
-        V2Controller.proof = null;
-    }
+public class V2ControllerTest extends V2SeatFixture {
 
     @Test
     public void aCastThatCannotBePaidIsUndoneAndTheSeatIsAskedAgainWithoutIt() {
@@ -95,7 +26,7 @@ public class V2ControllerTest extends AITest {
         addCards("Mountain", 2, p);
         addCardToZone("Hill Giant", p, ZoneType.Hand);
         final First answerer = new First();
-        final V2Controller c = seat(game, p, answerer);
+        final V2Controller c = sit(game, p, answerer);
 
         // the listing's mana test would close this cast (V2CheckTest); with it off the cast is offered, as an
         // option the test cannot tell of is
@@ -107,18 +38,18 @@ public class V2ControllerTest extends AITest {
             V2Frame.SKIP.remove("pay");
         }
         AssertJUnit.assertEquals("with no mana test the cast is offered", 1, chosen.size());
-        final String before = state(game);
+        final String before = stateAndLog(game);
         final String statics = AnvilUndo.staticsText();
 
         AssertJUnit.assertFalse("two lands do not pay for a Hill Giant", c.playChosenSpellAbility(chosen.get(0)));
-        AssertJUnit.assertEquals(before, state(game));
+        AssertJUnit.assertEquals(before, stateAndLog(game));
         AssertJUnit.assertEquals(statics, AnvilUndo.staticsText());
         AssertJUnit.assertSame("the seat's controller is the seat's again", c, p.getController());
         AssertJUnit.assertEquals("the answerer is as it was before the ask", 0, answerer.asked);
 
         AssertJUnit.assertNull("the refused cast is closed, so the seat passes", c.chooseSpellAbilityToPlay());
         AssertJUnit.assertEquals("an ask with the pass alone is not put to the answerer", 0, answerer.asked);
-        AssertJUnit.assertEquals(before, state(game));
+        AssertJUnit.assertEquals(before, stateAndLog(game));
     }
 
     @Test
@@ -127,7 +58,7 @@ public class V2ControllerTest extends AITest {
         final Player p = game.getPlayers().get(1);
         addCards("Mountain", 4, p);
         final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
-        final V2Controller c = seat(game, p, new First());
+        final V2Controller c = sit(game, p, new First());
 
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertEquals(1, chosen.size());
@@ -202,12 +133,12 @@ public class V2ControllerTest extends AITest {
             final Player p = game.getPlayers().get(1);
             addCards("Mountain", 4, p);
             addCardToZone("Hill Giant", p, ZoneType.Hand);
-            final V2Controller c = seat(game, p, new First());
+            final V2Controller c = sit(game, p, new First());
             final ThrowAt proof = new ThrowAt(at);
             V2Controller.proof = proof;
 
             final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
-            final String before = state(game);
+            final String before = stateAndLog(game);
             final String statics = AnvilUndo.staticsText();
             final boolean played = c.playChosenSpellAbility(chosen.get(0));
             V2Controller.proof = null;
@@ -219,7 +150,7 @@ public class V2ControllerTest extends AITest {
             AssertJUnit.assertFalse("depth " + at, played);
             AssertJUnit.assertEquals("depth " + at, 1, proof.undone);
             AssertJUnit.assertTrue("depth " + at + ": the undo wrote everything back", proof.clean);
-            AssertJUnit.assertEquals("depth " + at, before, state(game));
+            AssertJUnit.assertEquals("depth " + at, before, stateAndLog(game));
             AssertJUnit.assertEquals("depth " + at, statics, AnvilUndo.staticsText());
             AssertJUnit.assertSame(c, p.getController());
             AssertJUnit.assertNull("depth " + at + ": the refused cast is closed", c.chooseSpellAbilityToPlay());
@@ -236,7 +167,7 @@ public class V2ControllerTest extends AITest {
         addCard("Spawning Pit", p);
         final Card traveler = addCard("Doomed Traveler", p);
         final First answerer = new First();
-        final V2Controller c = seat(game, p, answerer);
+        final V2Controller c = sit(game, p, answerer);
         final ThrowAt proof = new ThrowAt(0);
         V2Controller.proof = proof;
 
@@ -247,7 +178,7 @@ public class V2ControllerTest extends AITest {
             chosen = c.chooseSpellAbilityToPlay();
         }
         AssertJUnit.assertTrue(String.valueOf(chosen.get(0)), String.valueOf(chosen.get(0)).contains("charge counter on"));
-        final String before = state(game) + " waiting=" + game.getTriggerHandler().getWaitingTriggerCount();
+        final String before = stateAndLog(game) + " waiting=" + game.getTriggerHandler().getWaitingTriggerCount();
         final String statics = AnvilUndo.staticsText();
 
         AssertJUnit.assertFalse("the action stood and was refused all the same", c.playChosenSpellAbility(chosen.get(0)));
@@ -259,7 +190,7 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals("injected at the end", proof.why);
         AssertJUnit.assertEquals(1, proof.undone);
         AssertJUnit.assertTrue("the undo wrote everything back", proof.clean);
-        AssertJUnit.assertEquals(before, state(game) + " waiting=" + game.getTriggerHandler().getWaitingTriggerCount());
+        AssertJUnit.assertEquals(before, stateAndLog(game) + " waiting=" + game.getTriggerHandler().getWaitingTriggerCount());
         AssertJUnit.assertEquals(statics, AnvilUndo.staticsText());
         AssertJUnit.assertSame(c, p.getController());
         // nothing of the sacrifice is left to fire: the stack stays empty and no Spirit comes
@@ -268,46 +199,17 @@ public class V2ControllerTest extends AITest {
         AssertJUnit.assertEquals(2, p.getCardsIn(ZoneType.Battlefield).size());
     }
     /** Gives an ask the fewest picks it allows, and keeps the range it was asked in. */
-    private static final class Least implements V2Answerer {
+    private static final class Least extends Silent {
         int min = -1;
         int max = -1;
 
         @Override
         public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
-            if (a.priority) {
-                return List.of(0);
+            if (!a.priority) {
+                min = a.min;
+                max = a.max;
             }
-            min = a.min;
-            max = a.max;
-            final List<Integer> out = new java.util.ArrayList<>();
-            for (int i = 0; i < a.min; i++) {
-                out.add(i);
-            }
-            return a.form.equals("number") ? List.of(a.lo) : a.form.equals("set") ? out : List.of(0);
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[] {0.0};
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
-        public String name() {
-            return "least";
-        }
-
-        @Override
-        public Object save() {
-            return null;
-        }
-
-        @Override
-        public void restore(final Object saved) {
+            return Script.least(a);
         }
     }
 
@@ -320,7 +222,7 @@ public class V2ControllerTest extends AITest {
         final Card provisioner = addCardToZone("Tireless Provisioner", p, ZoneType.Battlefield);
         game.getAction().checkStateEffects(true);
         final Least least = new Least();
-        final V2Controller c = seat(game, p, least);
+        final V2Controller c = sit(game, p, least);
         final forge.game.spellability.SpellAbility choice =
                 forge.game.ability.AbilityFactory.getAbility(provisioner.getSVar("TrigTokenChoice"), provisioner);
         choice.setActivatingPlayer(p);
@@ -335,83 +237,30 @@ public class V2ControllerTest extends AITest {
     /** Rule 602.2a, O-170: an ability activated from a hand names its card on the stack, and the engine posts no
      *  reveal, so the tracker shows the card to the seat that does not hold it. */
     @Test
-    public void aCardWhoseAbilityIsActivatedFromAHandIsShownToTheOtherSeat() throws java.io.IOException {
+    public void aCardWhoseAbilityIsActivatedFromAHandIsShownToTheOtherSeat() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         final int other = game.getRegisteredPlayers().indexOf(game.getPlayers().get(0));
         addCards("Mountain", 4, p);
         final Card gates = addCardToZone("Talon Gates of Madara", p, ZoneType.Hand);
-        final java.io.File f = java.io.File.createTempFile("v2frame", ".zst");
-        V2Frame.open(f.getPath());
-        try {
-            V2Frame.startGame(0, 1L, game, "test");
-            final First answerer = new First();
-            final V2Controller c = seat(game, p, answerer);
-            List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
-            if (chosen.get(0).isLandAbility()) {
-                answerer.pick = 2;
-                chosen = c.chooseSpellAbilityToPlay();
-            }
-            AssertJUnit.assertFalse("the ability, not the land play", chosen.get(0).isLandAbility());
-            V2Frame.flush();
-            AssertJUnit.assertFalse("a card in a hand is hidden from the other seat",
-                    V2Frame.know(game).has(other, gates.getId()));
-            AssertJUnit.assertTrue(c.playChosenSpellAbility(chosen.get(0)));
-            AssertJUnit.assertEquals(1, game.getStack().size());
-            AssertJUnit.assertEquals(ZoneType.Hand, game.getCardState(gates).getZone().getZoneType());
-            V2Frame.flush();
-            AssertJUnit.assertTrue("its ability is on the stack, so the other seat is shown the card",
-                    V2Frame.know(game).has(other, gates.getId()));
-        } finally {
-            V2Frame.close();
-            f.delete();
-            new java.io.File(f.getPath().substring(0, f.getPath().length() - 4) + ".idx.jsonl").delete();
+        frame(game);
+        final First answerer = new First();
+        final V2Controller c = sit(game, p, answerer);
+        List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
+        if (chosen.get(0).isLandAbility()) {
+            answerer.pick = 2;
+            chosen = c.chooseSpellAbilityToPlay();
         }
-    }
-
-    /** An answerer that answers nothing: a fault with a reason, or a server that is lost. */
-    private static class Silent implements V2Answerer {
-        String fault;
-        String lost;
-
-        @Override
-        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
-            return null;
-        }
-
-        @Override
-        public String fault() {
-            return fault;
-        }
-
-        @Override
-        public String lost() {
-            return lost;
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[0];
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
-        public String name() {
-            return "silent";
-        }
-
-        @Override
-        public Object save() {
-            return null;
-        }
-
-        @Override
-        public void restore(final Object saved) {
-        }
+        AssertJUnit.assertFalse("the ability, not the land play", chosen.get(0).isLandAbility());
+        V2Frame.flush();
+        AssertJUnit.assertFalse("a card in a hand is hidden from the other seat",
+                V2Frame.know(game).has(other, gates.getId()));
+        AssertJUnit.assertTrue(c.playChosenSpellAbility(chosen.get(0)));
+        AssertJUnit.assertEquals(1, game.getStack().size());
+        AssertJUnit.assertEquals(ZoneType.Hand, game.getCardState(gates).getZone().getZoneType());
+        V2Frame.flush();
+        AssertJUnit.assertTrue("its ability is on the stack, so the other seat is shown the card",
+                V2Frame.know(game).has(other, gates.getId()));
     }
 
     /** Contracts 2.2.3: a priority ask the model does not answer takes the heuristic's own choice, once, where
@@ -424,7 +273,7 @@ public class V2ControllerTest extends AITest {
         addCardToZone("Hill Giant", p, ZoneType.Hand);
         final Silent silent = new Silent();
         silent.fault = "model_error";
-        final V2Controller c = seat(game, p, silent);
+        final V2Controller c = sit(game, p, silent);
 
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertFalse("a fault voids nothing", game.isGameOver());
@@ -444,7 +293,7 @@ public class V2ControllerTest extends AITest {
         addCards("Mountain", 4, p);
         addCardToZone("Hill Giant", p, ZoneType.Hand);
         final Silent silent = new Silent();
-        final V2Controller c = seat(game, p, silent);
+        final V2Controller c = sit(game, p, silent);
         // the loss falls in the ask itself
         final V2Answerer falls = new Silent() {
             @Override
@@ -453,7 +302,7 @@ public class V2ControllerTest extends AITest {
                 return null;
             }
         };
-        final V2Controller d = seat(game, p, falls);
+        final V2Controller d = sit(game, p, falls);
         AssertJUnit.assertNull(d.chooseSpellAbilityToPlay());
         AssertJUnit.assertTrue(game.isGameOver());
         AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
@@ -499,14 +348,14 @@ public class V2ControllerTest extends AITest {
         addCards("Mountain", 1, p);
         addCardToZone("Boros Charm", p, ZoneType.Hand);
         final Inside inside = new Inside();
-        final V2Controller c = seat(game, p, inside);
+        final V2Controller c = sit(game, p, inside);
         final List<SpellAbility> chosen = offeredUnpayableCharm(c);
         AssertJUnit.assertEquals(1, chosen.size());
-        final String before = state(game);
+        final String before = stateAndLog(game);
 
         AssertJUnit.assertFalse("one land does not pay for the charm", c.playChosenSpellAbility(chosen.get(0)));
         AssertJUnit.assertEquals("the charm's modes were asked inside the action", 1, inside.inner);
-        AssertJUnit.assertEquals(before, state(game));
+        AssertJUnit.assertEquals(before, stateAndLog(game));
         AssertJUnit.assertFalse("a fault voids nothing", game.isGameOver());
         // a refusal after a fault establishes no prefix (O-181): the charm stays open, and is closed whole, a
         // truncation, at its third refusal
@@ -514,7 +363,7 @@ public class V2ControllerTest extends AITest {
             final List<SpellAbility> again = offeredUnpayableCharm(c);
             AssertJUnit.assertNotNull("refusal " + (n - 1) + " leaves the charm open", again);
             AssertJUnit.assertFalse(c.playChosenSpellAbility(again.get(0)));
-            AssertJUnit.assertEquals(before, state(game));
+            AssertJUnit.assertEquals(before, stateAndLog(game));
         }
         AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
         AssertJUnit.assertFalse(game.isGameOver());
@@ -531,7 +380,7 @@ public class V2ControllerTest extends AITest {
         addCardToZone("Boros Charm", p, ZoneType.Hand);
         final Inside inside = new Inside();
         inside.lose = true;
-        final V2Controller c = seat(game, p, inside);
+        final V2Controller c = sit(game, p, inside);
         final List<SpellAbility> chosen = offeredUnpayableCharm(c);
         AssertJUnit.assertEquals(1, chosen.size());
 
@@ -547,69 +396,45 @@ public class V2ControllerTest extends AITest {
      *  loss fell in, its events and what the heuristic answers on the way out are written nowhere, and the end
      *  counts the asks and events the frame holds. */
     @Test
-    public void aVoidGamesFrameEndsOnTheAskItWasLostIn() throws java.io.IOException {
+    public void aVoidGamesFrameEndsOnTheAskItWasLostIn() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCards("Mountain", 1, p);
         addCardToZone("Boros Charm", p, ZoneType.Hand);
         final Inside inside = new Inside();
         inside.lose = true;
-        final V2Controller c = seat(game, p, inside);
-        final java.io.File file = java.io.File.createTempFile("v2void", ".zst");
-        final List<String> lines = new ArrayList<>();
-        V2Frame.open(file.getPath());
-        V2Frame.tap = new V2Frame.Tap() {
-            @Override
-            public void start(final String gameId) {
-            }
-
-            @Override
-            public void wrote(final byte[] line) {
-                lines.add(new String(line, java.nio.charset.StandardCharsets.UTF_8).trim());
-            }
-
-            @Override
-            public void end() {
-            }
-        };
-        V2Frame.startGame(0, 1L, game, "test");
-        try {
-            final List<SpellAbility> chosen = offeredUnpayableCharm(c);
-            AssertJUnit.assertEquals(1, chosen.size());
-            c.playChosenSpellAbility(chosen.get(0));
-            AssertJUnit.assertEquals(1, inside.inner);
-            AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
-            AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
-            final String lostAsk = lines.get(lines.size() - 1);
-            AssertJUnit.assertTrue("the frame ends on the ask the loss fell in: " + lines,
-                    lostAsk.startsWith("{\"k\":\"dec\"") && lostAsk.contains("chooseModeForAbility"));
-            final int written = lines.size();
-            V2Frame.endGame(game, "crash", "wire_void", List.of(0, 1), -1, 1, 0L);
-            AssertJUnit.assertEquals("nothing but the end is written after it", written + 1, lines.size());
-            int decs = 0;
-            int evs = 0;
-            for (final String l : lines) {
-                decs += l.startsWith("{\"k\":\"dec\"") ? 1 : 0;
-                evs += l.startsWith("{\"k\":\"ev\"") ? 1 : 0;
-            }
-            final String end = lines.get(lines.size() - 1);
-            AssertJUnit.assertTrue(end, end.startsWith("{\"k\":\"end\",\"cause\":\"crash\",\"reason\":\"wire_void\""));
-            AssertJUnit.assertTrue(end, end.contains("\"n\":{\"asks\":" + decs + ","));
-            AssertJUnit.assertTrue(end, end.contains(",\"events\":" + evs + ","));
-            // the loss inside the undone action and the next ask's void are one void (version 6, point 13)
-            final java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"wire_void:[^\"]*\":(\\d+)").matcher(end);
-            int kinds = 0;
-            while (m.find()) {
-                kinds++;
-                AssertJUnit.assertEquals("the void is counted once: " + end, "1", m.group(1));
-            }
-            AssertJUnit.assertEquals("one kind of void: " + end, 1, kinds);
-        } finally {
-            V2Frame.close();
-            V2Frame.tap = null;
-            file.delete();
-            new java.io.File(file.getPath().substring(0, file.getPath().length() - 4) + ".idx.jsonl").delete();
+        final V2Controller c = sit(game, p, inside);
+        frame(game);
+        final List<SpellAbility> chosen = offeredUnpayableCharm(c);
+        AssertJUnit.assertEquals(1, chosen.size());
+        c.playChosenSpellAbility(chosen.get(0));
+        AssertJUnit.assertEquals(1, inside.inner);
+        AssertJUnit.assertNull(c.chooseSpellAbilityToPlay());
+        AssertJUnit.assertEquals("wire_void", game.getAnvilCapReason());
+        final String lostAsk = lines.get(lines.size() - 1);
+        AssertJUnit.assertTrue("the frame ends on the ask the loss fell in: " + lines,
+                lostAsk.startsWith("{\"k\":\"dec\"") && lostAsk.contains("chooseModeForAbility"));
+        final int written = lines.size();
+        V2Frame.endGame(game, "crash", "wire_void", List.of(0, 1), -1, 1, 0L);
+        AssertJUnit.assertEquals("nothing but the end is written after it", written + 1, lines.size());
+        int decs = 0;
+        int evs = 0;
+        for (final String l : lines) {
+            decs += l.startsWith("{\"k\":\"dec\"") ? 1 : 0;
+            evs += l.startsWith("{\"k\":\"ev\"") ? 1 : 0;
         }
+        final String end = lines.get(lines.size() - 1);
+        AssertJUnit.assertTrue(end, end.startsWith("{\"k\":\"end\",\"cause\":\"crash\",\"reason\":\"wire_void\""));
+        AssertJUnit.assertTrue(end, end.contains("\"n\":{\"asks\":" + decs + ","));
+        AssertJUnit.assertTrue(end, end.contains(",\"events\":" + evs + ","));
+        // the loss inside the undone action and the next ask's void are one void (version 6, point 13)
+        final java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"wire_void:[^\"]*\":(\\d+)").matcher(end);
+        int kinds = 0;
+        while (m.find()) {
+            kinds++;
+            AssertJUnit.assertEquals("the void is counted once: " + end, "1", m.group(1));
+        }
+        AssertJUnit.assertEquals("one kind of void: " + end, 1, kinds);
     }
 
     /** Comes to a fault at every priority ask, and answers every other ask with its first option. */
@@ -641,7 +466,7 @@ public class V2ControllerTest extends AITest {
         addCardToZone("Shock", p, ZoneType.Hand);
         final Card bears = addCard("Grizzly Bears", opp);
         final FaultAtPriority answerer = new FaultAtPriority();
-        final V2Controller c = seat(game, p, answerer);
+        final V2Controller c = sit(game, p, answerer);
 
         // The heuristic draws on the game's random numbers and passes some of the time (2 runs in 6 at the pin
         // and at version 5 alike); a pass asks again, as the engine does at the seat's next priority.

@@ -1,10 +1,7 @@
 package forge.ai.anvil;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.testng.AssertJUnit;
 import org.testng.annotations.Test;
@@ -25,36 +22,6 @@ import forge.util.collect.FCollection;
  * the property the design states; a failure is the review's defect reproduced.
  */
 public class V2ReviewCheckBTest extends V2SeatFixture {
-
-    private static final Pattern AK = Pattern.compile("\"ak\":\"([0-9a-f]{16})\"");
-
-    private String ownKey() {
-        for (final String l : lines) {
-            final Matcher m = Pattern.compile("\"face\":\\{\"ak\":\"([0-9a-f]{16})\"").matcher(l);
-            if (m.find()) {
-                return m.group(1);
-            }
-        }
-        return null;
-    }
-
-    /** Every place the face-down spell's own key is written, outside a `face` object. */
-    private List<String> bare(final String own) {
-        final List<String> out = new ArrayList<>();
-        for (final String l : lines) {
-            final Matcher m = AK.matcher(l);
-            while (m.find()) {
-                if (!m.group(1).equals(own)) {
-                    continue;
-                }
-                final String before = l.substring(Math.max(0, m.start() - 8), m.start());
-                if (!"\"face\":{".equals(before)) {
-                    out.add(l);
-                }
-            }
-        }
-        return out;
-    }
 
     /** §4, stack and events: a hand card the other seat was shown, cast face down beside another hand card. The
      *  other seat cannot tell which of the two was cast; the cast event must not name it by its key. */

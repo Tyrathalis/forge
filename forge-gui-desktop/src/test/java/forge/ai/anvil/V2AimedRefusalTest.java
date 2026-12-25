@@ -4,10 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.testng.AssertJUnit;
-import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
-import forge.ai.AITest;
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.player.Player;
@@ -24,43 +22,7 @@ import forge.game.zone.ZoneType;
  * The boards are the ones a review's checker reproduced the defects on: Viscera Seer's sacrifice with a creature
  * to choose, and Grizzly Bears cast from two lands that are not alike.
  */
-public class V2AimedRefusalTest extends AITest {
-
-    /** At priority the option named, elsewhere the first option alone. */
-    private static final class First implements V2Answerer {
-        int asked;
-
-        @Override
-        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
-            asked++;
-            return List.of(a.priority ? 1 : 0);
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[] {0.0};
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
-        public String name() {
-            return "test";
-        }
-
-        @Override
-        public Object save() {
-            return asked;
-        }
-
-        @Override
-        public void restore(final Object saved) {
-            asked = (Integer) saved;
-        }
-    }
+public class V2AimedRefusalTest extends V2SeatFixture {
 
     /** The proof as the driver aims it (ForkUndoMeasure, -Danvil.v2.proof.at): the first callback of the open action
      *  whose name is the aimed one takes the plan, a cancel where the plan is one and the callback reads one, and a
@@ -156,61 +118,10 @@ public class V2AimedRefusalTest extends AITest {
         }
     }
 
-    private final List<String> lines = new ArrayList<>();
-    private java.io.File file;
-
-    private static String state(final Game game) {
-        final StringBuilder sb = new StringBuilder();
-        for (final Player p : game.getPlayers()) {
-            sb.append(p.getName()).append(" life=").append(p.getLife()).append(" pool=")
-                    .append(p.getManaPool().totalMana()).append('\n');
-            for (final ZoneType z : new ZoneType[] { ZoneType.Hand, ZoneType.Library, ZoneType.Battlefield,
-                    ZoneType.Graveyard, ZoneType.Exile }) {
-                sb.append(' ').append(z).append(':');
-                for (final Card c : p.getCardsIn(z)) {
-                    sb.append(' ').append(c.getName()).append('#').append(c.getId()).append(c.isTapped() ? "T" : "");
-                }
-                sb.append('\n');
-            }
-        }
-        sb.append("stack=").append(game.getStack().size()).append(" log=").append(game.getGameLog().size());
-        return sb.toString();
-    }
-
-    private V2Controller seat(final Game game, final Player p) throws java.io.IOException {
-        final V2Controller c = new V2Controller(game, p, p.getLobbyPlayer(), new First());
-        p.dangerouslySetController(c);
-        file = java.io.File.createTempFile("v2aimed", ".zst");
-        lines.clear();
-        V2Frame.open(file.getPath());
-        V2Frame.tap = new V2Frame.Tap() {
-            @Override
-            public void start(final String gameId) {
-            }
-
-            @Override
-            public void wrote(final byte[] line) {
-                lines.add(new String(line, java.nio.charset.StandardCharsets.UTF_8).trim());
-            }
-
-            @Override
-            public void end() {
-            }
-        };
-        V2Frame.startGame(0, 1L, game, "test");
+    private V2Controller seat(final Game game, final Player p) {
+        final V2Controller c = sit(game, p, new First());
+        frame(game);
         return c;
-    }
-
-    @AfterMethod
-    public void shut() {
-        V2Controller.proof = null;
-        V2Frame.close();
-        V2Frame.tap = null;
-        if (file != null) {
-            file.delete();
-            new java.io.File(file.getPath().substring(0, file.getPath().length() - 4) + ".idx.jsonl").delete();
-            file = null;
-        }
     }
 
     /** The first ask of `callback` among the frame's first `upto` lines, as the index of its `dec`, with its `ret`
@@ -253,7 +164,7 @@ public class V2AimedRefusalTest extends AITest {
     }
 
     /** Viscera Seer with a second creature: the sacrifice is a choice, so the cost part puts an ask. */
-    private Aimed seer(final int plan, final int[] creaturesAtLanding) throws java.io.IOException {
+    private Aimed seer(final int plan, final int[] creaturesAtLanding) {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCard("Viscera Seer", p);
@@ -264,15 +175,15 @@ public class V2AimedRefusalTest extends AITest {
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertEquals(1, chosen.size());
         AssertJUnit.assertTrue(String.valueOf(chosen.get(0)), String.valueOf(chosen.get(0)).contains("Scry"));
-        final String before = state(game);
+        final String before = stateAndLog(game);
         AssertJUnit.assertFalse("the refusal undoes the activation", c.playChosenSpellAbility(chosen.get(0)));
-        AssertJUnit.assertEquals("the undo puts the game back", before, state(game));
+        AssertJUnit.assertEquals("the undo puts the game back", before, stateAndLog(game));
         AssertJUnit.assertEquals(2, creatures(p));
         return proof;
     }
 
     /** Grizzly Bears from a Forest and a Mountain: the lands are not alike, so the payment's first ask is a choice. */
-    private Aimed bears(final int plan, final int[] tappedAtLanding) throws java.io.IOException {
+    private Aimed bears(final int plan, final int[] tappedAtLanding) {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCard("Forest", p);
@@ -283,9 +194,9 @@ public class V2AimedRefusalTest extends AITest {
         V2Controller.proof = proof;
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertEquals(1, chosen.size());
-        final String before = state(game);
+        final String before = stateAndLog(game);
         AssertJUnit.assertFalse("the refusal undoes the cast", c.playChosenSpellAbility(chosen.get(0)));
-        AssertJUnit.assertEquals("the undo puts the game back", before, state(game));
+        AssertJUnit.assertEquals("the undo puts the game back", before, stateAndLog(game));
         AssertJUnit.assertEquals(0, tapped(p));
         return proof;
     }
@@ -294,7 +205,7 @@ public class V2AimedRefusalTest extends AITest {
      *  opening, and lands when the engine has taken the seat's answer: the creature is sacrificed. The engine's
      *  next callback is the ability's mana part, which is nothing to pay and the heuristic's to decide. */
     @Test
-    public void aThrowAimedAtACostPartLandsOnceTheEngineHasPaidThePart() throws java.io.IOException {
+    public void aThrowAimedAtACostPartLandsOnceTheEngineHasPaidThePart() {
         final int[] left = {-1};
         final Aimed proof = seer(V2Controller.Proof.THROW, left);
         AssertJUnit.assertEquals("the proof's name meets the part's opening, where a cancel can be read: "
@@ -313,7 +224,7 @@ public class V2AimedRefusalTest extends AITest {
     /** Defects 1 and 3: a cancel aimed at a cost part is the part declined, and it is given once the part's ask is
      *  written and answered. Before the fix the proof's name never met a callback that reads a cancel. */
     @Test
-    public void aCancelAimedAtACostPartLandsAfterItsAskIsAnswered() throws java.io.IOException {
+    public void aCancelAimedAtACostPartLandsAfterItsAskIsAnswered() {
         final int[] left = {-1};
         final Aimed proof = seer(V2Controller.Proof.CANCEL, left);
         AssertJUnit.assertEquals(proof.given.toString(), List.of("cancel " + V2CostAsks.CB), proof.given);
@@ -331,7 +242,7 @@ public class V2AimedRefusalTest extends AITest {
      *  cast stands, so the driver refuses it at its end. No replay follows that path, since the land taps when it is
      *  picked again, and the refusal excludes nothing. */
     @Test
-    public void aCancelThePaymentWentOnFromExcludesNoPrefix() throws java.io.IOException {
+    public void aCancelThePaymentWentOnFromExcludesNoPrefix() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCard("Forest", p);
@@ -357,7 +268,7 @@ public class V2AimedRefusalTest extends AITest {
     /** Defect 1: a cancel aimed at a payment is the payment given up, and it is given after the payment's asks are
      *  written and answered, where it returned before the first of them. */
     @Test
-    public void aCancelAimedAtAPaymentLandsAfterItsSourcesAreAsked() throws java.io.IOException {
+    public void aCancelAimedAtAPaymentLandsAfterItsSourcesAreAsked() {
         final int[] tappedThen = {-1};
         final Aimed proof = bears(V2Controller.Proof.CANCEL, tappedThen);
         AssertJUnit.assertEquals(proof.given.toString(), List.of("cancel " + V2Pay.CB), proof.given);
@@ -374,7 +285,7 @@ public class V2AimedRefusalTest extends AITest {
     /** Defect 2: a throw aimed at a payment lands at the payment's next ask, when the source the seat chose is
      *  tapped, where it landed between the answer and the tap. */
     @Test
-    public void aThrowAimedAtAPaymentLandsOnceTheChosenSourceIsTapped() throws java.io.IOException {
+    public void aThrowAimedAtAPaymentLandsOnceTheChosenSourceIsTapped() {
         final int[] tappedThen = {-1};
         final Aimed proof = bears(V2Controller.Proof.THROW, tappedThen);
         AssertJUnit.assertEquals(proof.given.toString(), List.of("throw " + V2Pay.CB), proof.given);
@@ -391,7 +302,7 @@ public class V2AimedRefusalTest extends AITest {
     /** A throw whose answer is the last thing the action asks lands at the action's end, with the cost paid and
      *  the spell on the stack: Llanowar Elves from one Forest, whose one source ask is forced and still written. */
     @Test
-    public void aThrowAfterTheLastAnswerLandsAtTheActionsEnd() throws java.io.IOException {
+    public void aThrowAfterTheLastAnswerLandsAtTheActionsEnd() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCard("Forest", p);
@@ -405,9 +316,9 @@ public class V2AimedRefusalTest extends AITest {
         V2Controller.proof = proof;
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertEquals(1, chosen.size());
-        final String before = state(game);
+        final String before = stateAndLog(game);
         AssertJUnit.assertFalse(c.playChosenSpellAbility(chosen.get(0)));
-        AssertJUnit.assertEquals(before, state(game));
+        AssertJUnit.assertEquals(before, stateAndLog(game));
         AssertJUnit.assertEquals(proof.landed.toString(), List.of("throw " + V2Pay.CB + " | " + V2Pay.CB
                 + " | the action's end"), proof.landed);
         AssertJUnit.assertEquals("the Forest was tapped", 1, then[0]);
@@ -421,7 +332,7 @@ public class V2AimedRefusalTest extends AITest {
      *  choice and no ask. A throw planned there lands at the step's end, and the proof is told that no ask came
      *  before it, so the report counts it apart from the refusals that followed an answer. */
     @Test
-    public void aThrowAtACostPartThatPutsNoAskIsRecordedAsFollowingNone() throws java.io.IOException {
+    public void aThrowAtACostPartThatPutsNoAskIsRecordedAsFollowingNone() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCard("Sakura-Tribe Elder", p);
@@ -431,9 +342,9 @@ public class V2AimedRefusalTest extends AITest {
         V2Controller.proof = proof;
         final List<SpellAbility> chosen = c.chooseSpellAbilityToPlay();
         AssertJUnit.assertEquals(1, chosen.size());
-        final String before = state(game);
+        final String before = stateAndLog(game);
         AssertJUnit.assertFalse(c.playChosenSpellAbility(chosen.get(0)));
-        AssertJUnit.assertEquals(before, state(game));
+        AssertJUnit.assertEquals(before, stateAndLog(game));
         AssertJUnit.assertEquals(proof.landed.toString(), List.of("throw " + V2CostAsks.CB + " | null | the step's end"),
                 proof.landed);
         AssertJUnit.assertEquals("no ask of the cost part is in the frame: " + lines, -1,
@@ -444,7 +355,7 @@ public class V2AimedRefusalTest extends AITest {
      *  nothing, a tap or a sacrifice of the card itself, and a plan spent there follows no answer. Sakura-Tribe
      *  Elder's own sacrifice is passed over, the activation stands, and the proof is told and asked again. */
     @Test
-    public void anAimedPlanIsNotSpentOnAStepThatPutsNoAsk() throws java.io.IOException {
+    public void anAimedPlanIsNotSpentOnAStepThatPutsNoAsk() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCard("Sakura-Tribe Elder", p);

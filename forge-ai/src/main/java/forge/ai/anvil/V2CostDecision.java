@@ -104,19 +104,19 @@ class V2CostDecision extends CostDecisionMakerBase {
 
     // The asks
 
-    /** A part's name in a step: the class the engine's visitor reads it as, which for a part the visitor has no
-     *  visit of its own for is the class it extends (teamwork is a tap of creatures, waterbending a mana part). */
     /** Says that the next visit is of a new part, and hands this back for the visit. */
     V2CostDecision part() {
         chooser.part();
         return this;
     }
 
+    /** A part's name in a step: the class the engine's visitor reads it as, which for a part the visitor has no
+     *  visit of its own for is the class it extends (teamwork is a tap of creatures, waterbending a mana part). */
     static String name(final CostPart cost) {
-        if (cost instanceof forge.game.cost.CostTeamwork) {
+        if (cost instanceof CostTeamwork) {
             return "CostTapType";
         }
-        if (cost instanceof forge.game.cost.CostWaterbend) {
+        if (cost instanceof CostWaterbend) {
             return "CostPartMana";
         }
         return cost.getClass().getSimpleName();
@@ -742,8 +742,7 @@ class V2CostDecision extends CostDecisionMakerBase {
         final CardCollection exile = CardLists.filter(player.getCardsIn(ZoneType.Graveyard),
                 CardPredicates.canExiledBy(ability, isEffect()));
         if (!food.isEmpty() && exile.size() >= 3) {
-            // both ways are open: a Food to sacrifice, or none for three cards of the graveyard (interface version 7,
-            // point 15)
+            // both ways are open: a Food to sacrifice, or none for three cards of the graveyard
             final List<Card> chosen = select(cost, "food", food, 0, 1, !mandatory);
             if (chosen == null) {
                 return null;

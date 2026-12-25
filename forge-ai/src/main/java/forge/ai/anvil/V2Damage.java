@@ -10,10 +10,9 @@ import forge.game.GameEntity;
 import forge.game.card.Card;
 import forge.game.card.CardCollectionView;
 import forge.game.keyword.Keyword;
-import forge.game.player.Player;
 
 /**
- * The model's seat divides combat damage as a person does (v2 interface, version 5, point 19): one number ask for
+ * The model's seat divides combat damage as a person does (Anvil's docs/design/v2-interface.md): one number ask for
  * each recipient but the last, whose ranges are the rules a person's dialog enforces (forge-gui's
  * {@code VAssignCombatDamage}). The last recipient takes what is left, so every answer is a legal division.
  *
@@ -119,9 +118,7 @@ final class V2Damage {
         final V2Ask a = V2Ask.number(CB, lo, hi);
         a.step = "amount";
         a.host = attacker;
-        a.subj = to != null ? "{\"e\":" + to.getId() + "}"
-                : defender instanceof Player ? "{\"pi\":" + asks.seat((Player) defender) + "}"
-                : defender instanceof Card ? "{\"e\":" + ((Card) defender).getId() + "}" : null;
+        a.subj = asks.ref(to != null ? to : defender);
         return a;
     }
 
@@ -138,7 +135,7 @@ final class V2Damage {
                 return walk(attacker, blockers, damage, defender, overrideOrder,
                         (to, lo, hi) -> hi <= lo ? lo : asks.stepNumber(ask(asks, attacker, to, defender, lo, hi)));
             } catch (V2Asks.StepFault e) {
-                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                asks.redo(call, e.reason());
                 return V2Pay.fault(asks, CB, e, stock);
             }
         }

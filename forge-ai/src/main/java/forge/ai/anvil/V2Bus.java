@@ -14,13 +14,13 @@ import java.util.SortedSet;
 
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableMap;
-
 import com.google.common.collect.Multimap;
 import com.google.common.eventbus.Subscribe;
 
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.card.CardView;
+import forge.game.card.CounterType;
 import forge.game.event.GameEvent;
 import forge.game.event.GameEventCardChangeZone;
 import forge.game.event.GameEventGameStarted;
@@ -48,12 +48,10 @@ import forge.game.zone.ZoneView;
  * and its seat. The bus dispatches on the posting thread, so an event's place
  * among the asks is exact.
  *
- * <p>A collection the game gives no order is written in the order of the
- * frame's own ids (interface version 5, point 9; Anvil's registry O-173): a
- * seat before a card, seats by their number and cards by their id. The engine
- * holds such a collection in a hash table, whose order follows ids that count
- * up over a worker's life, so that written as it stood one game was two
- * frames. A list the game orders is written as it stands ({@link #ordered}).
+ * <p>A collection the game gives no order is written in the order of the frame's own ids (O-173): a seat before a card,
+ * seats by their number and cards by their id. The engine holds such a collection in a hash table, whose order follows
+ * ids that count up over a worker's life, so that written as it stood one game was two frames. A list the game orders
+ * is written as it stands ({@link #ordered}).
  */
 final class V2Bus {
     /** events.yaml, store: false. */
@@ -133,7 +131,7 @@ final class V2Bus {
                 }
             }
             if (ev instanceof GameEventSpellAbilityCast) {
-                // what was cast, by the stack entry's own writer (interface version 7, point 2)
+                // what was cast, by the stack entry's own writer
                 SpellAbility sa = find(((GameEventSpellAbilityCast) ev).sa());
                 if (sa != null) {
                     V2Stack.parts(g, pe.f, sa, true);
@@ -329,8 +327,8 @@ final class V2Bus {
             members(f, members, set || !ordered(v));
         } else if (v instanceof Collection) {
             f.add("[]");
-        } else if (v instanceof forge.game.card.CounterType) {
-            f.add(Obs.q(((forge.game.card.CounterType) v).getName()));
+        } else if (v instanceof CounterType) {
+            f.add(Obs.q(((CounterType) v).getName()));
         } else {
             // an engine object with no rule: its class only, never its text
             f.add("{\"o\":" + Obs.q(v.getClass().getSimpleName()) + "}");

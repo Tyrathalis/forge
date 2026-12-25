@@ -15,7 +15,7 @@ import forge.game.spellability.SpellAbility;
 class V2Costs extends CostDecisionMakerBase {
     private final V2Controller seat;
     private final CostDecisionMakerBase stock;
-    /** The seat's own decisions, as asks (interface version 5, point 17); null: every part is the heuristic's. */
+    /** The seat's own decisions, as asks; null: every part is the heuristic's. */
     private final CostDecisionMakerBase mine;
 
     V2Costs(V2Controller seat, Player player, boolean effect, SpellAbility ability, Card source,
@@ -26,16 +26,16 @@ class V2Costs extends CostDecisionMakerBase {
         this.mine = mine;
     }
 
-    /** A person's parts are paid as each is decided, and the seat's are a person's. A cost tested beneath a
-     *  listing is the heuristic's whole. */
     /** The seat's own decision maker, told that a new part begins. */
-    private forge.game.cost.CostDecisionMakerBase mine() {
+    private CostDecisionMakerBase mine() {
         if (mine instanceof V2CostDecision) {
             ((V2CostDecision) mine).part();
         }
         return mine;
     }
 
+    /** A person's parts are paid as each is decided, and the seat's are a person's. A cost tested beneath a
+     *  listing is the heuristic's whole. */
     @Override
     public boolean paysRightAfterDecision() {
         return mine != null && seat.asksCosts() ? mine.paysRightAfterDecision() : stock.paysRightAfterDecision();

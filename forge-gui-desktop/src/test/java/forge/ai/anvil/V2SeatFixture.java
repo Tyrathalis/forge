@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -87,18 +88,85 @@ abstract class V2SeatFixture extends AITest {
         }
     }
 
+    /** An answerer that answers nothing: a fault with a reason, or a server that is lost. The others extend it. */
+    static class Silent implements V2Answerer {
+        String fault;
+        String lost;
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            return null;
+        }
+
+        @Override
+        public String fault() {
+            return fault;
+        }
+
+        @Override
+        public String lost() {
+            return lost;
+        }
+
+        @Override
+        public double[] logp() {
+            return new double[] {0.0};
+        }
+
+        @Override
+        public String by() {
+            return "model";
+        }
+
+        @Override
+        public String name() {
+            return "test";
+        }
+
+        @Override
+        public Object save() {
+            return null;
+        }
+
+        @Override
+        public void restore(final Object saved) {
+        }
+    }
+
+    /** At priority the option at `pick` (the first after the pass, or the one a test names), elsewhere the first
+     *  option alone. */
+    static final class First extends Silent {
+        int asked;
+        int pick = 1;
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            asked++;
+            return List.of(a.priority ? pick : 0);
+        }
+
+        @Override
+        public Object save() {
+            return asked;
+        }
+
+        @Override
+        public void restore(final Object saved) {
+            asked = (Integer) saved;
+        }
+    }
+
     /**
      * Answers by rule. At a priority ask it plays the next of `plays` (a text one option holds) when that option
      * is offered, and passes otherwise. Any other ask goes to the rules in order, and the first that answers is
      * taken; with none, the least answer of the ask's form: the lowest number, the first `min` options, the first
      * option (which is `no` of a yes or no).
      */
-    static final class Script implements V2Answerer {
+    static final class Script extends Silent {
         final List<Seen> seen = new ArrayList<>();
         final List<Function<V2Ask, List<Integer>>> rules = new ArrayList<>();
-        final Deque<java.util.function.Predicate<String>> plays = new ArrayDeque<>();
+        final Deque<Predicate<String>> plays = new ArrayDeque<>();
         String faultWhy = "model_error";
-        private String fault;
 
         /** Plays, at the seat's next priority asks in turn, the option whose source is this card. */
         Script play(final Card host) {
@@ -188,32 +256,8 @@ abstract class V2SeatFixture extends AITest {
         }
 
         @Override
-        public String fault() {
-            return fault;
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[] {0.0};
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
         public String name() {
             return "script";
-        }
-
-        @Override
-        public Object save() {
-            return null;
-        }
-
-        @Override
-        public void restore(final Object saved) {
         }
     }
 
@@ -271,10 +315,38 @@ abstract class V2SeatFixture extends AITest {
         return c;
     }
 
+    /** The static abilities and triggers of a board set up by hand are the board's. */
+    static void settle(final Game game) {
+        game.getAction().checkStaticAbilities();
+        game.getTriggerHandler().resetActiveTriggers();
+    }
+
+    /** The seat's first option of a card that is not a land play. */
+    static V2Opt.Built option(final Game game, final Player p, final Card host) {
+        return option(game, p, host, null);
+    }
+
+    /** The first such option that `which` takes (null: any). */
+    static V2Opt.Built option(final Game game, final Player p, final Card host, final Predicate<V2Opt.Built> which) {
+        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
+            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility() && (which == null || which.test(b))) {
+                return b;
+            }
+        }
+        throw new AssertionError("no such option of " + host + " passes the engine's play test");
+    }
+
     /** A creature put in play by hand as one that has been there since the turn began. */
     protected Card ready(final String name, final Player p) {
         final Card c = addCard(name, p);
         c.setSickness(false);
+        return c;
+    }
+
+    /** The same, untapped whatever the card's own entry says. */
+    protected Card untapped(final String name, final Player p) {
+        final Card c = ready(name, p);
+        c.setTapped(false);
         return c;
     }
 
@@ -307,6 +379,11 @@ abstract class V2SeatFixture extends AITest {
         }
         sb.append("stack=").append(game.getStack().size());
         return sb.toString();
+    }
+
+    /** The same, with the length of the game's log. */
+    static String stateAndLog(final Game game) {
+        return state(game) + " log=" + game.getGameLog().size();
     }
 
     static long tapped(final Player p, final String name) {
@@ -400,28 +477,7 @@ abstract class V2SeatFixture extends AITest {
             final String head = o < 0 ? line : line.substring(0, o);
             String tail = line;
             if (o >= 0) {
-                int depth = 0;
-                int i = o + 8;
-                boolean str = false;
-                for (; i < line.length(); i++) {
-                    final char ch = line.charAt(i);
-                    if (str) {
-                        if (ch == '\\') {
-                            i++;
-                        } else if (ch == '"') {
-                            str = false;
-                        }
-                    } else if (ch == '"') {
-                        str = true;
-                    } else if (ch == '[' || ch == '{') {
-                        depth++;
-                    } else if (ch == ']' || ch == '}') {
-                        if (--depth == 0) {
-                            break;
-                        }
-                    }
-                }
-                tail = line.substring(Math.min(line.length(), i + 1));
+                tail = line.substring(o + 8 + balanced(line, o + 8).length());
             }
             s = Long.parseLong(num(head, "s"));
             cb = str(head, "cb");
@@ -451,6 +507,72 @@ abstract class V2SeatFixture extends AITest {
         public String toString() {
             return line;
         }
+    }
+
+    /** The JSON object or list that begins at `at`, to the bracket that closes it (those inside strings skipped). */
+    static String balanced(final String text, final int at) {
+        int depth = 0;
+        boolean str = false;
+        for (int i = at; i < text.length(); i++) {
+            final char ch = text.charAt(i);
+            if (str) {
+                if (ch == '\\') {
+                    i++;
+                } else if (ch == '"') {
+                    str = false;
+                }
+            } else if (ch == '"') {
+                str = true;
+            } else if (ch == '[' || ch == '{') {
+                depth++;
+            } else if ((ch == ']' || ch == '}') && --depth == 0) {
+                return text.substring(at, i + 1);
+            }
+        }
+        throw new AssertionError("no end of the value at " + at + " of " + text);
+    }
+
+    /** The JSON value of the first field of this name. */
+    static String field(final String text, final String key) {
+        final int at = text.indexOf("\"" + key + "\":");
+        AssertJUnit.assertTrue(key + " is in " + text, at >= 0);
+        final int from = at + key.length() + 3;
+        if (text.charAt(from) == '{' || text.charAt(from) == '[') {
+            return balanced(text, from);
+        }
+        final Matcher m = Pattern.compile("[,}\\]]").matcher(text);
+        AssertJUnit.assertTrue(text, m.find(from));
+        return text.substring(from, m.start());
+    }
+
+    /** The first object of a record that begins with this card's id. */
+    static String entity(final String rec, final Card c) {
+        final int at = rec.indexOf("{\"e\":" + c.getId() + ",");
+        AssertJUnit.assertTrue("card " + c + " is in " + rec, at >= 0);
+        return balanced(rec, at);
+    }
+
+    /** The ability key a face-down spell's stack entry holds in its `face`: the spell's own. */
+    protected String ownKey() {
+        for (final String l : lines) {
+            final Matcher m = Pattern.compile("\"face\":\\{\"ak\":\"([0-9a-f]{16})\"").matcher(l);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return null;
+    }
+
+    /** The records that write the key `own` outside a `face` object, once for each place. */
+    protected List<String> bare(final String own) {
+        final List<String> out = new ArrayList<>();
+        for (final String l : lines) {
+            final Matcher m = Pattern.compile("(?<!\"face\":\\{)\"ak\":\"" + own + "\"").matcher(l);
+            while (m.find()) {
+                out.add(l);
+            }
+        }
+        return out;
     }
 
     static String num(final String text, final String field) {

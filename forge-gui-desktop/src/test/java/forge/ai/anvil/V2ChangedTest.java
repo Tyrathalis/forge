@@ -26,23 +26,6 @@ public class V2ChangedTest extends V2SeatFixture {
         return d.get(d.size() - 1);
     }
 
-    /** The entity of card `c` in an observation, braces matched. */
-    static String entity(final String dec, final Card c) {
-        final String head = "{\"e\":" + c.getId() + ",";
-        final int at = dec.indexOf(head);
-        AssertJUnit.assertTrue("card " + c + " is in " + dec, at >= 0);
-        int depth = 0;
-        for (int i = at; i < dec.length(); i++) {
-            final char ch = dec.charAt(i);
-            if (ch == '{') {
-                depth++;
-            } else if (ch == '}' && --depth == 0) {
-                return dec.substring(at, i + 1);
-            }
-        }
-        throw new AssertionError(dec);
-    }
-
     @Test
     public void aCardThatIsItsPrintedSelfIsWrittenWithoutCharacteristics() {
         final Game game = initAndCreateGame();

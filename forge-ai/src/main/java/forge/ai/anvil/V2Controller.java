@@ -1,42 +1,71 @@
 package forge.ai.anvil;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+import com.google.common.collect.ListMultimap;
 import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.Pair;
+
+import forge.LobbyPlayer;
+import forge.ai.AiController;
+import forge.ai.ComputerUtilMana;
+import forge.ai.PlayerControllerAi;
 import forge.card.ColorSet;
+import forge.card.ICardFace;
+import forge.card.MagicColor;
+import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
+import forge.game.Game;
+import forge.game.GameEndReason;
 import forge.game.GameEntity;
 import forge.game.GameObject;
+import forge.game.ability.AbilityUtils;
+import forge.game.ability.ApiType;
+import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.card.CardView;
 import forge.game.card.CounterType;
 import forge.game.combat.Combat;
 import forge.game.cost.Cost;
+import forge.game.cost.CostAdjustment;
+import forge.game.cost.CostDecisionMakerBase;
+import forge.game.cost.CostPart;
+import forge.game.cost.CostPartMana;
+import forge.game.cost.CostPartWithList;
+import forge.game.cost.PaymentDecision;
 import forge.game.keyword.KeywordInterface;
+import forge.game.mana.Mana;
+import forge.game.mana.ManaConversionMatrix;
+import forge.game.mana.ManaCostBeingPaid;
 import forge.game.player.DelayedReveal;
+import forge.game.player.PlaySpellAbility;
+import forge.game.player.Player;
 import forge.game.player.PlayerActionConfirmMode;
 import forge.game.player.PlayerView;
 import forge.game.replacement.ReplacementEffect;
 import forge.game.spellability.AbilitySub;
+import forge.game.spellability.OptionalCostValue;
+import forge.game.spellability.SpellAbility;
+import forge.game.spellability.SpellAbilityStackInstance;
+import forge.game.spellability.TargetChoices;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.WrappedAbility;
 import forge.game.zone.ZoneType;
+import forge.util.ITriggerEvent;
+import forge.util.MyRandom;
 import forge.util.collect.FCollectionView;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.function.Supplier;
-
-import forge.LobbyPlayer;
-import forge.ai.PlayerControllerAi;
-import forge.game.Game;
-import forge.game.GameEndReason;
-import forge.game.card.Card;
-import forge.game.player.PlaySpellAbility;
-import forge.game.player.Player;
-import forge.game.spellability.OptionalCostValue;
-import forge.game.spellability.SpellAbility;
 
 /**
  * v2's controller: the seat the model plays (Anvil docs/design/v2-contracts.md, 2.2 and 2.7). It stands beside the
@@ -44,19 +73,19 @@ import forge.game.spellability.SpellAbility;
  * person's, and a cast goes through the engine's own procedure (PlaySpellAbility), never the heuristic's. The
  * heuristic is reached in one place, {@link #stock}, and every call through it is counted by callback.
  *
- * An action commits whole or is undone whole (2.2.10). The mark is taken on entry to
- * {@link #playChosenSpellAbility}, the one callback that plays an action a priority ask opened. A refusal comes
- * back to that callback by one of two roads: the engine's procedure returns false after its own partial
- * rollback, or a callback below throws {@link Refused} (or anything else) and the engine's frames unwind. Either
- * way everything the engine ran beneath the mark has returned before the undo, the undo puts the game back as
- * it was at the mark, and the callback answers false. The engine's loop then asks the seat again, and the
- * option stays open less its failed prefix (interface version 6, point 1; {@link V2Excl}): the asks the same
- * answers reach carry the excluded answers in `out`. The option closes for the window where no continuation is
+ * An action commits whole or is undone whole (2.2.10). The mark is taken on entry to {@link #playChosenSpellAbility},
+ * the one callback that plays an action a priority ask opened. A refusal comes back to that callback by one of two
+ * roads: the engine's procedure returns false after its own partial rollback, or a callback below throws {@link
+ * Refused} (or anything else) and the engine's frames unwind. Either way everything the engine ran beneath the mark has
+ * returned before the undo, the undo puts the game back as it was at the mark, and the callback answers false. The
+ * engine's loop then asks the seat again, and the option stays open less its failed prefix ({@link V2Excl}): the asks
+ * the same answers reach carry the excluded answers in `out`. The option closes for the window where no continuation is
  * left, or at its third refused prefix, which is a truncation the priority asks after it name.
  *
  * What this class answers itself is the priority ask and the two choices the engine's procedure makes again of
  * an option that already carries them (the alternative additional cost and the optional costs). Every other
- * callback is V2Base's, answered by the heuristic under a coverage count, until it is built here.
+ * decision is put as an ask ({@link V2Asks}). A callback this class does not override is V2Base's, answered by the
+ * heuristic and counted ({@link #kind}).
  */
 public class V2Controller extends V2Base {
     /** A callback's way to refuse the action it is part of: unwinds the engine to the mark's holder. */
@@ -110,12 +139,12 @@ public class V2Controller extends V2Base {
         default void passed(Game g, String callback) {
         }
 
-        /** A planned refusal at a callback of the seat's own lands (interface version 6, point 13). `mode` is THROW
-         *  or CANCEL and `callback` is where it was planned. `answered` is the callback of the ask the seat
-         *  answered before it landed, the first since it was planned; null where the step put no ask. `at` is
-         *  where it landed. A throw that follows an answer lands when the game has gone on from that answer: at the
-         *  next callback the action reaches, by its name, or at "the action's end" where it reaches none. A cancel
-         *  is the step's own result and lands at "the step's end", as does a throw at a step that put no ask. */
+        /** A planned refusal at a callback of the seat's own lands. `mode` is THROW or CANCEL and `callback` is where
+         *  it was planned. `answered` is the callback of the ask the seat answered before it landed, the first since it
+         *  was planned; null where the step put no ask. `at` is where it landed. A throw that follows an answer lands
+         *  when the game has gone on from that answer: at the next callback the action reaches, by its name, or at "the
+         *  action's end" where it reaches none. A cancel is the step's own result and lands at "the step's end", as
+         *  does a throw at a step that put no ask. */
         default void landed(Game g, int mode, String callback, String answered, String at) {
         }
 
@@ -128,8 +157,8 @@ public class V2Controller extends V2Base {
          *  never the play that was undone. */
         void undone(Game g, Player p, String option, String why, boolean injected, boolean clean);
 
-        /** The refusal just undone, as the option's failed prefixes hold it (interface version 6, point 1): what an
-         *  oracle run hands back through {@link #skipped} for the same attempt. */
+        /** The refusal just undone, as the option's failed prefixes hold it: what an oracle run hands back through
+         *  {@link #skipped} for the same attempt. */
         default void refusal(String option, String refusal) {
         }
 
@@ -142,18 +171,18 @@ public class V2Controller extends V2Base {
         void committed(Game g, Player p);
 
         /**
-         * The proof's record of where a planned refusal landed (interface version 6, point 13; registry O-192), as the
-         * keys of its `at` lines; scripts/b1_ctl_proof_report.py reads them. A refusal the controller reported
-         * ({@code landed}) was planned at a step of the seat's own or at an ask of it:
+         * The proof's record of where a planned refusal landed (O-192), as the keys of its `at` lines;
+         * scripts/b1_ctl_proof_report.py reads them. A refusal the controller reported ({@code landed}) was planned at
+         * a step of the seat's own or at an ask of it:
          * "after CB" is a throw that followed the seat's answer to an ask of CB and landed when the game had gone on
          * from it, with "landed at NAME" the callback it landed at or "landed at the action's end";
          * "cancel after CB" is a cancel given at the end of a step whose ask of CB was written and answered;
          * "no ask before throw CB" and "no ask before cancel CB" are those at a step of CB that put no ask.
          * A refusal the controller did not report was thrown or returned at a callback the heuristic answers.
          */
-        static java.util.List<String> landing(final int mode, final String planned, final boolean landed, final String after,
+        static List<String> landing(final int mode, final String planned, final boolean landed, final String after,
                 final String at) {
-            final java.util.List<String> keys = new java.util.ArrayList<>();
+            final List<String> keys = new ArrayList<>();
             if (!landed) {
                 return keys;
             }
@@ -173,7 +202,7 @@ public class V2Controller extends V2Base {
     public static volatile Proof proof;
 
     /** The callbacks the engine's procedure reads a cancel from, and the value that says it. */
-    private static final java.util.Map<String, Object> CANCEL = new java.util.HashMap<>();
+    private static final Map<String, Object> CANCEL = new HashMap<>();
     static {
         CANCEL.put("chooseTargetsFor", Boolean.FALSE);
         CANCEL.put("payManaCost", Boolean.FALSE);
@@ -191,30 +220,32 @@ public class V2Controller extends V2Base {
     private final PlayerControllerAi ai;
     private final V2Answerer answerer;
     /** The asks, built where a recorded seat's are (V2Asks); here the answerer answers each. */
-    private final V2Asks asks;
+    final V2Asks asks;
     /** The seat's draws of the share of asks at fixed stops that are put all the same (contracts 2.10). */
     private final V2Stops.Share share;
-    private int stockDepth;
+    int stockDepth;
+    /** Where the undo point's proof injects a refusal at the seat's own asks and steps. */
+    final V2Inject inject = new V2Inject(this);
+    /** The audit of the seat's listing and bounds. */
+    final V2Audit audit = new V2Audit(this);
 
     /** The option the last priority answer chose, until it is played. */
     private V2Opt.Built pending;
     /** The action being played under a mark. */
-    private V2Opt.Built open;
+    V2Opt.Built open;
     /** How far the engine's procedure is into the two choices the option carries: 0 before it has asked for
      *  the ability, 1 before it has asked for the optional costs, 2 past both. */
     private int opening;
-    private int calls;
-    private boolean injected;
     /** The last callback the heuristic answered inside the open action, for the reason of a refusal. */
-    private String last;
-    /** The options closed for the window, by option identity: every continuation excluded, or closed whole at the
-     *  third refused prefix (interface version 6, point 1). */
+    String last;
+    /** The options closed for the window, by option identity: every continuation excluded, or closed whole at the third
+     *  refused prefix. */
     private final Set<String> closed = new HashSet<>();
     /** Of {@link #closed}, those closed short of the soundness rule: a priority ask names them in its `trunc`. */
     private final Set<String> truncated = new HashSet<>();
     /** The failed prefixes of each option refused in the window, by option identity. */
-    private final java.util.Map<String, V2Excl> excl = new java.util.HashMap<>();
-    /** The refused prefixes after which an option closes whole for the window (the user, 12-20). */
+    private final Map<String, V2Excl> excl = new HashMap<>();
+    /** The refused prefixes after which an option closes whole for the window. */
     static final int CLOSE_AFTER = Integer.getInteger("anvil.v2.refusals", 3);
     private boolean again;
     /** The last listing, the observation taken with it, and the game's stamp after it. */
@@ -236,178 +267,8 @@ public class V2Controller extends V2Base {
         this.ai = new CensusPlayerController(game, p, lp);
         this.answerer = answerer;
         this.asks = new V2Asks(this, answerer);
-        this.asks.before = this::atAsk;
-        this.asks.after = this::injectAfterAsk;
-    }
-
-    /** An ask of the seat's own is put inside the open action: what a refusal of it is counted after. A throw of
-     *  the proof's that waits on an answer lands here, at the next ask the action reaches. */
-    private void atAsk(String callback, boolean choice) {
-        if (open != null && stockDepth == 0) {
-            landWaiting(callback, true);
-            last = callback;
-        }
-    }
-
-    /** The undo point's proof injects at the seat's own asks inside an open action as it does at the heuristic's
-     *  callbacks (O-167): a throw there unwinds the engine's procedure from inside a step the model answers. It
-     *  is planned once the ask is written and answered and lands when the game has gone on from the answer
-     *  (interface version 6, point 13; registry O-192): at the first callback the action reaches once the answer
-     *  is applied ({@link #landWaiting}), or at the action's end. A throw inside the ask's own put came before
-     *  the engine had the answer, so the undo was read with nothing of the step applied. A refusal planned at the callback that opens the step
-     *  ({@link #step}) takes its answer here, at the step's first ask. An ask has no cancel of its own to
-     *  inject. */
-    private void injectAfterAsk(String callback, boolean choice) {
-        Proof pr = proof;
-        if (pr == null || open == null || stockDepth != 0 || V2Probe.on()) {
-            return;
-        }
-        if (armed != null) {
-            if (answered == null) {
-                answered(callback);
-            }
-            return;
-        }
-        if (choice && !injected && (pr.inject(getGame(), ++calls, callback, false) & ~Proof.ASKED) == Proof.THROW) {
-            injected = true;
-            armed = callback;
-            armedMode = Proof.THROW;
-            armedStep = 0;
-            answered(callback);
-        }
-    }
-
-    /** The waiting refusal has its answer: the ask of `callback`, taken in the innermost open step. */
-    private void answered(String callback) {
-        answered = callback;
-        answeredIn = steps;
-        answeredBetween = between;
-    }
-
-    /** A refusal the proof planned that has not landed: the callback it was planned at; null when none waits. */
-    private String armed;
-    /** Its kind, Proof.THROW or Proof.CANCEL. */
-    private int armedMode;
-    /** The step it was planned at the opening of, by its depth; 0 where it was planned at an ask. */
-    private int armedStep;
-    /** Whether it was planned for a step that puts an ask alone (Proof.ASKED). */
-    private boolean armedIfAsked;
-    /** The callback of the first ask the seat answered since it was planned; null while there is none. */
-    private String answered;
-    /** The depth of the step that answer was taken in, while that step is open; 0 once it has ended, and where
-     *  the ask was put in no step. */
-    private int answeredIn;
-    /** Whether that step applies each answer before its next ask. */
-    private boolean answeredBetween;
-    /** The steps of the seat's own that are open inside the action, counted while the proof is on. */
-    private int steps;
-    /** Whether the innermost open step applies each answer before it puts its next ask: a payment plays the
-     *  source the seat chose before it asks for the next. A cost part or a targeting node gives its answers to the
-     *  engine when the step ends. */
-    private boolean between;
-
-    /** The waiting throw lands at `at`. */
-    private void land(String at) {
-        String planned = armed;
-        String after = answered;
-        armed = null;
-        answered = null;
-        Proof pr = proof;
-        if (pr != null) {
-            pr.landed(getGame(), Proof.THROW, planned, after, at);
-        }
-        asks.injected();
-        throw new Refused("injected throw at " + planned + (after == null ? " at the step's end, which put no ask"
-                : " after the answer to " + after + ", landed at " + at));
-    }
-
-    /**
-     * A callback the open action reaches, an ask of the seat's own (`ask`) or another: a throw that waits on an
-     * answer it has lands now where the answer is applied. It is applied once the step it was taken in has ended,
-     * since the engine acts on a step's result when the step returns (a cost part is paid, a target is set). Inside
-     * that step it is applied at the step's own next ask where the step applies answers between its asks (a
-     * payment's next source ask follows the play of the source chosen). A callback beneath that step is part of
-     * applying the answer (the cost of the mana ability a payment plays) and the throw waits past it. An ask put in
-     * no step is the engine's own, and the next callback follows it.
-     */
-    private void landWaiting(String callback, boolean ask) {
-        if (armed == null || armedMode != Proof.THROW || answered == null || open == null || stockDepth != 0
-                || V2Probe.on()) {
-            return;
-        }
-        if (answeredIn == 0 || (ask && answeredBetween && steps == answeredIn)) {
-            land(callback);
-        }
-    }
-
-    /**
-     * A step of the seat's own that the engine reads a cancel from (a cost part declined, no number announced, no
-     * target chosen, a payment given up), with the proof's injection at it (interface version 6, point 13). The
-     * proof is given `callback`, the name the step's asks are filed under, so that the name it aims at an ask by
-     * meets the step's opening, where a cancel can be planned as well as a throw. A cancel is `cancel` given in
-     * place of the step's result at the step's end, so the step's asks are written and answered before it. A throw
-     * waits for the step's first answered ask and lands once that answer is applied ({@link #landWaiting}); where
-     * the step puts no ask it lands at the step's end, or is passed over where the proof planned it for a step that
-     * asks (Proof.ASKED). `name` is what a refusal of the step is counted after, and
-     * `applies` says whether the step applies each answer before its next ask.
-     */
-    private <T> T step(String name, String callback, T cancel, boolean applies, Supplier<T> body) {
-        if (open != null && stockDepth == 0) {
-            landWaiting(name, false);
-            last = name;
-        }
-        Proof pr = proof;
-        if (pr == null || open == null || stockDepth != 0 || V2Probe.on()) {
-            return body.get();
-        }
-        final int mine = ++steps;
-        if (!injected) {
-            final int planned = pr.inject(getGame(), ++calls, callback, true);
-            final int mode = planned & ~Proof.ASKED;
-            if (mode == Proof.THROW || mode == Proof.CANCEL) {
-                injected = true;
-                armed = callback;
-                armedMode = mode;
-                armedStep = mine;
-                armedIfAsked = (planned & Proof.ASKED) != 0;
-                answered = null;
-            }
-        }
-        final boolean outer = between;
-        between = applies;
-        T result;
-        try {
-            result = body.get();
-        } finally {
-            steps = mine - 1;
-            between = outer;
-            if (answeredIn == mine) {
-                answeredIn = 0;     // the step the answer was taken in has ended
-            }
-        }
-        if (armed == null || armedStep != mine || open == null) {
-            return result;
-        }
-        if (answered == null && armedIfAsked) {
-            // planned for a step that asks, and this one asked nothing: the plan goes on to the next callback
-            armed = null;
-            injected = false;
-            pr.passed(getGame(), callback);
-            return result;
-        }
-        if (armedMode == Proof.CANCEL) {
-            String after = answered;
-            armed = null;
-            answered = null;
-            pr.landed(getGame(), Proof.CANCEL, callback, after, "the step's end");
-            asks.injected();
-            return cancel;
-        }
-        if (answered == null) {
-            land("the step's end");
-        }
-        armedStep = 0;      // the throw has its answer: it lands at the next callback, or at the action's end
-        return result;
+        this.asks.before = inject::atAsk;
+        this.asks.after = inject::injectAfterAsk;
     }
 
     @Override
@@ -420,7 +281,7 @@ public class V2Controller extends V2Base {
     }
 
     /** The heuristic's state for this seat, which a mark saves with the game. */
-    public forge.ai.AiController heuristic() {
+    public AiController heuristic() {
         return ai.getAi();
     }
 
@@ -444,23 +305,23 @@ public class V2Controller extends V2Base {
         }
         if (stockDepth == 0) {
             if (open != null) {
-                landWaiting(callback, false);
+                inject.landWaiting(callback, false);
             }
             opening = 2;
             last = callback;
             count(kind(callback) + callback);
             Proof pr = proof;
-            if (pr != null && open != null && !injected) {
+            if (pr != null && open != null && !inject.injected) {
                 String name = callback.substring(0, callback.indexOf('('));
                 boolean can = CANCEL.containsKey(name) || name.startsWith("cost:");   // no decision: a cancel
-                int mode = pr.inject(g, ++calls, callback, can) & ~Proof.ASKED;
+                int mode = pr.inject(g, ++inject.calls, callback, can) & ~Proof.ASKED;
                 if (mode == Proof.THROW) {
-                    injected = true;
+                    inject.injected = true;
                     asks.injected();
                     throw new Refused("injected throw at " + callback);
                 }
                 if (mode == Proof.CANCEL && can) {
-                    injected = true;
+                    inject.injected = true;
                     asks.injected();
                     return (T) CANCEL.get(name);
                 }
@@ -533,7 +394,7 @@ public class V2Controller extends V2Base {
     /** A cheap reading of whether the game has moved: the draws of the random stream, the log, the stack and
      *  the turn's place. */
     private static long stamp(Game g) {
-        long h = forge.util.MyRandom.callCount();
+        long h = MyRandom.callCount();
         h = h * 1000003L + g.getGameLog().size();
         h = h * 1000003L + g.getStack().size();
         h = h * 1000003L + g.getPhaseHandler().getTurn();
@@ -572,7 +433,7 @@ public class V2Controller extends V2Base {
         if (streak > STREAK) {
             // the seat is a person's to the engine, whose own guard of a runaway priority loop is the AI's alone
             g.setAnvilCapReason("loop");
-            V2Frame.loop(g, "chooseSpellAbilityToPlay()", streak);
+            V2Frame.loop(g, V2Asks.PRIORITY, streak);
             g.setGameOver(GameEndReason.Draw);
             return null;
         }
@@ -592,8 +453,8 @@ public class V2Controller extends V2Base {
                     listed.add(b);
                 }
             }
-            if (AUDIT > 0 && !wasAgain && ++priorityAsks % AUDIT == 0) {
-                audit(g, p, all);
+            if (V2Audit.AUDIT > 0 && !wasAgain && ++audit.priorityAsks % V2Audit.AUDIT == 0) {
+                audit.audit(g, p, all);
                 if (g.isGameOver()) {
                     return null;
                 }
@@ -614,7 +475,7 @@ public class V2Controller extends V2Base {
             }
         }
         asked = answerer.save();
-        V2Ask a = new V2Ask("chooseSpellAbilityToPlay()", "one");
+        V2Ask a = new V2Ask(V2Asks.PRIORITY, "one");
         a.priority = true;
         a.obs = obs;
         a.by = answerer.by();
@@ -623,7 +484,7 @@ public class V2Controller extends V2Base {
         for (V2Opt.Built b : opts) {
             a.opts.add(b.json());
             if (b.way != null && b.way.costsCut) {
-                a.trunc = "optional_costs";     // the menu is not every combination (O-168; Astra's review, 5d)
+                a.trunc = "optional_costs";     // the menu is not every combination (O-168)
             }
         }
         int pick = 0;
@@ -647,9 +508,8 @@ public class V2Controller extends V2Base {
                 a.why = answerer.fault() == null ? "invalid_reply" : answerer.fault();
                 pick = stockPriority(g, p, opts, a.why);
                 stockPicked = true;
-                // the heuristic draws from the game's random stream, which an undo does not put back: the window
-                // is stamped after it, so a refusal that follows keeps the window's exclusions (Neon's review of
-                // the build, N11)
+                // the heuristic draws from the game's random stream, which an undo does not put back: the window is
+                // stamped after it, so a refusal that follows keeps the window's exclusions
                 stamp = stamp(g);
             }
         }
@@ -678,7 +538,7 @@ public class V2Controller extends V2Base {
         count("fault:chooseSpellAbilityToPlay():" + why);
         List<SpellAbility> chosen = null;
         try {
-            chosen = asks.asFault(() -> stock("chooseSpellAbilityToPlay()", () -> {
+            chosen = asks.asFault(() -> stock(V2Asks.PRIORITY, () -> {
                 V2Probe.enterAll();     // the heuristic's own deliberation asks nothing
                 try {
                     return ai.chooseSpellAbilityToPlay();
@@ -755,7 +615,8 @@ public class V2Controller extends V2Base {
         }
         final boolean take = how == Proof.MARK || how == Proof.MARK_UNDO;
         final long t0 = TRACE ? System.nanoTime() : 0;
-        AnvilUndo.Mark mark = take ? AnvilUndo.mark(g, opt.way.base) : null;   // the option's own ability is put back with the game (Astra's and Neon's reviews)
+        // the option's own ability is put back with the game
+        AnvilUndo.Mark mark = take ? AnvilUndo.mark(g, opt.way.base) : null;
         final long markNs = TRACE ? System.nanoTime() - t0 : 0;
         if (take && mark == null) {
             // no mark, no action: the option is closed and the seat is asked again, as after a refusal, with
@@ -789,31 +650,31 @@ public class V2Controller extends V2Base {
         open = opt;
         opening = 0;
         last = null;
-        calls = 0;
-        injected = false;
-        armed = null;
-        answered = null;
-        answeredIn = 0;
-        steps = 0;
-        between = false;
+        inject.calls = 0;
+        inject.injected = false;
+        inject.armed = null;
+        inject.answered = null;
+        inject.answeredIn = 0;
+        inject.steps = 0;
+        inject.between = false;
         String why = null;
         boolean ok = false;
         try {
             ok = how != Proof.MARK_UNDO && PlaySpellAbility.playSpellAbility(this, p, sa);
             if (!ok) {
                 why = "refused after " + (last == null ? "no callback" : last.substring(0, last.indexOf('(')));
-            } else if (armed != null && pr != null) {
+            } else if (inject.armed != null && pr != null) {
                 // the action stood with a throw waiting on its answer: it reached no callback after that answer,
                 // so the throw lands here, with everything the answer led to done
                 ok = false;
-                why = "injected throw at " + armed + " after the answer to " + answered
+                why = "injected throw at " + inject.armed + " after the answer to " + inject.answered
                         + ", landed at the action's end";
-                String planned = armed;
-                armed = null;
-                pr.landed(g, Proof.THROW, planned, answered, "the action's end");
+                String planned = inject.armed;
+                inject.armed = null;
+                pr.landed(g, Proof.THROW, planned, inject.answered, "the action's end");
             } else if (take && pr != null && pr.stood(g, p)) {
                 ok = false;
-                injected = true;
+                inject.injected = true;
                 why = "injected at the end";
             } else if (take && pr == null && V2Judge.plant("exhaust") && ++plantedStood % 5 == 0) {
                 ok = false;         // planted: an action that stood is called refused, and its option exhausted
@@ -823,7 +684,7 @@ public class V2Controller extends V2Base {
         } catch (Refused e) {
             why = e.getMessage();
         } catch (RuntimeException e) {
-            Refused inner = refusedBeneath(e);
+            Refused inner = beneath(e, Refused.class);
             if (inner != null) {
                 // the engine caught the refusal on its way and threw its own over it (GameAction.moveTo)
                 why = inner.getMessage();
@@ -841,14 +702,14 @@ public class V2Controller extends V2Base {
         } finally {
             sc.close();
             open = null;
-            if (armed != null) {
+            if (inject.armed != null) {
                 // the engine refused the action, or it threw, before the planned refusal landed: the refusal is
                 // the game's own and is counted so
-                armed = null;
-                injected = false;
+                inject.armed = null;
+                inject.injected = false;
                 count("inject_unlanded");
             }
-            answered = null;
+            inject.answered = null;
             if (stockDepth != 0) {
                 stockDepth = 0;
                 p.dangerouslySetController(this);
@@ -883,12 +744,12 @@ public class V2Controller extends V2Base {
         // by what it followed, so that what the listing's tests left open and the engine refused is sized (O-072)
         count("undone:" + (why == null ? "null" : why.startsWith("refused after ") ? why.substring(14)
                 : why.startsWith("threw:") ? "threw" : why.startsWith("injected") ? "injected" : "other"));
-        // the failed prefix: the answers up to the last the seat chose (interface version 6, point 1)
+        // the failed prefix: the answers up to the last the seat chose
         V2Excl.Step at = ex.fail();
         final String shut = refused(opt, ex);
         V2Frame.closeRefused(g, why, at == null ? -1 : at.s, shut);
         if (pr != null) {
-            pr.undone(g, p, opt.sameAs(), why, injected, clean);
+            pr.undone(g, p, opt.sameAs(), why, inject.injected, clean);
             pr.refusal(opt.sameAs(), ex.last);
         }
         if (!clean) {
@@ -896,8 +757,8 @@ public class V2Controller extends V2Base {
             voided(g);
             return false;
         }
-        if (shut != null && pr == null && CLOSURES) {
-            auditClosure(g, opt, shut);
+        if (shut != null && pr == null && V2Audit.CLOSURES) {
+            audit.auditClosure(g, opt, shut);
             if (g.isGameOver()) {
                 return false;
             }
@@ -938,195 +799,13 @@ public class V2Controller extends V2Base {
         excl.clear();
     }
 
-    // ------------------------------------------------------------------
-    // the audit of the listing's two tests (O-072; contracts 2.4.4 and 2.4.6)
-
-    /** At every nth priority ask of the seat, each option the engine's play test passes is tried (0: never). */
-    private static final int AUDIT = Integer.getInteger("anvil.v2.check.audit", 0);
-    /** The most options tried at one ask. */
-    private static final int AUDIT_MAX = Integer.getInteger("anvil.v2.check.audit.max", 32);
-    private static int unsoundPrinted;
-    /** How many open options the heuristic could not pay for are printed, for reading why. */
-    private static final int AUDIT_PRINT = Integer.getInteger("anvil.v2.check.audit.print", 0);
-    private static int openPrinted;
-    private int priorityAsks;
-
-    /**
-     * Tries every option of a listing, those its tests closed among them, and counts each verdict against what
-     * came of the option. A trial is the contracts' cross-check: the game is marked, the option is played through
-     * the engine's own procedure with the heuristic answering every callback and paying, what came of it is read,
-     * and the game is put back to the mark. It runs as a probe, so nothing of it is written and no ask is put.
-     * `audit:<verdict>><outcome>` crosses the two; a closed option that stood is a fault of the test that closed
-     * it, and is printed. The ask is counted by whether any option stood and whether any was open.
-     */
-    private void audit(Game g, Player p, List<V2Opt.Built> all) {
-        if (V2Judge.PLANT != null) {
-            count("planted:" + V2Judge.PLANT);      // a show of the audit's power, and no read of the bounds
-        }
-        int stood = 0;
-        int open = 0;
-        int unsound = 0;
-        int tried = 0;
-        for (V2Opt.Built o : all) {
-            if (o.way.base.isLandAbility()) {
-                stood++;
-                open++;
-                continue;
-            }
-            if (tried++ >= AUDIT_MAX) {
-                count("audit_capped");
-                return;         // an ask not tried whole is not counted as an ask
-            }
-            String outcome = trial(g, p, o);
-            if (g.isGameOver()) {
-                return;
-            }
-            count("audit:" + (o.shut == null ? "open" : o.shut) + ">" + outcome);
-            // the judge of interface version 6, point 14: a closed option paid by the seat's own payment, and an
-            // open one with an X answered one past the bound's top, or played with the cuts inside the action read
-            // and not applied (the audit of the cuts, O-197). A closed option that stands, an X above the top that
-            // stands and a cut answer that stands are each unsound; an open option that stands is not.
-            final forge.game.cost.Cost oc = o.way.base.getPayCosts();
-            final boolean hasX = oc != null && oc.getCostMana() != null && oc.getCostMana().getAmountOfX() > 0;
-            if (o.shut != null || hasX || CUTS) {
-                final String judged = judgeAll(o, o.shut == null && hasX, o.shut == null && CUTS);
-                if (g.isGameOver()) {
-                    return;
-                }
-                count("judge:" + (o.shut == null ? hasX ? "x" : "open" : o.shut) + ">"
-                        + (judged.startsWith("cut:") ? "cut:" + judged.substring(4).split("[:=]")[0] : judged));
-                if (o.shut == null && outcome.equals("stood") && judged.equals("refused")) {
-                    // the heuristic made the play and no play of the seat's own does, its bounds off: something the
-                    // judge shares with the seat loses it, or the heuristic pays in a way the seat has no answer for
-                    // (sampled: or the plays it takes were not among the sample)
-                    count(judgedWhole ? "judge_blind" : "judge_blind_sampled");
-                    if (judgedWhole && unsoundPrinted++ < 60) {
-                        System.err.println("[v2-check] JUDGE_BLIND " + o.way.base.getHostCard() + " | "
-                                + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | turn "
-                                + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
-                    }
-                }
-                if (o.shut != null ? judged.equals("stood") : judged.equals("x_above") || judged.startsWith("cut:")) {
-                    count("judge_unsound");
-                    if (unsoundPrinted++ < 60) {
-                        System.err.println("[v2-check] JUDGE_UNSOUND " + judged + " " + o.shut + " | "
-                                + o.way.base.getHostCard() + " | " + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ')
-                                + " | turn " + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
-                    }
-                }
-            }
-            if (o.shut == null) {
-                open++;
-                // an open option the heuristic could not pay for, by why the bound did not close it
-                if (outcome.equals("pay")) {
-                    count("audit_open_unpaid:" + (o.pay == null ? "off" : o.pay.open == null ? "bound"
-                            : o.pay.open));
-                }
-                if ((outcome.equals("pay") && o.pay != null && o.pay.open == null || outcome.equals("announce"))
-                        && openPrinted++ < AUDIT_PRINT) {
-                    System.err.println("[v2-check] OPEN_REFUSED " + outcome + " | " + o.way.base.getHostCard() + " | "
-                            + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | cost " + o.cost + " | need "
-                            + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have)
-                            + " reach " + (o.pay == null ? -1 : o.pay.reach) + " | turn "
-                            + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase() + " | pool "
-                            + p.getManaPool().totalMana() + " | untapped "
-                            + p.getCardsIn(forge.game.zone.ZoneType.Battlefield).stream()
-                                    .filter(c -> !c.isTapped() && !c.getManaAbilities().isEmpty())
-                                    .map(Card::getName).collect(java.util.stream.Collectors.toList()));
-                }
-            }
-            if (outcome.equals("stood")) {
-                stood++;
-                if (o.shut != null) {
-                    unsound++;
-                    if (unsoundPrinted++ < 60) {
-                        System.err.println("[v2-check] UNSOUND " + o.shut + " | " + o.way.base.getHostCard() + " | "
-                                + V2Opt.trunc(String.valueOf(o.sa)).replace('\n', ' ') + " | cost " + o.cost + " | need "
-                                + (o.pay == null ? -1 : o.pay.need) + " have " + (o.pay == null ? -1 : o.pay.have)
-                                + " | turn " + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase()
-                                + " | pool " + p.getManaPool().totalMana());
-                    }
-                }
-            }
-        }
-        count("audit_asks");
-        count(stood == 0 ? "audit_ask:nothing_stands" : "audit_ask:something_stands");
-        count(open == 0 ? "audit_ask:nothing_open" : "audit_ask:something_open");
-        if (stood == 0 && open > 0) {
-            count("audit_ask:kept_from_forced");
-        }
-        if (unsound > 0) {
-            count("audit_ask:unsound");
-        }
-    }
-
-    /**
-     * Judges an option its refusals just closed, with the game back at the mark. `exhausted` says that no
-     * continuation is left, so a judged play that stands shows it unsound. `whole` is a truncation at the third
-     * refused prefix and claims nothing, so what stands there is counted and is no fault. An exclusion that leaves
-     * the option open (a payment called short) is not judged.
-     */
-    private void auditClosure(Game g, V2Opt.Built opt, String shut) {
-        if (V2Judge.PLANT != null) {
-            count("planted:" + V2Judge.PLANT);
-        }
-        final long options = judgedOptions;
-        final String judged = judgeAll(opt, false);
-        judgedOptions = options;        // the seeds of the listing's audit are what they are without this
-        if (g.isGameOver()) {
-            return;
-        }
-        count("judge:closed_" + shut + ">" + judged);
-        if (shut.equals("exhausted") && judged.equals("stood")) {
-            count("judge_unsound");
-            if (unsoundPrinted++ < 60) {
-                System.err.println("[v2-check] JUDGE_UNSOUND stood closed_exhausted | " + opt.way.base.getHostCard()
-                        + " | " + V2Opt.trunc(String.valueOf(opt.sa)).replace('\n', ' ') + " | turn "
-                        + g.getPhaseHandler().getTurn() + " " + g.getPhaseHandler().getPhase());
-            }
-        }
-    }
-
-    /** One option played under a mark with the heuristic answering, read, and undone: "stood", or the callback
-     *  the refusal followed ("pay", "tgt", "announce", "cost", "none", "other"), or "threw". */
-    private String trial(Game g, Player p, V2Opt.Built opt) {
-        AnvilUndo.enter();
-        try {
-            return tried(g, p, opt);
-        } finally {
-            AnvilUndo.leave();
-        }
-    }
-
-    private String tried(Game g, Player p, V2Opt.Built opt) {
-        return aside(opt, "audit_mark_failed", V2Probe::enter, () -> {
-            try {
-                if (PlaySpellAbility.playSpellAbility(this, p, opt.way.base)) {
-                    return "stood";
-                }
-                if (last == null) {
-                    return "none";
-                }
-                String name = last.substring(0, last.indexOf('('));
-                return name.equals("payManaCost") || name.equals("applyManaToCost") ? "pay"
-                        : name.equals("chooseTargetsFor") ? "tgt"
-                        : name.equals("announceRequirements") ? "announce"
-                        : name.startsWith("cost:") ? "cost" : "other";
-            } catch (Refused e) {
-                return "other";
-            } catch (RuntimeException e) {
-                return refusedBeneath(e) != null ? "other" : "threw";
-            }
-        }, V2Probe::exit);
-    }
-
     /**
      * Plays an option beside the game and undoes it whole: the game, the tracker, the answerer and the loop count
      * are after it what they were before it. `play` says how the play ended; the undo point's proof injects nothing
      * into it. "nomark", counted under `unmarked`, where the game could not be marked, and "void" where the undo was
      * not clean, which ends the game.
      */
-    private String aside(V2Opt.Built opt, String unmarked, Runnable enter, Supplier<String> play, Runnable exit) {
+    String aside(V2Opt.Built opt, String unmarked, Runnable enter, Supplier<String> play, Runnable exit) {
         final Game g = getGame();
         // the option's ability is held beside the game: a cast moves its host to the stack's copy of the card, and
         // a copy the listing made (a commander's cast from the command zone) is not the game's to put back
@@ -1143,13 +822,13 @@ public class V2Controller extends V2Base {
         open = opt;
         opening = 0;
         last = null;
-        calls = 0;
-        injected = true;
+        inject.calls = 0;
+        inject.injected = true;
         try {
             out = play.get();
         } finally {
             open = null;
-            injected = false;
+            inject.injected = false;
             exit.run();
         }
         V2Frame.beforeUndo(g);
@@ -1169,282 +848,20 @@ public class V2Controller extends V2Base {
         return "void";
     }
 
-    /** The seeded plays an option is judged under where its plays are too many to walk whole. */
-    private static final int JUDGE_SEEDS = Integer.getInteger("anvil.v2.judge.seeds", 8);
-    /** The most plays of an option that are walked in turn before it is sampled under seeds (registry O-201). */
-    private static final int JUDGE_WALK = Integer.getInteger("anvil.v2.judge.walk", 64);
-    /** Whether an option is also judged with the seat's own narrowings of what may pay left off (V2Judge.wide). */
-    private static final boolean WIDE = Integer.getInteger("anvil.v2.judge.wide", 1) > 0;
-    /** The audit of the cuts inside an action (O-197): each open option is judged as well, the bounds of its asks
-     *  read and not applied. On wherever the audit is; -Danvil.v2.check.audit.cuts=0 turns it off. */
-    private static final boolean CUTS = Integer.getInteger("anvil.v2.check.audit.cuts", 1) > 0;
-    /** Whether a closure made after a refusal is judged (registry O-201): on wherever the audit is. A fork test sets
-     *  it for its own board. */
-    static boolean CLOSURES = AUDIT > 0 && CUTS;
     /** The actions that stood under the plant "exhaust", of which every fifth is called refused. */
     private int plantedStood;
-    /** Whether the last option judged was walked whole. */
-    private boolean judgedWhole;
-    /** The options this seat has judged, which each option's seeds are mixed with. */
-    private long judgedOptions;
-
-    private String judgeAll(V2Opt.Built opt, boolean above) {
-        return judgeAll(opt, above, false);
-    }
-
     /**
-     * Judges an option by the seat's own payment (interface version 6, point 14; registry O-187, O-197, O-201).
-     * The option is played in up to three passes: with its X answered one past the top its bound read (`above`),
-     * plainly, and wide (the seat's own narrowings of what may pay left off). A pass walks every answer of every
-     * ask in turn where that takes at most {@link #JUDGE_WALK} plays. Where it takes more, the walk's plays share
-     * their first answers and are one corner of the tree, so the pass is played again under as many seeds of this
-     * option's own, and {@link #JUDGE_SEEDS} more.
-     *
-     * "stood" where a play stood; "x_above" where one stood on the X past the top; and with `cuts`, where each play
-     * reads the bounds of its asks without applying them, "cut:<what>" where a play stood with a cut answer standing
-     * in it, and "cut:wide_only" where a wide play stood and no plain play did, the plain pass walked whole: the
-     * seat's own payment cannot pay what the engine lets it pay, by something a narrowing took (the mana of a
-     * source it does not offer, or what tapping or sacrificing for that source turns on). Each shows a closure or
-     * a bound unsound, the first for an option the listing closed. A play that stands with no cut answer is no
-     * verdict on an open option. Last, where a judged play stood and none of these spoke, the seat's own pass is
-     * walked with its bounds applied: "cut:live_none" where it is the whole tree and no play of it stands.
+     * The seat plays the heuristic's action with the answers `tape` holds. The caller has marked the game and undoes
+     * the play. `opt` is the option the heuristic chose at priority; null for a play that is no option, which `play`
+     * makes. `x` is the X the option's ability held before the heuristic weighed it.
      */
-    private String judgeAll(V2Opt.Built opt, boolean above, boolean cuts) {
-        final long salt = 0x5eedL + (++judgedOptions) * 0x9E3779B97F4A7C15L;
-        final Map<String, Integer> tried = new java.util.TreeMap<>();
-        final List<boolean[]> passes = new ArrayList<>();       // {the X past its top, wide}
-        if (above) {
-            passes.add(new boolean[] {true, false});
-        }
-        passes.add(new boolean[] {false, false});
-        if (WIDE) {
-            passes.add(new boolean[] {false, true});
-        }
-        int plays = 0;
-        boolean whole = true;
-        boolean plainWhole = false;
-        boolean plainStood = false;
-        boolean wideStood = false;
-        String other = "refused";       // how a play ended that neither stood nor was refused
-        String verdict = null;
-        passes:
-        for (int at = 0; at < passes.size(); at++) {
-            final boolean[] pass = passes.get(at);
-            final V2Judge.Walk walk = new V2Judge.Walk();
-            boolean more = true;
-            boolean stood = false;
-            for (int n = 0; more && n < JUDGE_WALK; n++) {
-                final String[] out = {"refused"};
-                verdict = judgedPlay(opt, walk, pass[0], cuts, pass[1], out, tried);
-                plays++;
-                stood |= out[0].equals("stood");
-                other = out[0].equals("stood") || out[0].equals("refused") ? other : out[0];
-                if (verdict != null) {
-                    break passes;
-                }
-                more = walk.next();
-            }
-            final boolean passWhole = !more && !walk.capped;
-            for (int k = 0; more && k < JUDGE_WALK + JUDGE_SEEDS; k++) {
-                final String[] out = {"refused"};
-                verdict = judgedPlay(opt, V2Judge.seeded(salt + at * 0xBF58476D1CE4E5B9L + k * 0x94D049BB133111EBL),
-                        pass[0], cuts, pass[1], out, tried);
-                plays++;
-                if (verdict != null) {
-                    whole = false;
-                    break passes;
-                }
-                stood |= out[0].equals("stood");
-                other = out[0].equals("stood") || out[0].equals("refused") ? other : out[0];
-            }
-            whole &= passWhole;
-            if (pass[1]) {
-                wideStood = stood;
-            } else {
-                plainStood |= stood;
-                plainWhole = pass[0] ? plainWhole : passWhole;
-            }
-        }
-        if (verdict == null && cuts && wideStood && !plainStood) {
-            if (plainWhole) {
-                verdict = "cut:wide_only";
-            } else {
-                count("judge_wide_only_sampled");       // not shown: the plain pass was not the whole tree
-            }
-        }
-        if (verdict == null && cuts && (plainStood || wideStood)) {
-            // the seat's own pass, its bounds applied: where it is walked whole and never stands, a bound inside the
-            // action lost the seat a move a judged play makes, by whatever road (a cut source's mana on the cost,
-            // or what its cost or its tap turns on: Phyrexian Tower's sacrifice for Lys Alana Dignitary). It reads
-            // no mana, so it does not rest on whose mana paid (the review of 12-21, O-201)
-            final V2Judge.Walk walk = new V2Judge.Walk();
-            boolean more = true;
-            boolean stood = false;
-            String live = null;
-            for (int n = 0; more && !stood && n < JUDGE_WALK; n++) {
-                V2Judge.collect(false);
-                live = judge(opt, walk, false);
-                plays++;
-                if ("void".equals(live)) {
-                    verdict = live;
-                    break;
-                }
-                if (live.equals("threw")) {
-                    count("judge_threw");
-                }
-                stood = live.equals("stood");
-                more = walk.next();
-            }
-            if (verdict == null && !stood) {
-                if (!more && !walk.capped) {
-                    verdict = "cut:live_none";
-                } else {
-                    count("judge_live_none_sampled");       // not shown: the seat's pass was not the whole tree
-                }
-            }
-        }
-        if (!"void".equals(verdict)) {
-            for (int i = 0; i < plays; i++) {
-                count("judge_plays");
-            }
-            count(whole ? "judge_walked" : "judge_sampled");
-            if (!whole && verdict == null && !plainStood && !wideStood) {
-                count("judge_no_verdict");      // no play stood and the tree was not walked whole: nothing is shown
-            }
-            judgedWhole = whole;
-            for (Map.Entry<String, Integer> e : tried.entrySet()) {
-                for (int i = 0; i < e.getValue(); i++) {
-                    count("cut_tried:" + e.getKey());
-                }
-            }
-        }
-        return verdict != null ? verdict : plainStood || wideStood ? "stood" : other;
-    }
-
-    /** One play of {@link #judgeAll}: the verdict it settles, or null where the next play is to be made. */
-    private String judgedPlay(V2Opt.Built opt, V2Judge.Pick base, boolean above, boolean cuts, boolean wide,
-            String[] out, Map<String, Integer> tried) {
-        final boolean[] took = {false};         // a value above the bound was answered (O-187)
-        final boolean[] asked = {false};
-        final V2Judge.Pick pick = !above ? base : new V2Judge.Pick() {
-            @Override
-            public List<Integer> pick(V2Ask a) {
-                // the option's own X is the first X the play asks. A later one is a source's (Wizard's Rockets
-                // paid for inside the payment), whose refusal the play can stand past, so it is left to the walk
-                if (a.form.equals("number") && "X".equals(a.q) && !asked[0]) {
-                    asked[0] = true;
-                    if (a.boundHi >= 0 && a.boundHi + 1 <= a.hi) {
-                        took[0] = true;
-                        return List.of(a.boundHi + 1);
-                    }
-                }
-                return base.pick(a);
-            }
-
-            @Override
-            public void seen(V2Ask a) {
-                base.seen(a);
-            }
-        };
-        V2Judge.collect(cuts, wide);
-        final String r;
-        final String cut;
-        try {
-            r = judge(opt, pick);
-            cut = V2Judge.cutTaken();
-            for (String kind : V2Judge.cutsTried()) {
-                tried.merge(kind, 1, Integer::sum);
-            }
-        } finally {
-            V2Judge.collect(false);
-        }
-        if (r.equals("void")) {
-            return r;
-        }
-        if (r.equals("threw")) {
-            count("judge_threw");
-        }
-        if (r.equals("stood")) {
-            if (took[0]) {
-                return "x_above";
-            }
-            if (cuts && cut != null) {
-                return "cut:" + cut;
-            }
-            if (!cuts) {
-                return "stood";
-            }
-            out[0] = "stood";
-            return null;
-        }
-        if (!r.equals("refused") && !out[0].equals("stood")) {
-            out[0] = r;
-        }
-        return null;
-    }
-
-    /**
-     * One judged play of `opt` (interface version 6, point 14): the game is marked, the option is played through
-     * the engine's own procedure with the seat's own procedures answering and `pick` answering each of the
-     * seat's asks, every bound of the listing and the asks off, and the game is put back. Nothing of it is written
-     * or counted. "stood", "refused", "stop" (an ask had no answer the seat could give), "threw", or "void" where
-     * the game could not be put back.
-     */
-    String judge(V2Opt.Built opt, V2Judge.Pick pick) {
-        return judge(opt, pick, true);
-    }
-
-    /** `free`: every bound off, as the judge plays; off, the play is the seat's as the bounds make it, quiet and put
-     *  back all the same (what a fork test reads the bounds' asks by). */
-    String judge(V2Opt.Built opt, V2Judge.Pick pick, boolean free) {
-        AnvilUndo.enter();
-        try {
-            return judgeOnce(opt, pick, free);
-        } finally {
-            AnvilUndo.leave();
-        }
-    }
-
-    private String judgeOnce(V2Opt.Built opt, V2Judge.Pick pick, boolean free) {
-        judged = null;
-        return aside(opt, "judge_mark_failed", () -> {
-            V2Judge.enter(free);
-            asks.judge = pick;
-        }, () -> {
-            String out;
-            try {
-                out = PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base) ? "stood" : "refused";
-                judged = out + " after " + last;
-            } catch (V2Judge.Stop e) {
-                out = "stop";
-                judged = "stop: " + e.getMessage();
-            } catch (Refused e) {
-                out = "refused";
-                judged = "refused: " + e.getMessage();
-            } catch (RuntimeException e) {
-                out = refusedBeneath(e) != null ? "refused" : beneath(e) ? "stop" : "threw";
-                judged = out + ": " + e;
-            }
-            return out;
-        }, () -> {
-            asks.judge = null;
-            V2Judge.exit(free);
-        });
-    }
-
-    /**
-     * The seat plays the heuristic's action with the answers `tape` holds (interface version 7, points 5 to 7). The
-     * caller has marked the game and undoes the play. `opt` is the option the heuristic chose at priority; null for a
-     * play that is no option, which `play` makes. `x` is the X the option's ability held before the heuristic
-     * weighed it.
-     */
-    boolean replay(V2Tape tape, V2Opt.Built opt, Integer x, java.util.function.Predicate<V2Controller> play) {
+    boolean replay(V2Tape tape, V2Opt.Built opt, Integer x, Predicate<V2Controller> play) {
         asks.tape = tape;
         open = opt;
         opening = opt == null ? 2 : 0;
         last = null;
-        calls = 0;
-        injected = true;        // the undo point's proof injects nothing into it
+        inject.calls = 0;
+        inject.injected = true;        // the undo point's proof injects nothing into it
         if (opt != null) {
             undecided(opt.way.base, x);
         }
@@ -1452,7 +869,7 @@ public class V2Controller extends V2Base {
             return opt == null ? play.test(this) : PlaySpellAbility.playSpellAbility(this, getPlayer(), opt.way.base);
         } finally {
             open = null;
-            injected = false;
+            inject.injected = false;
             asks.tape = null;
         }
     }
@@ -1471,7 +888,7 @@ public class V2Controller extends V2Base {
 
     /** Takes the modes and the targets off an ability that is to be aimed anew. */
     static void unaimed(SpellAbility base) {
-        if (base.getApi() == forge.game.ability.ApiType.Charm) {
+        if (base.getApi() == ApiType.Charm) {
             base.setSubAbility(null);       // as the engine does before it asks for the modes
             base.setChosenList(null);
         }
@@ -1488,16 +905,14 @@ public class V2Controller extends V2Base {
         playConfirmedAt = at;
     }
 
-    /** What ended the last judged play, for a reader of a judge's verdict. */
-    String judged;
-
-    private static boolean beneath(Throwable e) {
+    /** The first cause of `e` that is a `kind`, where the engine threw its own over it; null: none. */
+    static <X extends Throwable> X beneath(Throwable e, Class<X> kind) {
         for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
-            if (t instanceof V2Judge.Stop) {
-                return true;
+            if (kind.isInstance(t)) {
+                return kind.cast(t);
             }
         }
-        return false;
+        return null;
     }
 
     /** Whether the seat is inside an action it chose, which a refusal undoes. */
@@ -1505,27 +920,16 @@ public class V2Controller extends V2Base {
         return open != null;
     }
 
-    /** Refuses the open action from inside one of its asks: the action is undone (interface version 6, point 3,
-     *  a set that strands its cost; point 1 will exclude the set and ask again in place of the undo). */
+    /** Refuses the open action from inside one of its asks: the action is undone. */
     void refuse(String why) {
         throw new Refused(why);
-    }
-
-    private static Refused refusedBeneath(Throwable e) {
-        for (Throwable t = e.getCause(); t != null && t != t.getCause(); t = t.getCause()) {
-            if (t instanceof Refused) {
-                return (Refused) t;
-            }
-        }
-        return null;
     }
 
     // ------------------------------------------------------------------
     // the choices an option of the listing already carries
 
     @Override
-    public SpellAbility getAbilityToPlay(Card hostCard, List<SpellAbility> abilities,
-            forge.util.ITriggerEvent triggerEvent) {
+    public SpellAbility getAbilityToPlay(Card hostCard, List<SpellAbility> abilities, ITriggerEvent triggerEvent) {
         Census.entered(getGame(), getPlayer(), "getAbilityToPlay", "hostCard", Census.str(hostCard), "abilities", Census.sz(abilities));
         V2Opt.Built o = open;
         if (o != null && opening == 0 && stockDepth == 0) {
@@ -1566,7 +970,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseOptionalCosts(choosen, optionalCostValues);
         }
-        // a cast outside priority (an effect's): the seat's ask, as the listing asks it (interface version 6, point 5)
+        // a cast outside priority (an effect's): the seat's ask, as the listing asks it
         return asks.chooseOptionalCosts(choosen, optionalCostValues, v -> payable(v.getPayCosts(), v),
                 () -> super.chooseOptionalCosts(choosen, optionalCostValues));
     }
@@ -1602,29 +1006,28 @@ public class V2Controller extends V2Base {
     }
 
     @Override
-    public forge.game.cost.CostDecisionMakerBase getCostDecisionMaker(Player player, SpellAbility ability,
+    public CostDecisionMakerBase getCostDecisionMaker(Player player, SpellAbility ability,
             boolean effect, String orString) {
         Census.entered(getGame(), getPlayer(), "getCostDecisionMaker", "player", Census.str(player), "ability", Census.str(ability), "effect", effect, "orString", orString);
         // the heuristic's maker decides later, when the engine pays each part: each decision takes the road
         // Making the heuristic's maker decides nothing: where the parts are the seat's own it is made off the
         // road, and each part it does decide (a fault, a probe) is counted under the part's name.
-        forge.game.cost.CostDecisionMakerBase maker = !STOCK_COSTS && asksCosts()
+        CostDecisionMakerBase maker = !STOCK_COSTS && asksCosts()
                 ? ai.getCostDecisionMaker(player, ability, effect, orString)
-                : stock("getCostDecisionMaker(Player,SpellAbility,boolean,String)",
-                        () -> ai.getCostDecisionMaker(player, ability, effect, orString));
-        forge.game.cost.CostDecisionMakerBase mine = STOCK_COSTS ? null
+                : stock(V2CostAsks.CB, () -> ai.getCostDecisionMaker(player, ability, effect, orString));
+        CostDecisionMakerBase mine = STOCK_COSTS ? null
                 : new V2CostDecision(new V2CostAsks(asks), this, player, effect, ability, ability.getHostCard(),
                         orString);
         return new V2Costs(this, player, effect, ability, ability.getHostCard(), maker, mine);
     }
 
     // ------------------------------------------------------------------
-    // costs, payment and targets: a person's procedures, put as asks (interface version 5)
+    // costs, payment and targets: a person's procedures, put as asks
 
-    /** The parts of version 5 switched back to the heuristic, to find which one moves a game
+    /** The parts switched back to the heuristic, to find which one moves a game
      *  (-Danvil.v2.stock=costs,pay,targets,damage,plays). A frame written with any part off is not a frame. */
-    private static final Set<String> STOCK = new java.util.HashSet<>(
-            java.util.Arrays.asList(System.getProperty("anvil.v2.stock", "").split(",")));
+    private static final Set<String> STOCK = new HashSet<>(
+            Arrays.asList(System.getProperty("anvil.v2.stock", "").split(",")));
     private static final boolean STOCK_COSTS = STOCK.contains("costs");
     private static final boolean STOCK_PAY = STOCK.contains("pay");
     private static final boolean STOCK_TARGETS = STOCK.contains("targets");
@@ -1636,13 +1039,12 @@ public class V2Controller extends V2Base {
 
     /** One part of a cost: the seat's own decision where the callback is an ask of the seat's, the heuristic's
      *  beneath a listing or a cost test, and at a fault of a step. */
-    forge.game.cost.PaymentDecision cost(String name, Supplier<forge.game.cost.PaymentDecision> mine,
-            Supplier<forge.game.cost.PaymentDecision> heuristic) {
+    PaymentDecision cost(String name, Supplier<PaymentDecision> mine, Supplier<PaymentDecision> heuristic) {
         if (mine == null || !asksCosts()) {
             return stock(name, heuristic);
         }
         live();
-        return step(name, V2CostAsks.CB, null, false, () -> {
+        return inject.step(name, V2CostAsks.CB, null, false, () -> {
             try {
                 return mine.get();
             } catch (V2Asks.StepFault e) {
@@ -1654,7 +1056,7 @@ public class V2Controller extends V2Base {
     /** A person's controller pays the parts of a cost in the engine's order outside full control, and so does
      *  the seat (the game record's asks.cost_order). */
     @Override
-    public List<forge.game.cost.CostPart> orderCosts(List<forge.game.cost.CostPart> costs) {
+    public List<CostPart> orderCosts(List<CostPart> costs) {
         Census.entered(getGame(), getPlayer(), "orderCosts", "costs", Census.sz(costs));
         if (STOCK_COSTS || !live()) {
             return super.orderCosts(costs);
@@ -1664,7 +1066,7 @@ public class V2Controller extends V2Base {
 
     /** The seat chose to pay before any part is decided: a part's own confirmation repeats that choice. */
     @Override
-    public boolean confirmPayment(forge.game.cost.CostPart costPart, String string, SpellAbility sa) {
+    public boolean confirmPayment(CostPart costPart, String string, SpellAbility sa) {
         Census.entered(getGame(), getPlayer(), "confirmPayment", "string", string, "sa", Census.str(sa));
         if (STOCK_COSTS || !live()) {
             return super.confirmPayment(costPart, string, sa);
@@ -1674,15 +1076,15 @@ public class V2Controller extends V2Base {
     }
 
     @Override
-    public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana,
-            SpellAbility sa, String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+    public boolean payManaCost(ManaCost toPay, CostPartMana costPartMana,
+            SpellAbility sa, String prompt, ManaConversionMatrix matrix, boolean effect) {
         Census.entered(getGame(), getPlayer(), "payManaCost", PaymentTelemetry.plainKey(sa, prompt, effect));
         if (STOCK_PAY || !live()) {
             return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
         }
         final SpellAbility was = paying;
-        final forge.card.mana.ManaCost wasCost = payingCost;
-        final forge.game.cost.CostPartMana wasPart = payingPart;
+        final ManaCost wasCost = payingCost;
+        final CostPartMana wasPart = payingPart;
         paying = sa;
         payingCost = toPay;
         payingPart = costPartMana;
@@ -1695,22 +1097,21 @@ public class V2Controller extends V2Base {
         }
     }
 
-    /** The ability whose mana is being paid, the cost the engine handed the payment and its part: the engine asks
-     *  delve with no more than the generic amount, and its set is read against the whole cost (interface version
-     *  6, point 3). */
+    /** The ability whose mana is being paid, the cost the engine handed the payment and its part: the engine asks delve
+     *  with no more than the generic amount, and its set is read against the whole cost. */
     private SpellAbility paying;
-    private forge.card.mana.ManaCost payingCost;
-    private forge.game.cost.CostPartMana payingPart;
+    private ManaCost payingCost;
+    private CostPartMana payingPart;
 
     /** The cost as the engine has adjusted it when it asks delve: the payment's cost with its X, then every
      *  adjustment before delve, the keywords' choices left out (as {@code PlaySpellAbility.payManaCost} makes it).
      *  Null where it is not known: an X the card sets itself, or a generic amount that is not the engine's. */
-    private forge.game.mana.ManaCostBeingPaid atDelve(SpellAbility sa, int generic) {
+    private ManaCostBeingPaid atDelve(SpellAbility sa, int generic) {
         if (sa == null || payingCost == null || payingPart == null) {
             return null;
         }
         return V2Opt.quiet(getGame(), "delve_cost", () -> {
-            final forge.game.mana.ManaCostBeingPaid at = new forge.game.mana.ManaCostBeingPaid(payingCost);
+            final ManaCostBeingPaid at = new ManaCostBeingPaid(payingCost);
             final String xInCard = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
             if (payingPart.getAmountOfX() > 0 && !"Count$xPaid".equals(xInCard)) {
                 return null;
@@ -1721,41 +1122,40 @@ public class V2Controller extends V2Base {
             if (!V2Check.bare(at, sa, getPlayer())) {
                 return null;
             }
-            return at.getUnpaidShards(forge.card.mana.ManaCostShard.GENERIC) == generic ? at : null;
+            return at.getUnpaidShards(ManaCostShard.GENERIC) == generic ? at : null;
         });
     }
 
     @Override
-    public boolean applyManaToCost(forge.game.mana.ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
-            forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+    public boolean applyManaToCost(ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
+            ManaConversionMatrix matrix, boolean effect) {
         Census.entered(getGame(), getPlayer(), "applyManaToCost", "ability", Census.str(ability), "prompt", prompt, "effect", effect);
         if (STOCK_PAY || !live()) {
             return super.applyManaToCost(toPay, ability, prompt, matrix, effect);
         }
         final Player p = getPlayer();
-        final java.util.function.BooleanSupplier rest = () -> stock(V2Pay.CB,
-                () -> forge.ai.ComputerUtilMana.payManaCost(toPay, ability, p, effect));
+        final BooleanSupplier rest = () -> stock(V2Pay.CB,
+                () -> ComputerUtilMana.payManaCost(toPay, ability, p, effect));
         // an action the seat chose is undone when its payment fails; elsewhere nothing is, and the heuristic
         // pays what is left where it can
-        return step(V2Pay.CB, V2Pay.CB, false, true,
+        return inject.step(V2Pay.CB, V2Pay.CB, false, true,
                 () -> V2Pay.pay(this, asks, toPay, ability, matrix, effect, open != null, rest));
     }
 
-    /** How far past the least X the bound reads a cost (interface version 6, point 2): a bound that reaches it says
-     *  nothing about larger values, and the range is then cut and marked. */
+    /** How far past the least X the bound reads a cost: a bound that reaches it says nothing about larger values, and
+     *  the range is then cut and marked. */
     static final int X_ROOM = Integer.getInteger("anvil.v2.x.room", 1024);
 
     /**
-     * An announced number, X among them (interface version 6, point 2; registry O-186). The top of an X is the
-     * most the bound says the seat can pay for the option: the listing's bound read on the cost as the cast has
-     * made it so far, with every effect that applies to the payer whoever controls it, commander tax, the costs the
-     * cast added, the values the cast announced before X (March of Otherworldly Light's exiled cards), what delve,
-     * convoke, improvise and waterbend may pay, and a source with X in its own cost read as a filter. Where the bound
-     * shows that no X can be paid, nothing can be announced and the cast is refused, as a person's is. Where it
-     * cannot read the board, the range is the span of a number ask and the ask carries {@code trunc} with the
-     * reason. A value other than X that a part of the cost takes as a number of cards (the white cards March exiles)
-     * is bounded by the cards that part may take. A judged play (point 14) asks the whole span, the bound kept on
-     * the ask for the judge.
+     * An announced number, X among them (O-186). The top of an X is the most the bound says the seat can pay for the
+     * option: the listing's bound read on the cost as the cast has made it so far, with every effect that applies to
+     * the payer whoever controls it, commander tax, the costs the cast added, the values the cast announced before X
+     * (March of Otherworldly Light's exiled cards), what delve, convoke, improvise and waterbend may pay, and a source
+     * with X in its own cost read as a filter. Where the bound shows that no X can be paid, nothing can be announced
+     * and the cast is refused, as a person's is. Where it cannot read the board, the range is the span of a number ask
+     * and the ask carries {@code trunc} with the reason. A value other than X that a part of the cost takes as a number
+     * of cards (the white cards March exiles) is bounded by the cards that part may take. A judged play asks the whole
+     * span, the bound kept on the ask for the judge.
      */
     @Override
     public Integer announceRequirements(SpellAbility ability, int min, int max0, String announce) {
@@ -1763,7 +1163,7 @@ public class V2Controller extends V2Base {
         if (STOCK_COSTS || !live()) {
             return super.announceRequirements(ability, min, max0, announce);
         }
-        return step(ANNOUNCE, ANNOUNCE, null, false, () -> announce(ability, min, max0, announce));
+        return inject.step(ANNOUNCE, ANNOUNCE, null, false, () -> announce(ability, min, max0, announce));
     }
 
     private static final String ANNOUNCE = "announceRequirements(SpellAbility,int,int,String)";
@@ -1780,10 +1180,10 @@ public class V2Controller extends V2Base {
             if (costX != null) {
                 max = Math.min(max, costX);
             }
-            final forge.game.cost.CostPartMana mc = cost.getCostMana();
+            final CostPartMana mc = cost.getCostMana();
             if (mc != null && mc.getAmountOfX() > 0) {
                 final V2Check.Pay pay = V2Opt.quiet(getGame(), "x_bound", () -> V2Check.pay(
-                        V2Check.board(getGame(), p, V2Opt.sources(getGame(), p)), ability, X_ROOM, true));
+                        V2Check.board(getGame(), p), ability, X_ROOM, true));
                 if (pay.open == null && pay.shut == null) {
                     final int per = mc.getAmountOfX();
                     long most = Math.max(0, (pay.reach - pay.need) / per);
@@ -1837,8 +1237,7 @@ public class V2Controller extends V2Base {
         a.boundHi = top == Integer.MAX_VALUE ? -1 : top;
         final V2Asks.Once<Integer> stock = new V2Asks.Once<>(
                 () -> super.announceRequirements(ability, min, max0, announce));
-        // a heuristic that announces nothing cancels the cast; its row then holds no number, where it held the
-        // least of the range at version 5 for a cast that was in fact cancelled
+        // a heuristic that announces nothing cancels the cast; its row then holds no number
         final int n = asks.number(a, () -> {
             final Integer r = stock.get();
             return r == null ? V2Asks.NONE : r;
@@ -1853,16 +1252,16 @@ public class V2Controller extends V2Base {
      *  many cards (March of Otherworldly Light exiles that many white cards from its caster's hand): the cards the
      *  part may take. Null where no such part says. */
     private static Integer announcedMost(SpellAbility sa, String var, Player p) {
-        final Cost adjusted = forge.game.cost.CostAdjustment.adjust(sa.getPayCosts(), sa, false);
+        final Cost adjusted = CostAdjustment.adjust(sa.getPayCosts(), sa, false);
         if (adjusted == null) {
             return null;
         }
         Integer most = null;
-        for (forge.game.cost.CostPart part : adjusted.getCostParts()) {
+        for (CostPart part : adjusted.getCostParts()) {
             if (!names(sa, part.getAmount(), var)) {
                 continue;
             }
-            if (!(part instanceof forge.game.cost.CostPartWithList) || part.payCostFromSource()) {
+            if (!(part instanceof CostPartWithList) || part.payCostFromSource()) {
                 return null;
             }
             final Integer m = part.getMaxAmountX(sa, p, false);
@@ -1901,7 +1300,7 @@ public class V2Controller extends V2Base {
      *  person picks them. The seat said yes to the payment before, so there is no declining here. */
     @Override
     public CardCollectionView chooseCardsForCost(CardCollectionView optionList, SpellAbility sa,
-            forge.game.cost.CostPartWithList cpl, int amount, boolean isOptional, String prompt) {
+            CostPartWithList cpl, int amount, boolean isOptional, String prompt) {
         Census.entered(getGame(), getPlayer(), "chooseCardsForCost", "optionList", Census.sz(optionList), "sa", Census.str(sa), "amount", amount, "isOptional", isOptional, "prompt", prompt);
         if (STOCK_COSTS || !live()) {
             return super.chooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt);
@@ -1932,21 +1331,21 @@ public class V2Controller extends V2Base {
             return super.specifyManaCombo(sa, colorSet, manaAmount, different);
         }
         final String cb = "specifyManaCombo(SpellAbility,ColorSet,int,boolean)";
-        final List<forge.card.MagicColor.Color> colors = new ArrayList<>();
-        for (forge.card.MagicColor.Color c : colorSet.getOrderedColors()) {
-            if (c != forge.card.MagicColor.Color.COLORLESS) {
+        final List<MagicColor.Color> colors = new ArrayList<>();
+        for (MagicColor.Color c : colorSet.getOrderedColors()) {
+            if (c != MagicColor.Color.COLORLESS) {
                 colors.add(c);
             }
         }
         final int each = different ? 1 : manaAmount;
-        final Map<Byte, Integer> out = new java.util.LinkedHashMap<>();
-        // in a payment, the divisions that leave the rest of it coverable: each colour's range is their least to
-        // their most (interface version 7, point 13)
+        final Map<Byte, Integer> out = new LinkedHashMap<>();
+        // in a payment, the divisions that leave the rest of it coverable: each colour's range is their least to their
+        // most
         final V2Pay.Making m = making != null && making.ma == sa ? making : null;
         List<int[]> ways = null;
         if (m != null && (!V2Judge.free() || V2Judge.collecting())) {
             final List<Byte> masks = new ArrayList<>();
-            for (forge.card.MagicColor.Color c : colors) {
+            for (MagicColor.Color c : colors) {
                 masks.add(c.getColorMask());
             }
             ways = V2Pay.ways(this, m, masks, Math.min(manaAmount, each * colors.size()), each);
@@ -1994,7 +1393,7 @@ public class V2Controller extends V2Base {
                 }
                 return out;
             } catch (V2Asks.StepFault e) {
-                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                asks.redo(call, e.reason());
                 return V2Pay.fault(asks, cb, e, () -> super.specifyManaCombo(sa, colorSet, manaAmount, different));
             }
         }
@@ -2003,7 +1402,7 @@ public class V2Controller extends V2Base {
     /** Which of the pool's mana pays a shard when several can: the first, as for a person outside full control
      *  (PlayerControllerHuman.chooseManaFromPool). The seat's choice is the colour, in the payment's ask. */
     @Override
-    public forge.game.mana.Mana chooseManaFromPool(List<forge.game.mana.Mana> manaChoices) {
+    public Mana chooseManaFromPool(List<Mana> manaChoices) {
         Census.entered(getGame(), getPlayer(), "chooseManaFromPool", "manaChoices", Census.sz(manaChoices));
         if (STOCK_PAY || !live()) {
             return super.chooseManaFromPool(manaChoices);
@@ -2013,42 +1412,40 @@ public class V2Controller extends V2Base {
     }
 
     @Override
-    public Map<Card, forge.card.mana.ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa,
-            forge.card.mana.ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures,
+    public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa,
+            ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures,
             Integer maxReduction) {
         Census.entered(getGame(), getPlayer(), "chooseCardsForConvokeOrImprovise", "sa", Census.str(sa), "untappedCards", Census.sz(untappedCards), "artifacts", artifacts, "creatures", creatures, "maxReduction", maxReduction);
         if (STOCK_PAY || !live()) {
             return super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
                     maxReduction);
         }
-        return V2Pay.convoke(this, asks, sa, manaCost, untappedCards, artifacts, creatures, maxReduction,
+        return V2Sets.convoke(this, asks, sa, manaCost, untappedCards, artifacts, creatures, maxReduction,
                 () -> super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
                         maxReduction));
     }
 
     @Override
-    public CardCollectionView chooseCardsToDelve(int genericAmount, forge.game.card.CardCollection grave) {
+    public CardCollectionView chooseCardsToDelve(int genericAmount, CardCollection grave) {
         Census.entered(getGame(), getPlayer(), "chooseCardsToDelve", "genericAmount", genericAmount, "grave", Census.sz(grave));
         if (STOCK_PAY || !live()) {
             return super.chooseCardsToDelve(genericAmount, grave);
         }
         final SpellAbility sa = paying;
-        final forge.game.mana.ManaCostBeingPaid at = V2Judge.free() && !V2Judge.collecting() ? null
-                : atDelve(sa, genericAmount);
+        final ManaCostBeingPaid at = V2Judge.free() && !V2Judge.collecting() ? null : atDelve(sa, genericAmount);
         if (at == null && !V2Judge.free()) {
             count("delve_cost_unknown");
         }
-        return V2Pay.delve(this, asks, sa, at, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
+        return V2Sets.delve(this, asks, sa, at, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
     }
 
     // ------------------------------------------------------------------
-    // plays and payments outside a priority action: a person's roads (version 5, points 20 and 21)
+    // plays and payments outside a priority action: a person's roads
 
     private static final boolean STOCK_PLAYS = STOCK.contains("plays");
     private static final boolean STOCK_DAMAGE = STOCK.contains("damage");
-    /** The count of the seat's asks when it last said yes to a confirmation of an effect. */
-    /** The resolving ability a yes to a play effect was given for, and the frame place of that yes: the play it
-     *  agreed to is not asked again, whatever asks come between (O-195; Astra's review of the build, 5c). */
+    /** The resolving ability a yes to a play effect was given for, and the frame place of that yes: the play it agreed
+     *  to is not asked again, whatever asks come between (O-195). */
     private SpellAbility playConfirmed;
     private long playConfirmedAt = -1;
 
@@ -2065,10 +1462,9 @@ public class V2Controller extends V2Base {
     }
 
     /**
-     * A play the seat answered while an effect resolves (a cast it was offered, a trigger it put on the stack, a
-     * play with no stack) that the engine refused: no mark of ours stands there to undo it, so every ask from
-     * `from` on did not stand, and is marked `drop` with no invocation that goes on (interface version 6, point
-     * 10). Returns `ok`.
+     * A play the seat answered while an effect resolves (a cast it was offered, a trigger it put on the stack, a play
+     * with no stack) that the engine refused: no mark of ours stands there to undo it, so every ask from `from` on did
+     * not stand, and is marked `drop` with no invocation that goes on. Returns `ok`.
      */
     boolean dropIfRefused(boolean ok, long from, String why) {
         if (!ok && from >= 0 && V2Frame.lastAsk(getGame()) >= from) {
@@ -2102,7 +1498,7 @@ public class V2Controller extends V2Base {
         for (int i = ordered.size() - 1; i >= 0; i--) {
             final SpellAbility next = ordered.get(i);
             if (next.isTrigger() && !next.isCopied()) {
-                // a trigger whose targets or costs the engine refuses is not put on the stack (point 10)
+                // a trigger whose targets or costs the engine refuses is not put on the stack
                 final long before = V2Frame.lastAsk(getGame());
                 dropIfRefused(PlaySpellAbility.playSpellAbility(this, p, next), before + 1, "trigger_refused");
                 continue;
@@ -2124,12 +1520,11 @@ public class V2Controller extends V2Base {
         }
     }
 
-    /** An ability's root, and for a trigger on the stack the ability it wraps: the play effect of a trigger asks
-     *  with the wrapped ability, and the stack resolves its wrapper (a Miracle; registry O-193). */
+    /** An ability's root, and for a trigger on the stack the ability it wraps: the play effect of a trigger asks with
+     *  the wrapped ability, and the stack resolves its wrapper (a Miracle; O-193). */
     private static SpellAbility bare(SpellAbility sa) {
         final SpellAbility root = sa.getRootAbility();
-        return root instanceof forge.game.trigger.WrappedAbility
-                ? ((forge.game.trigger.WrappedAbility) root).getWrappedAbility() : root;
+        return root instanceof WrappedAbility ? ((WrappedAbility) root).getWrappedAbility() : root;
     }
 
     /** Play it or not, then the engine's cast procedure. An effect that asked the seat whether to play just
@@ -2165,30 +1560,29 @@ public class V2Controller extends V2Base {
         }
         final boolean[] bound = {false};        // the no is the mana bound's, and not the engine's own test's
         final boolean yes = payable(getGame(), getPlayer(), cost, sa, bound);
-        if (!yes && bound[0] && AUDIT > 0 && !V2Probe.on() && !V2Judge.on()) {
+        if (!yes && bound[0] && V2Audit.AUDIT > 0 && !V2Probe.on() && !V2Judge.on()) {
             payableCheck(cost, sa);
         }
         return yes;
     }
 
-    /** The same for a recorded seat, which asks nothing where a payment cannot be made (interface version 7, point
-     *  7). */
+    /** The same for a recorded seat, which asks nothing where a payment cannot be made. */
     static boolean payable(Game g, Player p, Cost cost, SpellAbility sa, boolean[] bound) {
         return V2Opt.quiet(g, "payable", () -> {
             try {
                 if (!cost.canPay(sa, p, true)) {
                     return false;
                 }
-                final forge.game.cost.CostPartMana mc = cost.getCostMana();
+                final CostPartMana mc = cost.getCostMana();
                 if (mc == null) {
                     return true;
                 }
-                final forge.game.mana.ManaCostBeingPaid left = manaOf(mc, sa);
+                final ManaCostBeingPaid left = manaOf(mc, sa);
                 final List<Card> cards = V2Opt.sources(g, p);
                 final V2Check.Board board = V2Check.board(g, p, cards);
-                // the cost is read as written: where something in play changes costs, or gives a spell a keyword
-                // once it is on the stack (Inspiring Statuary's improvise), it is not known too dear (O-197;
-                // Astra's review of the build, 1f). What the cost's own keywords may pay is counted.
+                // the cost is read as written: where something in play changes costs, or gives a spell a keyword once
+                // it is on the stack (Inspiring Statuary's improvise), it is not known too dear (O-197). What the
+                // cost's own keywords may pay is counted.
                 if (board.reducers || board.stackGrant || board.costWild || V2Check.lowersItself(sa)) {
                     return true;
                 }
@@ -2205,16 +1599,16 @@ public class V2Controller extends V2Base {
     private static int payablePrinted;
 
     /**
-     * The audit's cross-check of a yes that {@link #payable} removes off priority (an optional cost, a payment
-     * to prevent an effect, a trigger's cost; registry O-201). No judged play is made there, since nothing marks
-     * the game inside a resolution. The heuristic's own test of the payment is put beside the bound's no: where it
-     * would pay, the bound closed a payable answer. It is no judge: a no of both shows nothing.
+     * The audit's cross-check of a yes that {@link #payable} removes off priority (an optional cost, a payment to
+     * prevent an effect, a trigger's cost; O-201). No judged play is made there, since nothing marks the game inside a
+     * resolution. The heuristic's own test of the payment is put beside the bound's no: where it would pay, the bound
+     * closed a payable answer. It is no judge: a no of both shows nothing.
      */
     private void payableCheck(Cost cost, SpellAbility sa) {
         count("payable_no");
         boolean can;
         try {
-            can = V2Opt.quiet(getGame(), "payable_check", () -> forge.ai.ComputerUtilMana.canPayManaCost(
+            can = V2Opt.quiet(getGame(), "payable_check", () -> ComputerUtilMana.canPayManaCost(
                     manaOf(cost.getCostMana(), sa), sa, getPlayer(),
                     false));
         } catch (RuntimeException e) {
@@ -2224,23 +1618,19 @@ public class V2Controller extends V2Base {
         if (can) {
             count("payable_no:heuristic_yes");
             if (payablePrinted++ < 60) {
-                System.err.println("[v2-check] PAYABLE_UNSOUND "
-                        + sa.getHostCard() + " | " + V2Opt.trunc(String.valueOf(sa)).replace('\n', ' ') + " | cost "
-                        + cost + " | turn " + getGame().getPhaseHandler().getTurn() + " "
-                        + getGame().getPhaseHandler().getPhase());
+                V2Audit.tell(getGame(), "PAYABLE_UNSOUND ", sa, sa, " | cost " + cost, "");
             }
         }
     }
 
-    /** The mana part of a cost paid at resolution, an X in it as the number the payment will take
-     *  ({@code PlaySpellAbility.payManaCost}; interface version 7, point 15). */
-    private static forge.game.mana.ManaCostBeingPaid manaOf(forge.game.cost.CostPartMana mc, SpellAbility sa) {
-        final forge.game.mana.ManaCostBeingPaid out = new forge.game.mana.ManaCostBeingPaid(mc.getManaCostFor(sa));
+    /** The mana part of a cost paid at resolution, an X in it as the number the payment will take ({@code
+     *  PlaySpellAbility.payManaCost}). */
+    private static ManaCostBeingPaid manaOf(CostPartMana mc, SpellAbility sa) {
+        final ManaCostBeingPaid out = new ManaCostBeingPaid(mc.getManaCostFor(sa));
         if (mc.getAmountOfX() > 0) {
             final String x = sa.getParamOrDefault("XAlternative", sa.getSVar("X"));
             if (!"Count$xPaid".equals(x) && !x.isEmpty()) {
-                out.setXManaCostPaid(forge.game.ability.AbilityUtils.calculateAmount(sa.getHostCard(), x, sa),
-                        sa.getXColor());
+                out.setXManaCostPaid(AbilityUtils.calculateAmount(sa.getHostCard(), x, sa), sa.getXColor());
             } else if (sa.getXManaCostPaid() != null) {
                 out.setXManaCostPaid(sa.getXManaCostPaid(), sa.getXColor());
             }
@@ -2250,7 +1640,7 @@ public class V2Controller extends V2Base {
 
     private static String need(Cost cost, SpellAbility sa) {
         try {
-            final forge.game.cost.CostPartMana mc = cost.getCostMana();
+            final CostPartMana mc = cost.getCostMana();
             if (mc == null) {
                 return null;
             }
@@ -2263,7 +1653,7 @@ public class V2Controller extends V2Base {
 
     /** Pay or not, then a person's payment at resolution, each part and the mana by the seat's asks. */
     private boolean payOrNot(String cb, String subj, Cost cost, SpellAbility sa, String prompt,
-            java.util.function.BooleanSupplier heuristic, Object... given) {
+            BooleanSupplier heuristic, Object... given) {
         final V2Asks.Once<Boolean> stock = new V2Asks.Once<>(heuristic::getAsBoolean);
         final long before = V2Frame.lastAsk(getGame());
         final boolean yes = asks.decide(cb, sa, subj, need(cost, sa), payable(cost, sa), stock::get,
@@ -2271,7 +1661,7 @@ public class V2Controller extends V2Base {
         if (stock.taken() || !yes) {
             return yes;
         }
-        // a yes whose payment the engine refuses did not stand (point 10; Astra's review of the build, 5b)
+        // a yes whose payment the engine refuses did not stand
         return dropIfRefused(PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt),
                 before + 1, "pay_refused");
     }
@@ -2288,7 +1678,7 @@ public class V2Controller extends V2Base {
             count("unless_already_paid");       // another player paid: paying again changes nothing
             return false;
         }
-        return payOrNot("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)", null, cost, sa, null,
+        return payOrNot(V2Asks.PREVENT, null, cost, sa, null,
                 () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers), V2Asks.players(allPayers));
     }
 
@@ -2301,8 +1691,8 @@ public class V2Controller extends V2Base {
         if (cost.isOnlyManaCost() && cost.getTotalMana().isZero()) {
             return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
         }
-        return payOrNot("payCombatCost(Card,Cost,SpellAbility,String)",
-                card == null ? null : "{\"e\":" + card.getId() + "}", cost, sa, prompt,
+        return payOrNot(V2Asks.COMBAT_COST,
+                asks.ref(card), cost, sa, prompt,
                 () -> super.payCombatCost(card, cost, sa, prompt));
     }
 
@@ -2333,13 +1723,12 @@ public class V2Controller extends V2Base {
         if (STOCK_TARGETS || !live()) {
             return super.chooseTargetsFor(currentAbility);
         }
-        return step(V2Targets.CB, V2Targets.CB, false, false,
+        return inject.step(V2Targets.CB, V2Targets.CB, false, false,
                 () -> V2Targets.choose(this, asks, currentAbility, () -> super.chooseTargetsFor(currentAbility)));
     }
 
     @Override
-    public forge.game.spellability.TargetChoices chooseNewTargetsFor(SpellAbility ability,
-            java.util.function.Predicate<GameObject> filter, boolean optional) {
+    public TargetChoices chooseNewTargetsFor(SpellAbility ability, Predicate<GameObject> filter, boolean optional) {
         Census.entered(getGame(), getPlayer(), "chooseNewTargetsFor", "ability", Census.str(ability), "optional", optional);
         if (STOCK_TARGETS || !live()) {
             return super.chooseNewTargetsFor(ability, filter, optional);
@@ -2353,7 +1742,7 @@ public class V2Controller extends V2Base {
 
     @Override
     public Object vote(SpellAbility sa, String prompt, List<Object> options,
-            com.google.common.collect.ListMultimap<Object, Player> votes, Player forPlayer, boolean optional) {
+            ListMultimap<Object, Player> votes, Player forPlayer, boolean optional) {
         Census.entered(getGame(), getPlayer(), "vote", "sa", Census.str(sa), "prompt", prompt, "options", Census.sz(options), "votes", Census.sz(votes), "forPlayer", Census.str(forPlayer), "optional", optional);
         if (!live()) {
             return super.vote(sa, prompt, options, votes, forPlayer, optional);
@@ -2399,7 +1788,7 @@ public class V2Controller extends V2Base {
         }
         final boolean yes = asks.confirmAction(sa, mode, cardToShow,
                 () -> super.confirmAction(sa, mode, message, options, cardToShow, params));
-        if (yes && sa != null && sa.getApi() == forge.game.ability.ApiType.Play) {
+        if (yes && sa != null && sa.getApi() == ApiType.Play) {
             playConfirmed = sa;
             playConfirmedAt = V2Frame.lastAsk(getGame());
         }
@@ -2568,12 +1957,12 @@ public class V2Controller extends V2Base {
         if (m == null) {
             return asks.chooseColor(sa, colors, () -> super.chooseColor(message, sa, colors));
         }
-        // a source tapped in a payment: the colours still able to pay (interface version 7, point 13)
+        // a source tapped in a payment: the colours still able to pay
         final ColorSet read = V2Judge.free() && !V2Judge.collecting() ? null : V2Pay.menu(this, m, colors, true);
         final ColorSet menu = V2Judge.free() ? V2Pay.menu(this, m, colors, false) : read;
         final byte color = asks.chooseColor(sa, menu, () -> super.chooseColor(message, sa, menu));
         if (V2Judge.collecting() && !read.hasAnyColor(color)) {
-            m.cut(forge.card.MagicColor.toShortString(color));
+            m.cut(MagicColor.toShortString(color));
         }
         return color;
     }
@@ -2721,9 +2110,8 @@ public class V2Controller extends V2Base {
     }
 
     @Override
-    public org.apache.commons.lang3.tuple.Pair<forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>
-            chooseTarget(SpellAbility sa, List<org.apache.commons.lang3.tuple.Pair<
-                    forge.game.spellability.SpellAbilityStackInstance, forge.game.GameObject>> allTargets) {
+    public Pair<SpellAbilityStackInstance, GameObject>
+            chooseTarget(SpellAbility sa, List<Pair< SpellAbilityStackInstance, GameObject>> allTargets) {
         Census.entered(getGame(), getPlayer(), "chooseTarget", "sa", Census.str(sa), "allTargets", Census.sz(allTargets));
         if (!live()) {
             return super.chooseTarget(sa, allTargets);
@@ -2740,37 +2128,35 @@ public class V2Controller extends V2Base {
         return asks.chooseKeywordForPump(options, sa, tgtCard, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
-    /** A card's name over the faces of the game's pool that pass the engine's test, in name order (interface
-     *  version 6, point 8). */
+    /** A card's name over the faces of the game's pool that pass the engine's test, in name order. */
     @Override
-    public String chooseCardName(SpellAbility sa, java.util.function.Predicate<forge.card.ICardFace> cpp, String valid,
-            String message) {
+    public String chooseCardName(SpellAbility sa, Predicate<ICardFace> cpp, String valid, String message) {
         Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "valid", valid, "message",
                 message);
         if (!live()) {
             return super.chooseCardName(sa, cpp, valid, message);
         }
-        return asks.cardName("chooseCardName(SpellAbility,Predicate,String,String)", sa, V2Names.menu(getGame(), cpp));
+        return asks.cardName(V2Asks.CARD_NAME, sa, V2Names.menu(getGame(), cpp));
     }
 
-    /** A card's name of a list the effect gives, offered as given (interface version 6, point 8). */
+    /** A card's name of a list the effect gives, offered as given. */
     @Override
-    public String chooseCardName(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+    public String chooseCardName(SpellAbility sa, List<ICardFace> faces, String message) {
         Census.entered(getGame(), getPlayer(), "chooseCardName", "sa", Census.str(sa), "faces", Census.sz(faces),
                 "message", message);
         if (!live()) {
             return super.chooseCardName(sa, faces, message);
         }
         List<String> names = new ArrayList<>();
-        for (forge.card.ICardFace f : faces) {
+        for (ICardFace f : faces) {
             if (f != null && !names.contains(f.getName())) {
                 names.add(f.getName());
             }
         }
-        return asks.cardName("chooseCardName(SpellAbility,List,String)", sa, names);
+        return asks.cardName(V2Asks.CARD_NAME_OF_LIST, sa, names);
     }
 
-    /** Which of two piles, each shown as the effect shows it (interface version 6, point 8). */
+    /** Which of two piles, each shown as the effect shows it. */
     @Override
     public boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceUp) {
         Census.entered(getGame(), getPlayer(), "chooseCardsPile", "sa", Census.str(sa), "pile1", Census.sz(pile1),
@@ -2782,7 +2168,7 @@ public class V2Controller extends V2Base {
     }
 
     @Override
-    public forge.card.ICardFace chooseSingleCardFace(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+    public ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, String message) {
         Census.entered(getGame(), getPlayer(), "chooseSingleCardFace", "sa", Census.str(sa), "faces", Census.sz(faces), "message", message);
         if (!live()) {
             return super.chooseSingleCardFace(sa, faces, message);
@@ -2818,8 +2204,8 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.orderSimultaneousSa(activePlayerSAs);
         }
-        // the answer's first item resolves first; at a fault the heuristic's list, whose first item resolves last
-        // under its own push, is turned round for the push below (registry O-202)
+        // the answer's first item resolves first; at a fault the heuristic's list, whose first item resolves last under
+        // its own push, is turned round for the push below (O-202)
         return asks.orderSimultaneousSa(activePlayerSAs,
                 () -> V2Asks.turned(super.orderSimultaneousSa(activePlayerSAs)));
     }

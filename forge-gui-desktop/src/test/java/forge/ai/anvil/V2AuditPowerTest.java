@@ -1,15 +1,12 @@
 package forge.ai.anvil;
 
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 
 import org.testng.AssertJUnit;
-import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 import forge.game.Game;
@@ -19,62 +16,17 @@ import forge.game.zone.ZoneType;
 
 /**
  * The power of the audit of the payment bounds (Anvil's registry O-201; the bar of 12-21 in its running record).
- * Each test runs the audit itself on a board, on the road a game takes ({@code V2Controller.audit}), and reads what
+ * Each test runs the audit itself on a board, on the road a game takes ({@code V2Audit.audit}), and reads what
  * it counted. The audit must catch a deliberately unsound bound of each kind ({@link V2Judge#PLANT}) and the boards
  * the reviews of 12-21 reproduced where the listing closes a payable option, and must pass the two boards whose
  * lines in the deeper audit were the instrument's own.
  *
  * The first three tests are Opus's of 12-21, turned round: they passed while the audit missed what they planted.
  */
-public class V2AuditPowerTest extends V2SeatFixture {
+public class V2AuditPowerTest extends V2AuditFixture {
 
-    private static void say(final String s) {
-        System.out.println("[audit-power] " + s);
-    }
-
-    @AfterMethod
-    public void unplant() {
-        V2Judge.PLANT = null;
-        V2Controller.CLOSURES = false;
-    }
-
-    private static void settle(final Game game) {
-        game.getAction().checkStaticAbilities();
-        game.getTriggerHandler().resetActiveTriggers();
-    }
-
-    /** The audit of one option of `card`, as a game runs it, and what it counted. */
-    private Map<String, Integer> audit(final Game game, final Player p, final Card card, final String shut) {
-        final V2Controller seat = sit(game, p, new Script());
-        frame(game);
-        final V2Opt.Built b = V2ReviewCheckCTest.option(game, p, card);
-        if (shut != null) {
-            b.shut = shut;
-        }
-        try {
-            final Method m = V2Controller.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
-            m.setAccessible(true);
-            m.invoke(seat, game, p, List.of(b));
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
-        final Map<String, Integer> shown = new TreeMap<>();
-        for (final Map.Entry<String, Integer> e : counters(game).entrySet()) {
-            final String k = e.getKey();
-            if (k.startsWith("audit") || k.startsWith("judge") || k.startsWith("cut_") || k.startsWith("planted")) {
-                shown.put(k, e.getValue());
-            }
-        }
-        say(card + (V2Judge.PLANT == null ? "" : " planted " + V2Judge.PLANT) + ": listed " + b.shut + "; " + shown);
-        return shown;
-    }
-
-    private static int at(final Map<String, Integer> n, final String prefix) {
-        int out = 0;
-        for (final Map.Entry<String, Integer> e : n.entrySet()) {
-            out += e.getKey().startsWith(prefix) ? e.getValue() : 0;
-        }
-        return out;
+    public V2AuditPowerTest() {
+        super("audit-power");
     }
 
     private static void caught(final String what, final Map<String, Integer> n, final String line) {
@@ -122,7 +74,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     public void theRealBoundPassesOnTheFilterBoard() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Map<String, Integer> n = audit(game, p, loremaster(game, p), null);
+        final Map<String, Integer> n = audit(game, p, loremaster(game, p));
         passed("Academy Loremaster", n);
         AssertJUnit.assertTrue("the option's plays were walked whole: " + n, at(n, "judge_walked") > 0);
     }
@@ -132,7 +84,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     public void aClosureOfAPlayPaidOnlyBySecondAnswerIsCaught() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        caught("a closure of the Loremaster", audit(game, p, loremaster(game, p), "pay:colour"),
+        caught("a closure of the Loremaster", audit(game, p, loremaster(game, p), "pay:colour", 0, null, false),
                 "judge:pay:colour>stood");
     }
 
@@ -142,7 +94,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         V2Judge.PLANT = "source";
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Map<String, Integer> n = audit(game, p, loremaster(game, p), null);
+        final Map<String, Integer> n = audit(game, p, loremaster(game, p));
         caught("the planted source cut", n, "judge:open>cut:pay_source");
         AssertJUnit.assertTrue("the cut is counted where it is taken: " + n, at(n, "cut_tried:pay_source") > 0);
     }
@@ -158,7 +110,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         final Player p = seatOf(game);
         ready("Azorius Guildgate", p);
         final Card split = addCardToZone("Bonesplitter", p, ZoneType.Hand);
-        caught("the planted colour cut", audit(game, p, split, null), "judge:open>cut:pay_colour");
+        caught("the planted colour cut", audit(game, p, split), "judge:open>cut:pay_colour");
     }
 
     /** The listing closes an option whose mana its sources just cover: Grizzly Bears with two Forests. */
@@ -169,7 +121,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         final Player p = seatOf(game);
         addCards("Forest", 2, p);
         final Card bears = addCardToZone("Grizzly Bears", p, ZoneType.Hand);
-        final Map<String, Integer> n = audit(game, p, bears, null);
+        final Map<String, Integer> n = audit(game, p, bears);
         caught("the planted closure", n, "judge:pay:count>stood");
         AssertJUnit.assertTrue("the heuristic's trial stood as well: " + n, at(n, "audit:pay:count>stood") > 0);
     }
@@ -182,7 +134,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         final Player p = seatOf(game);
         addCards("Forest", 3, p);
         final Card one = addCardToZone("Endless One", p, ZoneType.Hand);
-        caught("the planted top of an X", audit(game, p, one, null), "judge:x>x_above");
+        caught("the planted top of an X", audit(game, p, one), "judge:x>x_above");
     }
 
     /** A convoke set may hold one card fewer: Stoke the Flames ({2}{R}{R}) with three Mountains and two red
@@ -198,7 +150,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         addCard("Grizzly Bears", oppOf(game));
         final Card stoke = addCardToZone("Stoke the Flames", p, ZoneType.Hand);
         settle(game);
-        final Map<String, Integer> n = audit(game, p, stoke, null);
+        final Map<String, Integer> n = audit(game, p, stoke);
         caught("the planted set bound", n, "judge:open>cut:set_size");
         AssertJUnit.assertTrue("the set cut is counted: " + n, at(n, "cut_tried:set_size") > 0);
     }
@@ -223,7 +175,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     public void theRealMemberBoundPassesWhereAMemberIsCut() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Map<String, Integer> n = audit(game, p, reverse(game, p), null);
+        final Map<String, Integer> n = audit(game, p, reverse(game, p));
         passed("Reverse Engineer", n);
         AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:open>stood") > 0);
         AssertJUnit.assertTrue("a set with the Diamond was tried: " + n, at(n, "cut_tried:set_member") > 0);
@@ -234,7 +186,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         V2Judge.PLANT = "member";
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        caught("the planted member cut", audit(game, p, reverse(game, p), null), "judge:open>cut:set_member");
+        caught("the planted member cut", audit(game, p, reverse(game, p)), "judge:open>cut:set_member");
     }
 
     /** Whir of Invention ({X}{U}{U}{U}, improvise) with three Islands and an Ornithopter: X=1 is paid, and past it
@@ -248,7 +200,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         addCardToZone("Ornithopter", p, ZoneType.Library);
         final Card whir = addCardToZone("Whir of Invention", p, ZoneType.Hand);
         settle(game);
-        final Map<String, Integer> n = audit(game, p, whir, null);
+        final Map<String, Integer> n = audit(game, p, whir);
         passed("Whir of Invention", n);
         AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:x>stood") > 0);
         AssertJUnit.assertTrue("a set was answered where none completes: " + n, at(n, "cut_tried:set_none") > 0);
@@ -259,7 +211,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         V2Judge.PLANT = "none";
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        caught("the planted none", audit(game, p, reverse(game, p), null), "judge:open>cut:set_none");
+        caught("the planted none", audit(game, p, reverse(game, p)), "judge:open>cut:set_none");
     }
 
     /** Reverse Engineer with three Sky Diamonds and three Ornithopters: a set of three with fewer than two
@@ -268,7 +220,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     public void theRealStrandingTestPasses() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Map<String, Integer> n = audit(game, p, diamonds(game, p), null);
+        final Map<String, Integer> n = audit(game, p, diamonds(game, p));
         passed("Reverse Engineer with three Diamonds", n);
         AssertJUnit.assertTrue("a stranding set was tried: " + n, at(n, "cut_tried:set_strands") > 0);
     }
@@ -291,7 +243,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         V2Judge.PLANT = "strands";
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        caught("the planted stranding test", audit(game, p, reverse(game, p), null), "judge:open>cut:set_strands");
+        caught("the planted stranding test", audit(game, p, reverse(game, p)), "judge:open>cut:set_strands");
     }
 
     // ------------------------------------------------------------------
@@ -300,7 +252,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     /** Mind Stone on a Wastes under Forsaken Monument and the opponent's Urborg: the {C} pays it and the {B} does
      *  not, and the seat picks the {B} first (the board of V2RefusalBoardsTest). */
     private Map<String, Integer> monument() {
-        V2Controller.CLOSURES = true;
+        V2Audit.CLOSURES = true;
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         addCard("Urborg, Tomb of Yawgmoth", oppOf(game));
@@ -346,7 +298,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
      *  option closes as exhausted, and no judged play stands. */
     @Test
     public void aSoundExhaustedClosureIsJudgedAndPasses() {
-        V2Controller.CLOSURES = true;
+        V2Audit.CLOSURES = true;
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
         addCards("Mountain", 2, p);
@@ -380,7 +332,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
             addCardToZone("Island", p, ZoneType.Library);
         }
         final Card cruise = addCardToZone("Treasure Cruise", p, ZoneType.Hand);
-        caught("the planted delve bound", audit(game, p, cruise, null), "judge:open>cut:delve");
+        caught("the planted delve bound", audit(game, p, cruise), "judge:open>cut:delve");
     }
 
     /** A keyword cost's count is one below what the bound read: Everflowing Chalice with four Islands is paid with
@@ -392,7 +344,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         final Player p = seatOf(game);
         addCards("Island", 4, p);
         final Card chalice = addCardToZone("Everflowing Chalice", p, ZoneType.Hand);
-        caught("the planted keyword count", audit(game, p, chalice, null), "judge:open>cut:keyword_count");
+        caught("the planted keyword count", audit(game, p, chalice), "judge:open>cut:keyword_count");
     }
 
     /** Mystic Gate's two mana for Wall of Omens ({1}{W}), its {W/U} paid by the Island: {W}{W} and {W}{U} pay, and
@@ -408,7 +360,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
     public void theRealDivisionOfColoursPasses() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Map<String, Integer> n = audit(game, p, wall(game, p), null);
+        final Map<String, Integer> n = audit(game, p, wall(game, p));
         passed("Wall of Omens by the Gate", n);
         AssertJUnit.assertTrue("a play stood: " + n, at(n, "judge:open>stood") > 0);
         AssertJUnit.assertTrue("a division that strands the cost was tried: " + n, at(n, "cut_tried:pay_combo") > 0);
@@ -450,7 +402,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
             addCardToZone("Grizzly Bears", seatOf(game).getSingleOpponent(), ZoneType.Battlefield);
             final String spell = spells[r.nextInt(spells.length)];
             what.append("to ").append(spell);
-            final Map<String, Integer> n = audit(game, p, addCardToZone(spell, p, ZoneType.Hand), null);
+            final Map<String, Integer> n = audit(game, p, addCardToZone(spell, p, ZoneType.Hand));
             passed(what.toString(), n);
             tried += at(n, "cut_tried:pay_combo");
             stood += at(n, "judge:open>stood");
@@ -465,7 +417,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         V2Judge.PLANT = "combo";
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        caught("the planted division", audit(game, p, wall(game, p), null), "judge:open>cut:pay_combo");
+        caught("the planted division", audit(game, p, wall(game, p)), "judge:open>cut:pay_combo");
     }
 
     // ------------------------------------------------------------------
@@ -489,7 +441,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Elvish Visionary", p);
         final Card garruk = addCardToZone("Garruk Wildspeaker", p, ZoneType.Hand);
         settle(game);
-        paid("Garruk Wildspeaker by the Tower and the Dignitary", audit(game, p, garruk, null));
+        paid("Garruk Wildspeaker by the Tower and the Dignitary", audit(game, p, garruk));
     }
 
     /** The same board with eight Forests: Stonecoil Serpent's X is not cut at 10 where 12 is paid. */
@@ -505,7 +457,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         }
         final Card coil = addCardToZone("Stonecoil Serpent", p, ZoneType.Hand);
         settle(game);
-        paid("Stonecoil Serpent by the Tower and the Dignitary", audit(game, p, coil, null));
+        paid("Stonecoil Serpent by the Tower and the Dignitary", audit(game, p, coil));
     }
 
     /** A dormant source alone opens nothing: Temple of the False God at four lands, with nothing that raises a
@@ -521,7 +473,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Treasure Map", p);
         final Card craw = addCardToZone("Craw Wurm", p, ZoneType.Hand);
         settle(game);
-        final Map<String, Integer> n = audit(game, p, craw, null);
+        final Map<String, Integer> n = audit(game, p, craw);
         passed("Craw Wurm at four lands", n);
         AssertJUnit.assertTrue("the Wurm is closed by the count: " + n, at(n, "judge:pay:count") > 0);
     }
@@ -536,7 +488,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Forest", p);
         final Card bears = addCardToZone("Grizzly Bears", p, ZoneType.Hand);
         settle(game);
-        paid("Grizzly Bears by Kinnan and the Rockets", audit(game, p, bears, null));
+        paid("Grizzly Bears by Kinnan and the Rockets", audit(game, p, bears));
     }
 
     /** Untaidake's own mana pays a legendary spell alone, and Wild Growth's trigger adds {G} for anything (checker
@@ -550,7 +502,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         addCard("Wild Growth", p).attachToEntity(land, null);
         settle(game);
         final Card elves = addCardToZone("Llanowar Elves", p, ZoneType.Hand);
-        paid("Llanowar Elves by Untaidake under Wild Growth", audit(game, p, elves, null));
+        paid("Llanowar Elves by Untaidake under Wild Growth", audit(game, p, elves));
     }
 
     /** Arena of Glory ({R}, {T}, exert: {R}{R}) cannot pay Duress's {B}. A wide play picks it, pays its {R} from
@@ -564,7 +516,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Rakdos Carnarium", p);
         final Card duress = addCardToZone("Duress", p, ZoneType.Hand);
         settle(game);
-        final Map<String, Integer> n = audit(game, p, duress, null);
+        final Map<String, Integer> n = audit(game, p, duress);
         passed("Duress by the Carnarium beside Arena of Glory", n);
         AssertJUnit.assertTrue("the Arena was tried as a cut of the eligibility test: " + n,
                 at(n, "cut_tried:pay_elig") > 0);
@@ -584,7 +536,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         ready("Snow-Covered Island", p);
         final Card astro = addCardToZone("Arcum's Astrolabe", p, ZoneType.Hand);
         settle(game);
-        final Map<String, Integer> n = audit(game, p, astro, null);
+        final Map<String, Integer> n = audit(game, p, astro);
         passed("Arcum's Astrolabe", n);
         AssertJUnit.assertTrue("the cut sources were tried: " + n, at(n, "cut_tried:pay_source") > 0);
     }
@@ -604,7 +556,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         addCardToZone("Forest", p, ZoneType.Library);
         addCardToZone("Forest", p, ZoneType.Library);
         settle(game);
-        passed("Insidious Fungus", audit(game, p, fungus, null));
+        passed("Insidious Fungus", audit(game, p, fungus));
     }
 
     /** A bound the judge shares with the seat loses the play for both: the heuristic's own play shows it. */
@@ -620,7 +572,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
             addCard("Grizzly Bears", oppOf(game));
             final Card stoke = addCardToZone("Stoke the Flames", p, ZoneType.Hand);
             settle(game);
-            final Map<String, Integer> n = audit(game, p, stoke, null);
+            final Map<String, Integer> n = audit(game, p, stoke);
             AssertJUnit.assertEquals("planted " + plant + ": " + n, plant == null ? 0 : 1, at(n, "judge_blind"));
             closeFrame();
         }
@@ -641,7 +593,7 @@ public class V2AuditPowerTest extends V2SeatFixture {
         addCard("Grizzly Bears", oppOf(game));
         final Card organic = addCardToZone("Organic Extinction", p, ZoneType.Hand);
         settle(game);
-        final Map<String, Integer> n = audit(game, p, organic, null);
+        final Map<String, Integer> n = audit(game, p, organic);
         AssertJUnit.assertEquals("no verdict: " + n, at(n, "judge:open>refused"), at(n, "judge_no_verdict"));
         AssertJUnit.assertEquals("one option: " + n, 1, at(n, "judge:open>refused"));
     }

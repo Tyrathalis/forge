@@ -1,15 +1,16 @@
 package forge.ai.anvil;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * The failed prefixes of one scope (interface version 6, point 1; registry O-181): of one option in one priority
- * window, where a refused action is undone, or of one callback's invocations that the engine judges whole and
- * asks again (a declaration, a target set, a cost part's set).
+ * The failed prefixes of one scope (O-181): of one option in one priority window, where a refused action is undone, or
+ * of one callback's invocations that the engine judges whole and asks again (a declaration, a target set, a cost part's
+ * set).
  *
  * A scope's path is the seat's asks since the attempt began, each with the answer that was applied. A refusal
  * excludes the path up to its last choice, the last ask the model answered with more than one answer open: a
@@ -28,11 +29,11 @@ final class V2Excl {
     /** How many whole answers an ask may have and still be exhausted; past it an ask is taken never to be. */
     static final long CAP = 1L << 16;
 
-    /** One ask of a path. */
     /** A refusal no prefix is established for: {@link #fail} after a fault, or after the proof's own refusal that the
      *  attempt went on from. */
     static final String UNATTRIBUTED = "?";
 
+    /** One ask of a path. */
     static final class Step {
         /** What the ask was ({@link #id}). */
         final String id;
@@ -87,7 +88,7 @@ final class V2Excl {
         // ask for another, whatever order the cards were picked in (O-181).
         return a.cb + "|" + a.step + "|" + a.form + "|"
                 + (a.form.equals("number") ? a.lo + ".." + a.hi : a.opts.size() + ":" + a.min + ".." + a.max)
-                + (a.weights == null ? "" : ":" + a.budget + java.util.Arrays.toString(a.weights))
+                + (a.weights == null ? "" : ":" + a.budget + Arrays.toString(a.weights))
                 + "|" + a.q + "|" + a.subj + "|" + (a.host == null ? "" : a.host.getId()) + "|" + a.ak + a.aboutKey();
     }
 
@@ -126,8 +127,8 @@ final class V2Excl {
         return path.size();
     }
 
-    /** Takes the last `n` steps off the path: an attempt of an invocation inside this scope that was refused and
-     *  asked again, which no replay repeats (Neon's review of the build, N9). */
+    /** Takes the last `n` steps off the path: an attempt of an invocation inside this scope that was refused and asked
+     *  again, which no replay repeats. */
     void forget(int n) {
         if (!inert && n > 0 && path.size() >= n) {
             path.subList(path.size() - n, path.size()).clear();
@@ -200,10 +201,9 @@ final class V2Excl {
         int j = lastChoice(path, end - 1);
         for (int i = j + 1; i < end; i++) {
             if (path.get(i).fault) {
-                // A fault after the last choice establishes nothing: the heuristic's answer, or none, may be what
-                // the engine refused, and an answer the seat could give may stand (O-181; Astra's review of the
-                // build, 3a). Nothing is excluded, and the refusal counts toward the option's closure as a
-                // truncation.
+                // A fault after the last choice establishes nothing: the heuristic's answer, or none, may be what the
+                // engine refused, and an answer the seat could give may stand (O-181). Nothing is excluded, and the
+                // refusal counts toward the option's closure as a truncation.
                 refused++;
                 last = UNATTRIBUTED;
                 return null;

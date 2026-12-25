@@ -8,11 +8,13 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 
 import com.github.luben.zstd.ZstdOutputStream;
 
@@ -23,6 +25,7 @@ import forge.game.card.Card;
 import forge.game.phase.PhaseHandler;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
+import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 
 /**
@@ -34,9 +37,8 @@ import forge.item.PaperCard;
  * beside Obs, which writes version 3 and is not touched, and it is off unless
  * AnvilRun is given -v2frame.
  *
- * <p>A frame holds no engine object id that counts up over a worker's life
- * (point 9): a game's frame is the same bytes in any two launches of one jar,
- * but for its wall time and the names a launch gives it.
+ * <p>A frame holds no engine object id that counts up over a worker's life: a game's frame is the same bytes in any two
+ * launches of one jar, but for its wall time and the names a launch gives it.
  *
  * <p>One zstd frame a game, JSON lines inside, and a sidecar index, as in
  * version 3. Static and synchronized like Obs: one worker plays one game at a
@@ -51,10 +53,10 @@ public final class V2Frame {
      *  carries it, and a server built with another catalogue ends the session (wire.proto, WorkerHello). */
     public static final String CATALOGUE_SHA256 = "43a7876f57af2485c6e895b595f2a10ccfe687fd1bf6e7268c98958ab850082b";
 
-    /** The game record's `asks.plain_taps` (point 11): whether a priority ask lists every mana ability, one whose
-     *  whole cost is a tap and whose whole effect is mana among them. Off unless -Danvil.v2.plain_taps=true. The
-     *  setting is read when a game's frame begins and holds for that game, so that the record is true of every ask
-     *  of it; with no frame open it is the property as it stands. */
+    /** The game record's `asks.plain_taps`: whether a priority ask lists every mana ability, one whose whole cost is a
+     *  tap and whose whole effect is mana among them. Off unless -Danvil.v2.plain_taps=true. The setting is read when a
+     *  game's frame begins and holds for that game, so that the record is true of every ask of it; with no frame open
+     *  it is the property as it stands. */
     public static final String PLAIN_TAPS_PROPERTY = "anvil.v2.plain_taps";
     private static volatile boolean plainTaps;
     private static volatile boolean plainTapsHeld;
@@ -64,7 +66,7 @@ public final class V2Frame {
     }
 
     /** Who is handed every record of a game's frame as it is written: the wire, which sends a served seat's
-     *  server the frame's own bytes (interface, point 1). */
+     *  server the frame's own bytes (docs/design/v2-interface.md). */
     public interface Tap {
         /** A game's frame begins; its first record is the game's. */
         void start(String gameId);
@@ -125,7 +127,7 @@ public final class V2Frame {
     /** The seat of each ask, by its place. */
     private static final List<Integer> SEATS = new ArrayList<>();
     private static int nextAct;
-    /** The next invocation of a seat's callback (interface version 5, point 1). */
+    /** The next invocation of a seat's callback. */
     private static int nextCall;
     /** The seat that plays first, once the engine has settled it; -1 before. */
     private static int first;
@@ -154,7 +156,7 @@ public final class V2Frame {
     }
 
     // ------------------------------------------------------------------
-    // the recorded seat's replay (interface version 7, points 5 to 7; V2Replay)
+    // the recorded seat's replay (V2Replay)
 
     /** Everything of the writer that a record moves. */
     static final class State {
@@ -279,10 +281,10 @@ public final class V2Frame {
     }
 
     /**
-     * How the replay of an action or a declaration of a recorded seat ended (interface version 7, points 5 to 7):
-     * `from` is the place of its first ask (a priority ask, for an action), and every ask of the seat from there to
-     * this mark is its asks. `why` null: `replay`, the two roads ended alike, and the asks are the served seat's.
-     * Else `replay_failed`, and none of them is a label.
+     * How the replay of an action or a declaration of a recorded seat ended: `from` is the place of its first ask (a
+     * priority ask, for an action), and every ask of the seat from there to this mark is its asks. `why` null:
+     * `replay`, the two roads ended alike, and the asks are the served seat's. Else `replay_failed`, and none of them
+     * is a label.
      */
     static synchronized void replayed(Game g, Player p, long opened, String why) {
         if (!on(g) || shut || opened < 0) {
@@ -341,10 +343,6 @@ public final class V2Frame {
             }
             file = null;
         }
-    }
-
-    static int gameIndex() {
-        return gameIdx;
     }
 
     public static synchronized void startGame(int idx0, long seed, Game g, String fmt) {
@@ -421,8 +419,8 @@ public final class V2Frame {
                 sb.append(",\"profile\":").append(Obs.q(((LobbyPlayerAi) lp).getAiProfile()));
             }
             if (p.getController() instanceof V2Controller) {
-                // the seat's generating network, as its answerer names it: on the wire the network the server's
-                // hello named, "<checkpoint>@<checkpoint_sha256>" (V2Wire.network; point 23)
+                // the seat's generating network, as its answerer names it: on the wire the network the server's hello
+                // named, "<checkpoint>@<checkpoint_sha256>" (V2Wire.network)
                 sb.append(",\"ans\":\"model\",\"ckpt\":").append(Obs.q(((V2Controller) p.getController()).answererName()))
                         .append(",\"knows_list\":true}");
             } else {
@@ -431,9 +429,9 @@ public final class V2Frame {
         }
         sb.append("],\"caps\":{\"turn\":").append(g.getRules().getAnvilTurnCap())
                 .append(",\"windows\":").append(g.getRules().getAnvilWindowCap())
-                .append(",\"loop\":").append(Census.loopTrip())     // the stock seat's loop cap (point 7)
+                .append(",\"loop\":").append(Census.loopTrip())     // the stock seat's loop cap
                 .append(",\"stack\":0},\"handover\":[],\"events\":true")
-                // the two settings of what a seat is asked (point 11); the parts of a cost are paid in the engine's order
+                // the two settings of what a seat is asked; the parts of a cost are paid in the engine's order
                 .append(",\"asks\":{\"plain_taps\":").append(plainTaps).append(",\"cost_order\":false}");
         if (V2Stops.on()) {
             sb.append(",\"stops\":").append(V2Stops.json());
@@ -515,9 +513,13 @@ public final class V2Frame {
         }
     }
 
-    static synchronized void count(Game g, String key) {
-        if (on(g) && !V2Judge.on()) {
-            int n = counts.merge(key, 1, Integer::sum);
+    static void count(Game g, String key) {
+        count(g, key, 1);
+    }
+
+    static synchronized void count(Game g, String key, int by) {
+        if (by > 0 && on(g) && !V2Judge.on()) {
+            int n = counts.merge(key, by, Integer::sum);
             if (n <= 2 && TRACE && (key.startsWith("live:") || key.startsWith("unrepresented:")
                     || key.startsWith("stock_pick") || key.endsWith("_error"))) {
                 new Throwable("V2Frame trace: " + key).printStackTrace();
@@ -530,19 +532,18 @@ public final class V2Frame {
     /** Parts of the writer switched off, to find which one moves a game
      *  (-Danvil.v2.skip=listing,obs,know,bus,tg,key). A frame written with any
      *  part off is not a frame. */
-    static final java.util.Set<String> SKIP = new java.util.HashSet<>(
-            java.util.Arrays.asList(System.getProperty("anvil.v2.skip", "").split(",")));
+    static final Set<String> SKIP = new HashSet<>(Arrays.asList(System.getProperty("anvil.v2.skip", "").split(",")));
 
     /** A diagnostic the driver supplies under -Danvil.v2.audit: it runs a part of the writer between two walks of
      *  the whole game and reports what the part left behind (contracts 2.9: a mask and a probe change nothing). */
     public interface Audit {
-        <T> T around(Game g, String part, java.util.function.Supplier<T> body);
+        <T> T around(Game g, String part, Supplier<T> body);
     }
 
     public static volatile Audit audit;
     private static final int AUDIT_GAME = Integer.getInteger("anvil.v2.audit.game", -1);
 
-    static <T> T audited(Game g, String part, java.util.function.Supplier<T> body) {
+    static <T> T audited(Game g, String part, Supplier<T> body) {
         final Audit a = audit;
         if (a == null || (AUDIT_GAME >= 0 && gameIdx != AUDIT_GAME)) {
             return body.get();
@@ -654,9 +655,9 @@ public final class V2Frame {
         if (a.whole || a.weights != null) {
             sb.append(",\"cond\":{");
             if (a.weights != null) {
-                // the options cost a part of one budget (interface version 7, point 12)
+                // the options cost a part of one budget
                 sb.append("\"budget\":{\"total\":").append(a.budget).append(",\"w\":")
-                        .append(java.util.Arrays.toString(a.weights).replace(" ", "")).append('}');
+                        .append(Arrays.toString(a.weights).replace(" ", "")).append('}');
             }
             if (a.whole) {
                 sb.append(a.weights != null ? "," : "").append("\"whole\":true");
@@ -678,9 +679,8 @@ public final class V2Frame {
             sb.append(",\"need\":").append(a.need);
         }
         if (a.trunc != null || a.closed != null) {
-            // a range or a list cut for a reason other than the soundness rule's (interface version 6, the rule
-            // under points 1 to 3): a reader never takes it for a complete one. A priority ask names the options
-            // closed whole for the window (point 1)
+            // a range or a list cut for a reason other than the soundness rule's: a
+            // reader never takes it for a complete one. A priority ask names the options closed whole for the window
             sb.append(",\"trunc\":{\"why\":").append(Obs.q(a.trunc != null ? a.trunc : "closed_whole"));
             if (a.closed != null) {
                 sb.append(",\"closed\":[");
@@ -692,7 +692,7 @@ public final class V2Frame {
             sb.append('}');
         }
         if (!a.out.isEmpty()) {
-            // the answers a failed prefix excludes here (interface version 6, point 1): no answer of the ask
+            // the answers a failed prefix excludes here: no answer of the ask
             sb.append(",\"out\":[");
             for (int i = 0; i < a.out.size(); i++) {
                 List<Integer> o = a.out.get(i);
@@ -736,8 +736,8 @@ public final class V2Frame {
         return s;
     }
 
-    /** What the callback is given and the ask does not otherwise name (interface version 7, point 11): a card, a
-     *  player, a destination zone, in the callback's order. */
+    /** What the callback is given and the ask does not otherwise name: a card, a player, a destination zone, in the
+     *  callback's order. */
     private static void about(StringBuilder sb, V2Ask a, int seat) {
         int n = 0;
         for (Object o : a.about) {
@@ -750,7 +750,7 @@ public final class V2Frame {
                 know.ref(one, ((Card) o).getId(), null);
             } else if (o instanceof Player) {
                 one.append("{\"pi\":").append(know.seatOf((Player) o)).append('}');
-            } else if (o instanceof forge.game.zone.ZoneType) {
+            } else if (o instanceof ZoneType) {
                 one.append("{\"sy\":").append(Obs.q(o.toString().toLowerCase())).append(",\"sp\":\"zone\"}");
             } else {
                 continue;
@@ -778,12 +778,12 @@ public final class V2Frame {
             sb.append(",\"ans\":{\"picks\":").append(picks.toString().replace(" ", "")).append('}');
         } else if (num != null) {
             sb.append(",\"ans\":{\"num\":").append(num).append('}');
-        }           // neither: a step that faulted and has no stock answer of its own (version 5, point 4)
+        }           // neither: a step that faulted and has no stock answer of its own
         if (a.readsHidden && !a.forced) {
             sb.append(",\"reads_hidden\":true");     // the heuristic's answer read cards the seat does not see
         }
         if (!a.forced && "model".equals(a.by) && a.logp != null) {
-            sb.append(",\"mdl\":{\"logp\":").append(java.util.Arrays.toString(a.logp).replace(" ", ""))
+            sb.append(",\"mdl\":{\"logp\":").append(Arrays.toString(a.logp).replace(" ", ""))
                     .append(",\"temp\":").append(a.temp).append(a.greedy ? ",\"greedy\":true}" : "}");
         }
         sb.append('}');
@@ -795,8 +795,8 @@ public final class V2Frame {
         return on(g) ? nextCall++ : -1;
     }
 
-    /** An invocation of a callback was refused whole, or a step of it faulted: its asks stand as they were asked,
-     *  and what is asked after them is another invocation (version 5, point 2). */
+    /** An invocation of a callback was refused whole, or a step of it faulted: its asks stand as they were asked, and
+     *  what is asked after them is another invocation. */
     static synchronized void redo(Game g, Player p, int call, int catt, String why) {
         if (!on(g) || call < 0) {
             return;
@@ -815,12 +815,11 @@ public final class V2Frame {
     }
 
     /**
-     * An attempt the seat answered inside an action did not stand while the action went on (interface version 6,
-     * point 10): a mana ability the seat chose in a payment that the engine refused or that the seat could not
-     * finish. Every ask of seat `p` from `from` to this mark is the attempt's: the pick of the source, which is an
-     * ask of the payment's invocation `call`, and every ask the activation put. The invocation `call` goes on. A
-     * call refused whole and asked again is marked `redo`, and an action that did not stand `undo`; what has none
-     * of the three marks stood.
+     * An attempt the seat answered inside an action did not stand while the action went on: a mana ability the seat
+     * chose in a payment that the engine refused or that the seat could not finish. Every ask of seat `p` from `from`
+     * to this mark is the attempt's: the pick of the source, which is an ask of the payment's invocation `call`, and
+     * every ask the activation put. The invocation `call` goes on. A call refused whole and asked again is marked
+     * `redo`, and an action that did not stand `undo`; what has none of the three marks stood.
      */
     static synchronized void drop(Game g, Player p, int call, long from, String why) {
         if (!on(g) || shut || from < 0 || V2Judge.on()) {      // the judge writes nothing (O-187)
@@ -892,21 +891,33 @@ public final class V2Frame {
         }
     }
 
+    /** An event of now, by the last ask, the turn and the phase; its caller writes what it holds and who sees it. */
+    private static PendingEvent pending(String kind) {
+        PendingEvent pe = new PendingEvent();
+        pe.s = seq - 1;
+        pe.turn = turn();
+        pe.phase = phase();
+        pe.kind = kind;
+        return pe;
+    }
+
+    /** The same, with the open action it is part of. */
+    private static PendingEvent inAction(String kind) {
+        PendingEvent pe = pending(kind);
+        Action act = actions.peek();
+        if (act != null) {
+            pe.act = act.id;
+        }
+        return pe;
+    }
+
     /** The engine tells a seat a value (notifyOfValue): a Value event that seat sees. */
     static synchronized void value(Game g, int viewer, int hostId, String value) {
         if (!on(g) || viewer < 0) {
             return;
         }
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = "Value";
+        PendingEvent pe = inAction("Value");
         pe.see = 1 << viewer;
-        Action act = actions.peek();
-        if (act != null) {
-            pe.act = act.id;
-        }
         pe.f.add("{");
         if (hostId >= 0) {
             pe.f.add("\"source\":");
@@ -932,18 +943,18 @@ public final class V2Frame {
         close(g, committed ? "commit" : "undo", why, -1, null);
     }
 
-    /** Closes the open action as undone (interface version 6, point 1): `fail` is the place of the ask its
-     *  failure is established at (-1: none written), and `closed` says the option closed for the window with it,
-     *  `exhausted` where no continuation is left and `whole` at the third refused prefix; null: it stays open. */
+    /** Closes the open action as undone: `fail` is the place of the ask its failure is established at (-1: none
+     *  written), and `closed` says the option closed for the window with it, `exhausted` where no continuation is left
+     *  and `whole` at the third refused prefix; null: it stays open. */
     static synchronized void closeRefused(Game g, String why, long fail, String closed) {
         close(g, "undo", why, fail, closed);
     }
 
     /**
-     * Closes the open action with the mark `rollback` (version 5, point 3): the engine returned the action to its
-     * owner by its own procedure, and no undo of ours ran. The action did not happen, and what it showed stays
-     * shown, so the tracker is not put back and a reader keeps its knowledge where an `undo` puts it back. A
-     * recorded heuristic seat's play that failed is this (V2Recorder).
+     * Closes the open action with the mark `rollback`: the engine returned the action to its owner by its own
+     * procedure, and no undo of ours ran. The action did not happen, and what it showed stays shown, so the tracker is
+     * not put back and a reader keeps its knowledge where an `undo` puts it back. A recorded heuristic seat's play that
+     * failed is this (V2Recorder).
      */
     static synchronized void rollbackAction(Game g, String why) {
         close(g, "rollback", why, -1, null);
@@ -997,15 +1008,7 @@ public final class V2Frame {
         if (shuffledOwner >= 0) {
             know.shuffled(shuffledOwner);
         }
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = kind;
-        Action act = actions.peek();
-        if (act != null) {
-            pe.act = act.id;
-        }
+        PendingEvent pe = inAction(kind);
         know.event(pe);
         return pe;
     }
@@ -1022,16 +1025,8 @@ public final class V2Frame {
             counts.merge("tracker_error:" + e.getClass().getSimpleName(), 1, Integer::sum);
         }
         know.show(viewer, cards, place);
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = "Shown";
+        PendingEvent pe = inAction("Shown");
         pe.see = 1 << viewer;
-        Action act = actions.peek();
-        if (act != null) {
-            pe.act = act.id;
-        }
         pe.f.add("{\"cards\":[");
         boolean first = true;
         for (Card c : cards) {
@@ -1067,11 +1062,7 @@ public final class V2Frame {
     /** A card in a hidden zone that an effect lets seats look at (the engine
      *  posts nothing for it): written when the tracker first finds it. */
     static void mayLook(int id, int mask) {
-        PendingEvent pe = new PendingEvent();
-        pe.s = seq - 1;
-        pe.turn = turn();
-        pe.phase = phase();
-        pe.kind = "MayLook";
+        PendingEvent pe = pending("MayLook");
         pe.see = mask;
         pe.f.add("{\"card\":");
         pe.f.add(id);
@@ -1243,15 +1234,14 @@ public final class V2Frame {
     // ------------------------------------------------------------------
     // the ability side table
 
-    /** The text of the face-down key (interface version 6, point 4): one key for every ability of a face-down card
-     *  that some seat does not know. */
+    /** The text of the face-down key: one key for every ability of a face-down card that some seat does not know. */
     static final String FACE_DOWN_CANON = "H:\nFaceDown";
 
     /**
-     * An ability's key as a frame field, {@code "ak":"…"} (interface version 6, point 4). Where the ability's card is
-     * face down and some seat does not know it, every seat is given the face-down key, and the ability's own key is
-     * in {@code face} with the seats that know the card: {@code "ak":"<face-down>","face":{"ak":"…","see":[…]}}. The
-     * object is public and its face is not, so the reference stays and only the key is held back.
+     * An ability's key as a frame field, {@code "ak":"…"}. Where the ability's card is face down and some seat does not
+     * know it, every seat is given the face-down key, and the ability's own key is in {@code face} with the seats that
+     * know the card: {@code "ak":"<face-down>","face":{"ak":"…","see":[…]}}. The object is public and its face is not,
+     * so the reference stays and only the key is held back.
      */
     static synchronized String akField(Game g, Card host, String k) {
         final StringBuilder sb = new StringBuilder(80);
@@ -1295,7 +1285,7 @@ public final class V2Frame {
     }
 
     /** A nameless face-up copy of a face-down object (Lithoform Engine's) has the hidden card's abilities: its
-     *  controller knows them, and the key is held back from the others (Neon's review of the build of version 6). */
+     *  controller knows them, and the key is held back from the others. */
     private static boolean hiddenCopy(Card host) {
         return V2Know.copyOrClone(host) && host.getName().isEmpty();
     }

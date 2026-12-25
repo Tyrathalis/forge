@@ -1,8 +1,11 @@
 package forge.ai.anvil;
 
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -11,8 +14,11 @@ import java.util.regex.Pattern;
 import forge.game.CardTraitBase;
 import forge.game.Game;
 import forge.game.GameActionUtil;
+import forge.game.ability.ApiType;
 import forge.game.card.Card;
+import forge.game.cost.Cost;
 import forge.game.cost.CostPart;
+import forge.game.cost.CostTap;
 import forge.game.player.Player;
 import forge.game.spellability.OptionalCost;
 import forge.game.spellability.OptionalCostValue;
@@ -106,9 +112,9 @@ final class V2Opt {
         }
     }
 
-    /** A static ability or a replacement effect as an option: its identity and its label. It holds no engine
-     *  object id (interface version 5, point 9), so two of them alike in identity are alike in everything the
-     *  frame holds but the label, which is for people ({@link #same}). */
+    /** A static ability or a replacement effect as an option: its identity and its label. It holds no engine object id,
+     *  so two of them alike in identity are alike in everything the frame holds but the label, which is for people
+     *  ({@link #same}). */
     static String trait(Game g, CardTraitBase t, String tag) {
         String k = traitKey(g, t, tag);
         Card host = t.getHostCard();
@@ -171,7 +177,7 @@ final class V2Opt {
             if (!o.isEmpty()) {
                 sb.append(",\"occ\":{").append(o).append('}');
             }
-            // no engine object id (interface version 5, point 9): the ability's id counts up over a worker's life
+            // no engine object id: the ability's id counts up over a worker's life
             sb.append(",\"lbl\":").append(Obs.q(trunc(String.valueOf(sa))));
             if (!f.isEmpty()) {
                 sb.append(",\"f\":{").append(f).append('}');
@@ -495,12 +501,12 @@ final class V2Opt {
 
     /** The most times the seat can pay `each`, a keyword's cost, beside the cost of `sa` (a number ask's
      *  maximum, contracts 2.1.3); -1 where the bound does not say. */
-    static int most(Game g, Player p, SpellAbility sa, forge.game.cost.Cost each) {
+    static int most(Game g, Player p, SpellAbility sa, Cost each) {
         if (off("pay")) {
             return -1;
         }
         try {
-            return quiet(g, "most", () -> V2Check.most(V2Check.board(g, p, sources(g, p)), sa, each));
+            return quiet(g, "most", () -> V2Check.most(V2Check.board(g, p), sa, each));
         } catch (RuntimeException e) {
             V2Frame.count(g, "check_error:" + e.getClass().getSimpleName());
             return -1;
@@ -589,7 +595,7 @@ final class V2Opt {
         if (base.isLandAbility()) {
             Way w = new Way();
             w.base = base;
-            out.add(new java.util.AbstractMap.SimpleEntry<>(base, w));
+            out.add(new AbstractMap.SimpleEntry<>(base, w));
             return out;
         }
         List<SpellAbility> adds = GameActionUtil.getAdditionalCostSpell(base);
@@ -597,30 +603,44 @@ final class V2Opt {
             SpellAbility withAdd = adds.get(at);
             withAdd.setActivatingPlayer(p);
             List<OptionalCostValue> costs = GameActionUtil.getOptionalCostValues(withAdd);
-            int n = costs.size();
-            int from = 0;
-            int to = 1 << n;
-            final boolean cut = n > MAX_OPTIONAL;
+            final boolean cut = costs.size() > MAX_OPTIONAL;
             if (cut) {
                 V2Frame.count(g, "optional_costs_capped");
-                from = (1 << n) - 1;       // none, and all
             }
-            for (int mask = 0; mask < to; mask = mask == 0 && from > 0 ? from : mask + 1) {
+            for (int mask : optionalMasks(costs.size())) {
                 Way w = new Way();
                 w.costsCut = cut;
                 w.base = base;
                 w.add = at;
                 w.adds = adds.size();
-                List<OptionalCostValue> pick = new ArrayList<>();
-                for (int i = 0; i < n; i++) {
-                    if ((mask & (1 << i)) != 0) {
-                        pick.add(costs.get(i));
-                        w.optional.add(costs.get(i).getType());
-                    }
+                List<OptionalCostValue> pick = optionalPick(costs, mask);
+                for (OptionalCostValue v : pick) {
+                    w.optional.add(v.getType());
                 }
                 SpellAbility v = GameActionUtil.addOptionalCosts(withAdd, pick);
                 v.setActivatingPlayer(p);
-                out.add(new java.util.AbstractMap.SimpleEntry<>(v, w));
+                out.add(new AbstractMap.SimpleEntry<>(v, w));
+            }
+        }
+        return out;
+    }
+
+    /** The combinations of `n` optional costs that are offered, each a mask of their places: every one, or none and
+     *  all alone where there are more than {@link #MAX_OPTIONAL}. */
+    static List<Integer> optionalMasks(int n) {
+        final List<Integer> out = new ArrayList<>();
+        for (int mask = 0; mask < 1 << n; mask = n > MAX_OPTIONAL && mask == 0 ? (1 << n) - 1 : mask + 1) {
+            out.add(mask);
+        }
+        return out;
+    }
+
+    /** The optional costs a mask of {@link #optionalMasks} holds. */
+    static List<OptionalCostValue> optionalPick(List<OptionalCostValue> costs, int mask) {
+        final List<OptionalCostValue> out = new ArrayList<>();
+        for (int i = 0; i < costs.size(); i++) {
+            if ((mask & (1 << i)) != 0) {
+                out.add(costs.get(i));
             }
         }
         return out;
@@ -635,21 +655,19 @@ final class V2Opt {
         return sa.isLandAbility() || CastPlanRealizer.passesRestrictions(g, p, sa);
     }
 
-    /** A mana ability whose whole cost is tapping its card and whose whole effect is mana: it is made inside a
-     *  payment and is no option at priority, unless the game's `plain_taps` is on (interface version 5, point
-     *  22). Every other mana ability is an option at priority as well: one with a cost beside the tap or an
-     *  effect beside the mana (a sacrifice, a payment, damage, a card drawn). */
+    /** A mana ability whose whole cost is tapping its card and whose whole effect is mana: it is made inside a payment
+     *  and is no option at priority, unless the game's `plain_taps` is on. Every other mana ability is an option at
+     *  priority as well: one with a cost beside the tap or an effect beside the mana (a sacrifice, a payment, damage, a
+     *  card drawn). */
     static boolean plainTap(SpellAbility sa) {
-        final forge.game.cost.Cost cost = sa.getPayCosts();
-        if (cost == null || cost.getCostParts().size() != 1
-                || !(cost.getCostParts().get(0) instanceof forge.game.cost.CostTap)) {
+        final Cost cost = sa.getPayCosts();
+        if (cost == null || cost.getCostParts().size() != 1 || !(cost.getCostParts().get(0) instanceof CostTap)) {
             return false;
         }
-        return (sa.getApi() == forge.game.ability.ApiType.Mana
-                || sa.getApi() == forge.game.ability.ApiType.ManaReflected) && sa.getSubAbility() == null;
+        return (sa.getApi() == ApiType.Mana || sa.getApi() == ApiType.ManaReflected) && sa.getSubAbility() == null;
     }
 
-    /** A diagnostic: no mana ability is listed at priority, as at version 4 (-Danvil.v2.skip=mana). */
+    /** A diagnostic: no mana ability is listed at priority (-Danvil.v2.skip=mana). */
     private static final boolean NO_MANA = off("mana");
 
     /** The abilities with those that a permission to play the card gives in the order the permissions were made.
@@ -665,9 +683,9 @@ final class V2Opt {
         if (given.size() < 2) {
             return all;
         }
-        given.sort(java.util.Comparator.comparingInt(sa -> sa.getMayPlay().getId()));
+        given.sort(Comparator.comparingInt(sa -> sa.getMayPlay().getId()));
         List<SpellAbility> out = new ArrayList<>(all.size());
-        java.util.Iterator<SpellAbility> next = given.iterator();
+        Iterator<SpellAbility> next = given.iterator();
         for (SpellAbility sa : all) {
             out.add(sa != null && sa.getMayPlay() != null ? next.next() : sa);
         }
@@ -717,7 +735,7 @@ final class V2Opt {
             if (!sa.isLandAbility()) {
                 sa.setActivatingPlayer(p);
                 if (!off("tgt")) {
-                    b.tgt = V2Check.targets(g, p, sa);
+                    b.tgt = V2CheckTargets.targets(g, p, sa);
                 }
                 if (board != null) {
                     b.pay = V2Check.pay(board, sa);

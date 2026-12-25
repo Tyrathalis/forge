@@ -123,7 +123,7 @@ public final class Census {
         String lastKey;
         int n;
         boolean tripped;
-        /** Whether every callback of the streak was a probe (interface version 6, point 7). */
+        /** Whether every callback of the streak was a probe. */
         boolean allProbe;
         /** The key a v2 seat counted at its entry, which the heuristic's controller it calls with the same
          *  callback would count a second time; null when none waits. */
@@ -157,7 +157,6 @@ public final class Census {
         String key = loopKey(p, method, kv);
         LoopState st = loops.computeIfAbsent(g, x -> new LoopState());
         // the skip waits for its own key: a callback the heuristic makes inside it is counted and leaves it
-        // (Neon's review of the build, N13)
         if (key.equals(st.skip)) {
             st.skip = null;
             return;
@@ -165,8 +164,8 @@ public final class Census {
         count(g, st, method, key);
     }
 
-    /** Callbacks this thread makes that the stock seat would not: the recorded heuristic seat's listing (Neon's
-     *  review of the build, N12). Counted nowhere. */
+    /** Callbacks this thread makes that the stock seat would not: the recorded heuristic seat's listing. Counted
+     *  nowhere. */
     private static final ThreadLocal<int[]> QUIET = ThreadLocal.withInitial(() -> new int[1]);
 
     public static void enterQuiet() {
@@ -204,11 +203,11 @@ public final class Census {
     }
 
     /**
-     * A callback of a v2 seat, at its entry (interface version 6, point 7): counted as the stock seat counts it,
-     * with CensusPlayerController's own key. The seat's heuristic is a CensusPlayerController, so a stock answer of
-     * the same callback reaches loopCheck with the same key at once; that second count is skipped, and the stream
-     * of keys is the stock seat's. A probe (the listing's tests, the heuristic's test of a payment) is counted
-     * as the stock seat counts its own probes; the payment judge's plays are not counted, since they are undone.
+     * A callback of a v2 seat, at its entry: counted as the stock seat counts it, with CensusPlayerController's own
+     * key. The seat's heuristic is a CensusPlayerController, so a stock answer of the same callback reaches loopCheck
+     * with the same key at once; that second count is skipped, and the stream of keys is the stock seat's. A probe (the
+     * listing's tests, the heuristic's test of a payment) is counted as the stock seat counts its own probes; the
+     * payment judge's plays are not counted, since they are undone.
      */
     public static synchronized void entered(Game g, Player p, String method, Object... kv) {
         if (g == null || g.isGameOver() || QUIET.get()[0] > 0

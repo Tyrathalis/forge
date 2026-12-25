@@ -3,18 +3,19 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.SplittableRandom;
 
 /**
- * The payment judge of interface version 6, point 14 (Anvil's docs/design/v2-interface.md; registry O-187). It
- * judges an option by playing it with the seat's own procedures, its payment source by source among them, under a
- * mark of the game, with every bound of the listing and the asks turned off and the seat's asks answered by a
- * judge in place of the model. Nothing of a judged play is written to the frame or counted, and the game is put
- * back to the mark after it. The heuristic answers none of the seat's asks, so an option is judged payable where
- * the seat could pay it, whether or not the heuristic could.
+ * The payment judge (Anvil's docs/design/v2-interface.md; O-187). It judges an option
+ * by playing it with the seat's own procedures, its payment source by source among them, under a mark of the game, with
+ * every bound of the listing and the asks turned off and the seat's asks answered by a judge in place of the model.
+ * Nothing of a judged play is written to the frame or counted, and the game is put back to the mark after it. The
+ * heuristic answers none of the seat's asks, so an option is judged payable where the seat could pay it, whether or not
+ * the heuristic could.
  *
  * A judge is either seeded (a random answer of each ask) or a walk (every answer of every ask in turn). The audit
  * walks an option whole where its plays are few and samples it under seeds where they are not
- * ({@code V2Controller.judgeAll}); the fork's tests walk small boards whole.
+ * ({@code V2Audit.judgeAll}); the fork's tests walk small boards whole.
  *
  * A deliberately unsound bound can be planted ({@link #PLANT}), to show that the audit catches it.
  */
@@ -23,16 +24,18 @@ final class V2Judge {
     }
 
     /**
-     * A deliberately unsound bound, for showing the audit's power (registry O-201): null in every game that is not
-     * such a show. {@code -Danvil.v2.plant=<name>} sets it at launch and a fork test sets it for its own board.
-     * "source": a mana source that costs more than its tap is never offered, and one that costs its tap alone
-     * always is. "early": such a source is not offered while nothing is paid. "colour": a source read ahead may make
-     * one colour alone. "x": an X's top is one below what the bound read. "set": a convoke, improvise or waterbend
-     * set may hold one card fewer. "delve": a delve may take one card fewer. "kw": a keyword cost's count is one
-     * below what the bound read. "count": the listing closes an option whose mana its sources just cover. "member":
-     * a card some completion holds is left out of a convoke, improvise or waterbend set. "none": such a set is read
-     * as leaving no completion. "strands": every such set that taps a card is read as stranding the cost.
-     * "idle": a set of two cards or more is called one that holds a card that pays nothing. "exhaust": the first refusal of an option closes it as exhausted, and every fifth action that stood is called
+     * A deliberately unsound bound, for showing the audit's power (O-201): null in every game that is not such a show.
+     * {@code -Danvil.v2.plant=<name>} sets it at launch and a fork test sets it for its own board. "source": a mana
+     * source that costs more than its tap is never offered, and one that costs its tap alone always is. "early": such a
+     * source is not offered while nothing is paid. "outer": a Mountain is not offered toward a spell's cost, and is
+     * offered toward a mana ability's. "combo": of several divisions of a source's mana that pay, one is not offered.
+     * "colour": a source read ahead may make one colour alone. "x": an X's top is one below what the bound read. "set":
+     * a convoke, improvise or waterbend set may hold one card fewer. "delve": a delve may take one card fewer. "kw": a
+     * keyword cost's count is one below what the bound read. "count": the listing closes an option whose mana its
+     * sources just cover. "member": a card some completion holds is left out of a convoke, improvise or waterbend set.
+     * "none": such a set is read as leaving no completion. "strands": every such set that taps a card is read as
+     * stranding the cost. "idle": a set of two cards or more is called one that holds a card that pays nothing.
+     * "exhaust": the first refusal of an option closes it as exhausted, and every fifth action that stood is called
      * refused: few of a game's own refusals are of an option the seat could pay.
      */
     static String PLANT = System.getProperty("anvil.v2.plant");
@@ -66,13 +69,13 @@ final class V2Judge {
     }
 
     /**
-     * The audit of the cuts inside an action (registry O-197, O-201). While it is on, a judged play with every
-     * bound off still reads each bound as the live seat would, without applying it, and notes each answer it takes
-     * that the bound would have cut (a payment's source, a colour of a source, a set's member or size, a delve
-     * count, a keyword's count, a value above an X's top). A cut answer is counted by its kind when it is taken
-     * ({@link #tried}), so that a pass has a count of what was tried; it stands ({@link #stand}) only where the
-     * answer took part in what stood: a source's mana paid the cost, inside an activation the engine did not refuse.
-     * A judged play that stands with a standing cut shows that cut unsound.
+     * The audit of the cuts inside an action (O-197, O-201). While it is on, a judged play with every bound off still
+     * reads each bound as the live seat would, without applying it, and notes each answer it takes that the bound would
+     * have cut (a payment's source, a colour of a source, a set's member or size, a delve count, a keyword's count, a
+     * value above an X's top). A cut answer is counted by its kind when it is taken ({@link #tried}), so that a pass
+     * has a count of what was tried; it stands ({@link #stand}) only where the answer took part in what stood: a
+     * source's mana paid the cost, inside an activation the engine did not refuse. A judged play that stands with a
+     * standing cut shows that cut unsound.
      *
      * A wide play ({@link #wide}) also leaves off what the seat's own payment narrows before any bound: a source
      * the engine's eligibility test would not offer, the merge of alike sources, a reflecting land the payment
@@ -186,9 +189,9 @@ final class V2Judge {
     static final int NUMBERS = 13;
 
     /**
-     * The values of a number ask a judge tries: the least {@link #NUMBERS} of its range, and where the ask carries
-     * the top a bound read ({@code boundHi}), that top and the value one past it, which is where a bound that is
-     * wrong is wrong (a count above twelve was never answered before; the review of 12-21, registry O-201).
+     * The values of a number ask a judge tries: the least {@link #NUMBERS} of its range, and where the ask carries the
+     * top a bound read ({@code boundHi}), that top and the value one past it, which is where a bound that is wrong is
+     * wrong (a count above twelve was never answered before; O-201).
      */
     static List<Integer> numbers(V2Ask a) {
         final List<Integer> out = new ArrayList<>();
@@ -222,13 +225,13 @@ final class V2Judge {
     }
 
     /**
-     * A random answer of each ask, drawn from its own stream (never the game's). The stream is a
-     * {@link java.util.SplittableRandom}, which mixes its seed: {@code java.util.Random} only XORs it, so that the
-     * first draws of consecutive seeds shared their high bits and every one of them took the first answer of a
-     * menu of 2, 4, 8 or 16 (the reviews of 12-21, registry O-201).
+     * A random answer of each ask, drawn from its own stream (never the game's). The stream is a {@link
+     * java.util.SplittableRandom}, which mixes its seed: {@code java.util.Random} only XORs it, so that the first draws
+     * of consecutive seeds shared their high bits and every one of them took the first answer of a menu of 2, 4, 8 or
+     * 16 (O-201).
      */
     static Pick seeded(long seed) {
-        final java.util.SplittableRandom r = new java.util.SplittableRandom(seed);
+        final SplittableRandom r = new SplittableRandom(seed);
         return a -> {
             if (a.form.equals("number")) {
                 final List<Integer> values = numbers(a);

@@ -1,19 +1,14 @@
 package forge.ai.anvil;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 import org.testng.AssertJUnit;
-import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 import com.google.common.collect.ArrayListMultimap;
 
 import forge.StaticData;
-import forge.ai.AITest;
 import forge.card.ICardFace;
 import forge.game.Game;
 import forge.game.card.Card;
@@ -33,42 +28,7 @@ import forge.util.collect.FCollection;
  * The recorded heuristic seat asked as the served seat is (interface version 7, points 5 to 8 and 14): what the
  * frame holds of an action, an attack and a block, and that the game is the one the heuristic plays unrecorded.
  */
-public class V2ReplayTest extends AITest {
-    private final List<String> lines = new ArrayList<>();
-    private File file;
-
-    private void open(final Game game) throws IOException {
-        file = File.createTempFile("v2replay", ".zst");
-        lines.clear();
-        V2Frame.open(file.getPath());
-        V2Frame.tap = new V2Frame.Tap() {
-            @Override
-            public void start(final String gameId) {
-            }
-
-            @Override
-            public void wrote(final byte[] line) {
-                lines.add(new String(line, StandardCharsets.UTF_8).trim());
-            }
-
-            @Override
-            public void end() {
-            }
-        };
-        V2Frame.startGame(0, 1L, game, "test");
-    }
-
-    @AfterMethod
-    public void close() {
-        V2Frame.close();
-        V2Frame.tap = null;
-        if (file != null) {
-            file.delete();
-            new File(file.getPath().substring(0, file.getPath().length() - 4) + ".idx.jsonl").delete();
-            file = null;
-        }
-    }
-
+public class V2ReplayTest extends V2SeatFixture {
     private List<String> of(final String... parts) {
         final List<String> out = new ArrayList<>();
         for (final String l : lines) {
@@ -89,7 +49,7 @@ public class V2ReplayTest extends AITest {
         return rec;
     }
 
-    private static String state(final Game game) {
+    private static String whole(final Game game) {
         final StringBuilder sb = new StringBuilder("rng " + MyRandom.callCount() + " " + AnvilUndo.staticsText());
         for (final Card c : game.getCardsInGame()) {
             sb.append('\n').append(c.getId()).append(c.getName()).append(c.getZone()).append(c.isTapped());
@@ -116,7 +76,7 @@ public class V2ReplayTest extends AITest {
 
     /** A removal spell: the payment and the target are asked, and the game is left where the heuristic leaves it. */
     @Test
-    public void anActionIsAskedAsTheServedSeatIs() throws IOException {
+    public void anActionIsAskedAsTheServedSeatIs() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         addCards("Swamp", 3, s[1]);
@@ -125,7 +85,7 @@ public class V2ReplayTest extends AITest {
         final Card blade = addCardToZone("Doom Blade", s[1], ZoneType.Hand);
         game.getAction().checkStateEffects(true);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
 
         rec.playChosenSpellAbility(aimed(blade, dragon));
 
@@ -151,7 +111,7 @@ public class V2ReplayTest extends AITest {
 
     /** The same play with and without the replay: the board, the random stream and the counters are one. */
     @Test
-    public void theReplayLeavesNothingBehind() throws IOException {
+    public void theReplayLeavesNothingBehind() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         addCards("Swamp", 3, s[1]);
@@ -163,18 +123,18 @@ public class V2ReplayTest extends AITest {
         final AnvilUndo.Mark mark = AnvilUndo.mark(game, sa);
         rec.playChosenSpellAbility(sa);
         AssertJUnit.assertEquals(1, game.getStack().size());
-        final String plain = state(game);
+        final String plain = whole(game);
         AssertJUnit.assertTrue(AnvilUndo.undo(mark));
 
-        open(game);
+        frame(game);
         rec.playChosenSpellAbility(sa);
         AssertJUnit.assertEquals(lines.toString(), 1, of("\"m\":\"replay\"").size());
-        AssertJUnit.assertEquals(plain, state(game));
+        AssertJUnit.assertEquals(plain, whole(game));
     }
 
     /** An attack's ask shows the board before it: no attacker is in the observation, and no creature is tapped. */
     @Test
-    public void anAttacksAskDoesNotShowItsAnswer() throws IOException {
+    public void anAttacksAskDoesNotShowItsAnswer() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         final Card dragon = addCard("Shivan Dragon", s[1]);
@@ -184,7 +144,7 @@ public class V2ReplayTest extends AITest {
         final V2Recorder rec = seat(game, s[1]);
         final Combat combat = new Combat(s[1]);
         game.getPhaseHandler().setCombat(combat);
-        open(game);
+        frame(game);
         rec.declareAttackers(s[1], combat);
         AssertJUnit.assertTrue("it attacks", combat.isAttacking(dragon));
         final List<String> asks = of("\"cb\":\"declareAttackers(");
@@ -196,7 +156,7 @@ public class V2ReplayTest extends AITest {
     /** Two blockers beside one another: neither ask shows the block, the most is the creature's own, and the
      *  second creature's ask is put after the first's answer stands. */
     @Test
-    public void eachBlockersAskIsReadFromTheBlockSoFar() throws IOException {
+    public void eachBlockersAskIsReadFromTheBlockSoFar() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         final Card wurm = addCard("Craw Wurm", s[0]);
@@ -209,7 +169,7 @@ public class V2ReplayTest extends AITest {
         combat.addAttacker(wurm, s[1]);
         game.getPhaseHandler().setCombat(combat);
         s[1].setLife(5, null);
-        open(game);
+        frame(game);
         rec.declareBlockers(s[1], combat);
         final List<String> asks = of("\"cb\":\"declareBlockers(");
         AssertJUnit.assertEquals(lines.toString(), 2, asks.size());
@@ -223,7 +183,7 @@ public class V2ReplayTest extends AITest {
 
     /** Vote, discard-unless and exert are asks, answered with what the heuristic answers. */
     @Test
-    public void aVoteAnExertAndADiscardUnlessAreAsks() throws IOException {
+    public void aVoteAnExertAndADiscardUnlessAreAsks() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         final Card magister = addCard("Magister of Worth", s[1]);
@@ -231,7 +191,7 @@ public class V2ReplayTest extends AITest {
         final Card land = addCardToZone("Swamp", s[1], ZoneType.Hand);
         final Card bear = addCardToZone("Grizzly Bears", s[1], ZoneType.Hand);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         final SpellAbility sa = magister.getTriggers().get(0).ensureAbility();
         sa.setActivatingPlayer(s[1]);
         final List<Object> options = new ArrayList<>(sa.getAdditionalAbilityList("Choices"));
@@ -253,7 +213,7 @@ public class V2ReplayTest extends AITest {
 
     /** A heuristic's play the rules refuse is no label: the mark says why, and the game goes on as the heuristic's. */
     @Test
-    public void aPlayTheRulesRefuseIsNoLabel() throws IOException {
+    public void aPlayTheRulesRefuseIsNoLabel() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         addCards("Swamp", 3, s[1]);
@@ -263,7 +223,7 @@ public class V2ReplayTest extends AITest {
         final Card blade = addCardToZone("Doom Blade", s[1], ZoneType.Hand);
         game.getAction().checkStateEffects(true);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         rec.playChosenSpellAbility(aimed(blade, black));
         AssertJUnit.assertEquals(lines.toString(), 1, of("\"m\":\"replay_failed\"", "\"why\":\"illegal\"").size());
         AssertJUnit.assertEquals(0, of("\"m\":\"replay\"").size());
@@ -273,7 +233,7 @@ public class V2ReplayTest extends AITest {
 
     /** A payment that prevents an effect is asked where it can be paid, with the call it is made in, and not else. */
     @Test
-    public void aPaymentThatCannotBeMadeIsNoAsk() throws IOException {
+    public void aPaymentThatCannotBeMadeIsNoAsk() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         final Card leak = addCardToZone("Mana Leak", s[0], ZoneType.Hand);
@@ -281,7 +241,7 @@ public class V2ReplayTest extends AITest {
         sa.setActivatingPlayer(s[0]);
         final Cost cost = new Cost("3", true);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         AssertJUnit.assertFalse(rec.payCostToPreventEffect(cost, sa, false, new FCollection<>(s[1])));
         AssertJUnit.assertEquals(lines.toString(), 0, of("\"k\":\"dec\"").size());
         addCards("Swamp", 3, s[1]);
@@ -293,12 +253,12 @@ public class V2ReplayTest extends AITest {
 
     /** The heuristic names a card from the other seat's hand or library, and the answer says it read them. */
     @Test
-    public void aNameIsMarkedAsReadFromHiddenCards() throws IOException {
+    public void aNameIsMarkedAsReadFromHiddenCards() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         final Card needle = addCard("Pithing Needle", s[1]);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         final SpellAbility sa = needle.getReplacementEffects().getFirst().ensureAbility();
         sa.setActivatingPlayer(s[1]);
         final List<ICardFace> faces = List.of(StaticData.instance().getCommonCards().getFaceByName("Shivan Dragon"),
@@ -314,7 +274,7 @@ public class V2ReplayTest extends AITest {
 
     /** A Flagbearer among several targets is a step of its own, and the heuristic's targets answer both steps. */
     @Test
-    public void aFlagbearersStepIsAnsweredFromTheTargets() throws IOException {
+    public void aFlagbearersStepIsAnsweredFromTheTargets() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         addCards("Mountain", 5, s[1]);
@@ -324,7 +284,7 @@ public class V2ReplayTest extends AITest {
         final Card bolt = addCardToZone("Jagged Lightning", s[1], ZoneType.Hand);
         game.getAction().checkStateEffects(true);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         final SpellAbility sa = aimed(bolt, guard);
         sa.getTargets().add(bear);
         rec.playChosenSpellAbility(sa);
@@ -334,7 +294,7 @@ public class V2ReplayTest extends AITest {
 
     /** What a filter land makes is a choice of the served seat, answered with what the heuristic made. */
     @Test
-    public void aFilterLandsColoursAreTheHeuristics() throws IOException {
+    public void aFilterLandsColoursAreTheHeuristics() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         addCard("Island", s[1]);
@@ -343,7 +303,7 @@ public class V2ReplayTest extends AITest {
         final Card aven = addCardToZone("Aven Interrupter", s[1], ZoneType.Hand);
         game.getAction().checkStateEffects(true);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         final SpellAbility sa = aven.getFirstSpellAbility();
         sa.setActivatingPlayer(s[1]);
         rec.playChosenSpellAbility(sa);
@@ -353,7 +313,7 @@ public class V2ReplayTest extends AITest {
 
     /** To forage is asked as a Food or none, and then as three cards of the graveyard. */
     @Test
-    public void aForageIsAnsweredFromWhatPaidIt() throws IOException {
+    public void aForageIsAnsweredFromWhatPaidIt() {
         final Player[] s = new Player[2];
         final Game game = board(s);
         addCards("Forest", 2, s[1]);
@@ -364,7 +324,7 @@ public class V2ReplayTest extends AITest {
         }
         game.getAction().checkStateEffects(true);
         final V2Recorder rec = seat(game, s[1]);
-        open(game);
+        frame(game);
         SpellAbility forage = null;
         for (final SpellAbility sa : camellia.getSpellAbilities()) {
             forage = sa.isActivatedAbility() ? sa : forage;
@@ -378,7 +338,7 @@ public class V2ReplayTest extends AITest {
 
     /** Storm's copies, put on the stack together: what is recorded leaves both of them on it. */
     @Test
-    public void copiesGoOnTheStackAsTheyDoUnrecorded() throws IOException {
+    public void copiesGoOnTheStackAsTheyDoUnrecorded() {
         final int[] held = new int[2];
         for (int recorded = 0; recorded < 2; recorded++) {
             final Player[] s = new Player[2];
@@ -399,7 +359,7 @@ public class V2ReplayTest extends AITest {
                 copies.add(copy);
             }
             if (recorded == 1) {
-                open(game);
+                frame(game);
             }
             rec.orderAndPlaySimultaneousSa(copies);
             held[recorded] = game.getStack().size();
@@ -415,7 +375,7 @@ public class V2ReplayTest extends AITest {
     /** A modal spell an effect casts: the heuristic sets its modes as it weighs the spell and is never asked for them,
      *  and the replay's asks are the same whatever was weighed before the cast. */
     @Test
-    public void theModesOfASpellAnEffectCastsAreNoted() throws IOException {
+    public void theModesOfASpellAnEffectCastsAreNoted() {
         final List<String> asks = new ArrayList<>();
         for (int weighed = -1; weighed < 2; weighed++) {
             MyRandom.setRandom(new java.util.Random(5));
@@ -430,7 +390,7 @@ public class V2ReplayTest extends AITest {
             final Card c = addCardToZone("Sheoldred's Edict", p, ZoneType.Hand);
             game.getAction().checkStateEffects(true);
             final V2Recorder rec = seat(game, p);
-            open(game);
+            frame(game);
             final SpellAbility sa = c.getFirstSpellAbility();
             sa.setActivatingPlayer(p);
             if (weighed >= 0) {
@@ -450,7 +410,7 @@ public class V2ReplayTest extends AITest {
                 all.append(l.replaceAll("\"(st|s|t|ts)\":\\d+", "")).append('\n');
             }
             asks.add(all.toString());
-            close();
+            closeFrame();
         }
         AssertJUnit.assertEquals(asks.get(0), asks.get(1));
         AssertJUnit.assertEquals(asks.get(0), asks.get(2));
