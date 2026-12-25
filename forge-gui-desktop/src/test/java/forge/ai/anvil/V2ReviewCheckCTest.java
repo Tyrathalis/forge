@@ -422,24 +422,23 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
     // ------------------------------------------------------------------
     // N11: the stock answer of a faulted priority ask draws from the game's random stream before the mark
 
-    private static final class FaultOnce implements V2Answerer {
-        final boolean fault;
+    private static final class FaultOnce extends Silent {
+        final boolean faults;
         final Card play;
         int priority;
-        String why;
 
-        FaultOnce(final boolean fault, final Card play) {
-            this.fault = fault;
+        FaultOnce(final boolean faults, final Card play) {
+            this.faults = faults;
             this.play = play;
         }
 
         @Override
         public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
-            why = null;
+            fault = null;
             if (a.priority) {
                 if (priority++ == 0) {
-                    if (fault) {
-                        why = "model_error";
+                    if (faults) {
+                        fault = "model_error";
                         return null;
                     }
                     final int at = find(a.opts, e(play));
@@ -449,35 +448,6 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
             }
             final List<Integer> f = a.firstOpen();
             return f == null ? Script.least(a) : f;
-        }
-
-        @Override
-        public String fault() {
-            return why;
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[] {0.0};
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
-        public String name() {
-            return "fault-once";
-        }
-
-        @Override
-        public Object save() {
-            return null;
-        }
-
-        @Override
-        public void restore(final Object saved) {
         }
     }
 

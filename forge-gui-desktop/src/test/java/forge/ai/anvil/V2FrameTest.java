@@ -1,8 +1,5 @@
 package forge.ai.anvil;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,7 +9,6 @@ import org.testng.annotations.Test;
 
 import com.google.common.collect.Lists;
 
-import forge.ai.AITest;
 import forge.ai.LobbyPlayerAi;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
@@ -36,58 +32,11 @@ import forge.model.FModel;
  * place, a stack entry with no engine id and a target that is another entry, an option with no engine id, the
  * `rollback` mark of a heuristic seat's play the engine returned, and a stats event's cards in id order.
  */
-public class V2FrameTest extends AITest {
-
-    /** Every record of the frame as it is written. */
-    private static final class Lines implements V2Frame.Tap {
-        final List<String> lines = new ArrayList<>();
-
-        @Override
-        public void start(final String gameId) {
-        }
-
-        @Override
-        public void wrote(final byte[] line) {
-            lines.add(new String(line, StandardCharsets.UTF_8).trim());
-        }
-
-        @Override
-        public void end() {
-        }
-
-        List<String> of(final String start) {
-            final List<String> out = new ArrayList<>();
-            for (final String l : lines) {
-                if (l.startsWith(start)) {
-                    out.add(l);
-                }
-            }
-            return out;
-        }
-    }
-
-    private File file;
-    private Lines lines;
-
-    private Lines open(final Game game) throws IOException {
-        file = File.createTempFile("v2frame", ".zst");
-        lines = new Lines();
-        V2Frame.open(file.getPath());
-        V2Frame.tap = lines;
-        V2Frame.startGame(0, 1L, game, "test");
-        return lines;
-    }
+public class V2FrameTest extends V2SeatFixture {
 
     @AfterMethod
-    public void close() {
-        V2Frame.close();
-        V2Frame.tap = null;
+    public void noPlainTaps() {
         System.clearProperty(V2Frame.PLAIN_TAPS_PROPERTY);
-        if (file != null) {
-            file.delete();
-            new File(file.getPath().substring(0, file.getPath().length() - 4) + ".idx.jsonl").delete();
-            file = null;
-        }
     }
 
     @Test
@@ -107,35 +56,35 @@ public class V2FrameTest extends AITest {
     }
 
     @Test
-    public void theGameRecordIsAtVersionSevenAndNamesTheTwoSettingsOfTheAsks() throws IOException {
+    public void theGameRecordIsAtVersionSevenAndNamesTheTwoSettingsOfTheAsks() {
         final Game game = initAndCreateGame();
         AssertJUnit.assertFalse("off unless the property is set", V2Frame.plainTaps());
-        Lines l = open(game);
-        String rec = l.lines.get(0);
+        frame(game);
+        String rec = lines.get(0);
         AssertJUnit.assertTrue(rec, rec.startsWith("{\"k\":\"game\",\"sv\":7,\"iv\":7,"));
         AssertJUnit.assertTrue(rec, rec.contains(",\"asks\":{\"plain_taps\":false,\"cost_order\":false}"));
         AssertJUnit.assertFalse(V2Frame.plainTaps());
         // the setting holds for the game it was read for
         System.setProperty(V2Frame.PLAIN_TAPS_PROPERTY, "true");
         AssertJUnit.assertFalse("a game's setting is the one its record names", V2Frame.plainTaps());
-        close();
+        closeFrame();
 
         System.setProperty(V2Frame.PLAIN_TAPS_PROPERTY, "true");
         AssertJUnit.assertTrue("with no frame open it is the property", V2Frame.plainTaps());
-        l = open(game);
-        rec = l.lines.get(0);
+        frame(game);
+        rec = lines.get(0);
         AssertJUnit.assertTrue(rec, rec.contains(",\"asks\":{\"plain_taps\":true,\"cost_order\":false}"));
         AssertJUnit.assertTrue(V2Frame.plainTaps());
     }
 
     @Test
-    public void aPhasedOutPermanentStaysInTheObservationWithItsFlagAndTheTrackerKeepsIt() throws IOException {
+    public void aPhasedOutPermanentStaysInTheObservationWithItsFlagAndTheTrackerKeepsIt() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         final int other = game.getRegisteredPlayers().indexOf(game.getPlayers().get(0));
         final Card bear = addCard("Runeclaw Bear", p);
         addCard("Forest", p);
-        open(game);
+        frame(game);
         final String ent = "{\"e\":" + bear.getId() + ",\"n\":\"Runeclaw Bear\",\"z\":\"battlefield\"";
         String obs = V2Frame.snapshot(game);
         AssertJUnit.assertTrue(obs, obs.contains(ent));
@@ -178,14 +127,14 @@ public class V2FrameTest extends AITest {
     }
 
     @Test
-    public void commanderDamageNamesTheCommanderByItsOwnerAndItsPlaceAndNoCard() throws IOException {
+    public void commanderDamageNamesTheCommanderByItsOwnerAndItsPlaceAndNoCard() {
         final Game game = commanderGame();
-        final Lines l = open(game);         // the frame begins before the engine makes the commanders' cards
+        frame(game);         // the frame begins before the engine makes the commanders' cards
         final List<Player> seats = game.getRegisteredPlayers();
         for (final Player p : seats) {
             p.initVariantsZones(p.getRegisteredPlayer());
         }
-        final String rec = l.lines.get(0);
+        final String rec = lines.get(0);
         final List<String> named = new ArrayList<>();
         seats.get(0).getRegisteredPlayer().getCommanders().forEach(pc -> named.add(pc.getName()));
         AssertJUnit.assertTrue(rec, rec.contains("\"cmd\":[\"" + named.get(0) + "\",\"" + named.get(1) + "\"]"));
@@ -218,7 +167,7 @@ public class V2FrameTest extends AITest {
     }
 
     @Test
-    public void aStackEntryHoldsNoEngineIdAndNamesATargetThatIsAnotherEntryByItsPlace() throws IOException {
+    public void aStackEntryHoldsNoEngineIdAndNamesATargetThatIsAnotherEntryByItsPlace() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         final Player opp = game.getPlayers().get(0);
@@ -227,7 +176,7 @@ public class V2FrameTest extends AITest {
         final Card bolt = addCardToZone("Lightning Bolt", opp, ZoneType.Hand);
         final Card shock = addCardToZone("Shock", opp, ZoneType.Hand);
         final Card counter = addCardToZone("Counterspell", p, ZoneType.Hand);
-        open(game);
+        frame(game);
 
         final SpellAbility shockSa = shock.getFirstSpellAbility();
         shockSa.setActivatingPlayer(opp);
@@ -259,13 +208,13 @@ public class V2FrameTest extends AITest {
     }
 
     @Test
-    public void anOptionHoldsNoEngineId() throws IOException {
+    public void anOptionHoldsNoEngineId() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCards("Mountain", 4, p);
         addCardToZone("Hill Giant", p, ZoneType.Hand);
         final Card rod = addCard("Rod of Ruin", p);
-        open(game);
+        frame(game);
         final List<V2Opt.Built> opts = V2Opt.listing(game, p);
         AssertJUnit.assertFalse(opts.isEmpty());
         for (final V2Opt.Built b : opts) {
@@ -285,14 +234,14 @@ public class V2FrameTest extends AITest {
     /** O-169: a heuristic seat's play that the engine returns to its owner is closed by `rollback`, not `undo`:
      *  no undo of ours ran, and what the play showed stays shown. */
     @Test
-    public void aHeuristicSeatsPlayThatFailedIsClosedByARollbackMark() throws IOException {
+    public void aHeuristicSeatsPlayThatFailedIsClosedByARollbackMark() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         addCards("Swamp", 2, p);
         final Card blade = addCardToZone("Doom Blade", p, ZoneType.Hand);
         final V2Recorder rec = new V2Recorder(game, p, p.getLobbyPlayer());
         p.dangerouslySetController(rec);
-        final Lines l = open(game);
+        frame(game);
         final int seat = game.getRegisteredPlayers().indexOf(p);
 
         // no creature to aim at: the heuristic's play does not go on the stack
@@ -302,13 +251,13 @@ public class V2FrameTest extends AITest {
         AssertJUnit.assertEquals(0, game.getStack().size());
         AssertJUnit.assertEquals(ZoneType.Hand, game.getCardState(blade).getZone().getZoneType());
 
-        final List<String> marks = l.of("{\"k\":\"mark\"");
-        AssertJUnit.assertEquals(l.lines.toString(), 2, marks.size());
+        final List<String> marks = records("mark");
+        AssertJUnit.assertEquals(lines.toString(), 2, marks.size());
         AssertJUnit.assertTrue(marks.get(0), marks.get(0).startsWith("{\"k\":\"mark\",\"m\":\"replay_failed\",\"s\":0,"));
         marks.remove(0);
         AssertJUnit.assertEquals("{\"k\":\"mark\",\"m\":\"rollback\",\"s\":0,\"t\":" + game.getPhaseHandler().getTurn()
                 + ",\"act\":1,\"att\":0,\"p\":" + seat + ",\"why\":\"not_played\"}", marks.get(0));
-        final String ask = l.of("{\"k\":\"dec\"").get(0);
+        final String ask = records("dec").get(0);
         AssertJUnit.assertTrue(ask, ask.contains(",\"act\":1,\"ai\":0,\"att\":0"));
         AssertJUnit.assertTrue("every ask names its call: " + ask, ask.contains(",\"call\":0,\"ci\":0"));
         AssertJUnit.assertFalse(ask, ask.contains("\"eng\""));
@@ -318,7 +267,7 @@ public class V2FrameTest extends AITest {
         V2Frame.closeAction(game, false, "refused");
         V2Frame.openAction(game, p, true);
         V2Frame.closeAction(game, true, null);
-        final List<String> all = l.of("{\"k\":\"mark\"");
+        final List<String> all = records("mark");
         all.remove(0);
         AssertJUnit.assertTrue(all.get(1), all.get(1).startsWith("{\"k\":\"mark\",\"m\":\"undo\",")
                 && all.get(1).endsWith(",\"att\":1,\"p\":" + seat + ",\"why\":\"refused\"}"));
@@ -328,11 +277,11 @@ public class V2FrameTest extends AITest {
 
     /** O-173: the engine fills a stats event's list of cards from a hash set; the frame writes it in id order. */
     @Test
-    public void aStatsEventsCardsAreWrittenInTheOrderOfTheirIds() throws IOException {
+    public void aStatsEventsCardsAreWrittenInTheOrderOfTheirIds() {
         final Game game = initAndCreateGame();
         final Player p = game.getPlayers().get(1);
         final List<Card> bears = addCards("Runeclaw Bear", 40, p);
-        final Lines l = open(game);
+        frame(game);
         // a hash set's own order of these ids is not the ids' order: 17 comes before 1 in a table of 16
         final java.util.Set<Card> set = new java.util.HashSet<>(16);
         final int[] order = {17, 1, 33, 2, 18};
@@ -349,7 +298,7 @@ public class V2FrameTest extends AITest {
             want.append(i > 0 ? "," : "").append("{\"e\":").append(ids.get(i)).append(",\"n\":\"Runeclaw Bear\"}");
         }
         want.append("],\"transform\":false}}");
-        final List<String> evs = l.of("{\"k\":\"ev\"");
+        final List<String> evs = records("ev");
         final String ev = evs.get(evs.size() - 1);
         AssertJUnit.assertTrue(ev, ev.contains("\"kind\":\"CardStatsChanged\""));
         AssertJUnit.assertTrue(ev + "\nwanted " + want, ev.endsWith(want.toString()));

@@ -88,18 +88,85 @@ abstract class V2SeatFixture extends AITest {
         }
     }
 
+    /** An answerer that answers nothing: a fault with a reason, or a server that is lost. The others extend it. */
+    static class Silent implements V2Answerer {
+        String fault;
+        String lost;
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            return null;
+        }
+
+        @Override
+        public String fault() {
+            return fault;
+        }
+
+        @Override
+        public String lost() {
+            return lost;
+        }
+
+        @Override
+        public double[] logp() {
+            return new double[] {0.0};
+        }
+
+        @Override
+        public String by() {
+            return "model";
+        }
+
+        @Override
+        public String name() {
+            return "test";
+        }
+
+        @Override
+        public Object save() {
+            return null;
+        }
+
+        @Override
+        public void restore(final Object saved) {
+        }
+    }
+
+    /** At priority the option at `pick` (the first after the pass, or the one a test names), elsewhere the first
+     *  option alone. */
+    static final class First extends Silent {
+        int asked;
+        int pick = 1;
+
+        @Override
+        public List<Integer> answer(final Game g, final Player p, final V2Ask a, final long s) {
+            asked++;
+            return List.of(a.priority ? pick : 0);
+        }
+
+        @Override
+        public Object save() {
+            return asked;
+        }
+
+        @Override
+        public void restore(final Object saved) {
+            asked = (Integer) saved;
+        }
+    }
+
     /**
      * Answers by rule. At a priority ask it plays the next of `plays` (a text one option holds) when that option
      * is offered, and passes otherwise. Any other ask goes to the rules in order, and the first that answers is
      * taken; with none, the least answer of the ask's form: the lowest number, the first `min` options, the first
      * option (which is `no` of a yes or no).
      */
-    static final class Script implements V2Answerer {
+    static final class Script extends Silent {
         final List<Seen> seen = new ArrayList<>();
         final List<Function<V2Ask, List<Integer>>> rules = new ArrayList<>();
         final Deque<Predicate<String>> plays = new ArrayDeque<>();
         String faultWhy = "model_error";
-        private String fault;
 
         /** Plays, at the seat's next priority asks in turn, the option whose source is this card. */
         Script play(final Card host) {
@@ -189,32 +256,8 @@ abstract class V2SeatFixture extends AITest {
         }
 
         @Override
-        public String fault() {
-            return fault;
-        }
-
-        @Override
-        public double[] logp() {
-            return new double[] {0.0};
-        }
-
-        @Override
-        public String by() {
-            return "model";
-        }
-
-        @Override
         public String name() {
             return "script";
-        }
-
-        @Override
-        public Object save() {
-            return null;
-        }
-
-        @Override
-        public void restore(final Object saved) {
         }
     }
 
@@ -329,6 +372,11 @@ abstract class V2SeatFixture extends AITest {
         }
         sb.append("stack=").append(game.getStack().size());
         return sb.toString();
+    }
+
+    /** The same, with the length of the game's log. */
+    static String stateAndLog(final Game game) {
+        return state(game) + " log=" + game.getGameLog().size();
     }
 
     static long tapped(final Player p, final String name) {
