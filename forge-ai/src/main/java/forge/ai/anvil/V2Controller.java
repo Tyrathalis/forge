@@ -601,7 +601,7 @@ public class V2Controller extends V2Base {
         if (streak > STREAK) {
             // the seat is a person's to the engine, whose own guard of a runaway priority loop is the AI's alone
             g.setAnvilCapReason("loop");
-            V2Frame.loop(g, "chooseSpellAbilityToPlay()", streak);
+            V2Frame.loop(g, V2Asks.PRIORITY, streak);
             g.setGameOver(GameEndReason.Draw);
             return null;
         }
@@ -643,7 +643,7 @@ public class V2Controller extends V2Base {
             }
         }
         asked = answerer.save();
-        V2Ask a = new V2Ask("chooseSpellAbilityToPlay()", "one");
+        V2Ask a = new V2Ask(V2Asks.PRIORITY, "one");
         a.priority = true;
         a.obs = obs;
         a.by = answerer.by();
@@ -706,7 +706,7 @@ public class V2Controller extends V2Base {
         count("fault:chooseSpellAbilityToPlay():" + why);
         List<SpellAbility> chosen = null;
         try {
-            chosen = asks.asFault(() -> stock("chooseSpellAbilityToPlay()", () -> {
+            chosen = asks.asFault(() -> stock(V2Asks.PRIORITY, () -> {
                 V2Probe.enterAll();     // the heuristic's own deliberation asks nothing
                 try {
                     return ai.chooseSpellAbilityToPlay();
@@ -1629,8 +1629,7 @@ public class V2Controller extends V2Base {
         // road, and each part it does decide (a fault, a probe) is counted under the part's name.
         CostDecisionMakerBase maker = !STOCK_COSTS && asksCosts()
                 ? ai.getCostDecisionMaker(player, ability, effect, orString)
-                : stock("getCostDecisionMaker(Player,SpellAbility,boolean,String)",
-                        () -> ai.getCostDecisionMaker(player, ability, effect, orString));
+                : stock(V2CostAsks.CB, () -> ai.getCostDecisionMaker(player, ability, effect, orString));
         CostDecisionMakerBase mine = STOCK_COSTS ? null
                 : new V2CostDecision(new V2CostAsks(asks), this, player, effect, ability, ability.getHostCard(),
                         orString);
@@ -2297,7 +2296,7 @@ public class V2Controller extends V2Base {
             count("unless_already_paid");       // another player paid: paying again changes nothing
             return false;
         }
-        return payOrNot("payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)", null, cost, sa, null,
+        return payOrNot(V2Asks.PREVENT, null, cost, sa, null,
                 () -> super.payCostToPreventEffect(cost, sa, alreadyPaid, allPayers), V2Asks.players(allPayers));
     }
 
@@ -2310,7 +2309,7 @@ public class V2Controller extends V2Base {
         if (cost.isOnlyManaCost() && cost.getTotalMana().isZero()) {
             return PlaySpellAbility.payCostDuringAbilityResolve(this, getPlayer(), cost, sa, prompt);
         }
-        return payOrNot("payCombatCost(Card,Cost,SpellAbility,String)",
+        return payOrNot(V2Asks.COMBAT_COST,
                 card == null ? null : "{\"e\":" + card.getId() + "}", cost, sa, prompt,
                 () -> super.payCombatCost(card, cost, sa, prompt));
     }
@@ -2755,7 +2754,7 @@ public class V2Controller extends V2Base {
         if (!live()) {
             return super.chooseCardName(sa, cpp, valid, message);
         }
-        return asks.cardName("chooseCardName(SpellAbility,Predicate,String,String)", sa, V2Names.menu(getGame(), cpp));
+        return asks.cardName(V2Asks.CARD_NAME, sa, V2Names.menu(getGame(), cpp));
     }
 
     /** A card's name of a list the effect gives, offered as given. */
@@ -2772,7 +2771,7 @@ public class V2Controller extends V2Base {
                 names.add(f.getName());
             }
         }
-        return asks.cardName("chooseCardName(SpellAbility,List,String)", sa, names);
+        return asks.cardName(V2Asks.CARD_NAME_OF_LIST, sa, names);
     }
 
     /** Which of two piles, each shown as the effect shows it. */

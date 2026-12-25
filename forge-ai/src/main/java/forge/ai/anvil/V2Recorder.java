@@ -158,7 +158,7 @@ public class V2Recorder extends CensusPlayerController {
             (b.shut == null ? opts : shut).add(b);
         }
         pickedShut = null;
-        V2Ask a = new V2Ask("chooseSpellAbilityToPlay()", "one");
+        V2Ask a = new V2Ask(V2Asks.PRIORITY, "one");
         a.priority = true;
         a.obs = obs;
         a.opts.add(V2Opt.lit("pass"));
@@ -790,7 +790,7 @@ public class V2Recorder extends CensusPlayerController {
         if (!live()) {
             return super.chooseCardName(sa, cpp, valid, message);
         }
-        return asks.cardName("chooseCardName(SpellAbility,Predicate,String,String)", sa,
+        return asks.cardName(V2Asks.CARD_NAME, sa,
                 V2Names.menu(getGame(), cpp), () -> super.chooseCardName(sa, cpp, valid, message));
     }
 
@@ -805,8 +805,7 @@ public class V2Recorder extends CensusPlayerController {
                 names.add(f.getName());
             }
         }
-        return asks.cardName("chooseCardName(SpellAbility,List,String)", sa, names,
-                () -> super.chooseCardName(sa, faces, message));
+        return asks.cardName(V2Asks.CARD_NAME_OF_LIST, sa, names, () -> super.chooseCardName(sa, faces, message));
     }
 
     @Override
@@ -964,7 +963,7 @@ public class V2Recorder extends CensusPlayerController {
                 () -> asks.declareAttackers(attacker, combat, stock));
         play.note = t -> {
             final List<Card> all = V2Asks.list(combat.getAttackers());
-            t.declaration("declareAttackers(Player,Combat)", "attackers", all);
+            t.declaration(V2Asks.ATTACKERS, "attackers", all);
             for (Card c : all) {
                 t.declared(c, combat.getDefenderByAttacker(c));
             }

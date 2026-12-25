@@ -69,6 +69,16 @@ import forge.util.collect.FCollectionView;
  * observation is the caller's, taken before anything moved.
  */
 final class V2Asks {
+    // callbacks by signature, each filed under in more than one place
+    static final String CONFIRM = "confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)";
+    static final String PREVENT = "payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)";
+    static final String COMBAT_COST = "payCombatCost(Card,Cost,SpellAbility,String)";
+    static final String PILE = "chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)";
+    static final String ATTACKERS = "declareAttackers(Player,Combat)";
+    static final String PRIORITY = "chooseSpellAbilityToPlay()";
+    static final String CARD_NAME = "chooseCardName(SpellAbility,Predicate,String,String)";
+    static final String CARD_NAME_OF_LIST = "chooseCardName(SpellAbility,List,String)";
+
     private final PlayerController pc;
     /** Who answers the seat; null for a recorded heuristic seat. */
     private final V2Answerer who;
@@ -1198,7 +1208,7 @@ final class V2Asks {
             declined = null;
             return true;
         }
-        V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
+        V2Ask a = about(V2Ask.yesNo(CONFIRM), sa);
         a.q = mode == null ? null : String.valueOf(mode);
         if (cardToShow != null) {
             a.obs = obs(List.of(cardToShow), null);     // the engine shows the seat this card with the question
@@ -1217,7 +1227,7 @@ final class V2Asks {
     }
 
     boolean payCostToPreventEffect(SpellAbility sa, Iterable<Player> allPayers, BooleanSupplier stock) {
-        final String cb = "payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)";
+        final String cb = PREVENT;
         // a recorded seat's yes pays inside this answer: what the payment asks is made inside the call (O-208)
         try (Call call = call(cb)) {
             return yesNo(given(about(V2Ask.yesNo(cb), sa), players(allPayers)), stock);
@@ -1226,7 +1236,7 @@ final class V2Asks {
 
     /** The cost of a creature's attack or block; the recorded seat's yes pays inside the answer, as above. */
     boolean payCombatCost(Card card, SpellAbility sa, BooleanSupplier stock) {
-        final String cb = "payCombatCost(Card,Cost,SpellAbility,String)";
+        final String cb = COMBAT_COST;
         try (Call call = call(cb)) {
             final V2Ask a = about(V2Ask.yesNo(cb), sa);
             a.subj = card == null ? null : "{\"e\":" + card.getId() + "}";
@@ -1439,7 +1449,7 @@ final class V2Asks {
             count("all_or_none_few");       // no legal count is there to choose: none, and nothing is asked
             return stockAnswers() ? once.get() : new CardCollection();
         }
-        V2Ask a = about(V2Ask.yesNo("confirmAction(SpellAbility,PlayerActionConfirmMode,String,List,Card,Map)"), sa);
+        V2Ask a = about(V2Ask.yesNo(CONFIRM), sa);
         a.q = String.valueOf(PlayerActionConfirmMode.OptionalChoose);
         a.obs = obs;
         boolean yes = yesNo(a, () -> once.get() != null && !once.get().isEmpty());
@@ -1585,13 +1595,11 @@ final class V2Asks {
         }
         for (Card c : up) {
             if (c.getZone() == null) {
-                return unheld("chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)",
-                        first(() -> stock.getAsBoolean()));
+                return unheld(PILE, first(() -> stock.getAsBoolean()));
             }
         }
         String obs = obs(up, null);
-        V2Ask a = about(new V2Ask("chooseCardsPile(SpellAbility,CardCollectionView,CardCollectionView,String)",
-                "one"), sa);
+        V2Ask a = about(new V2Ask(PILE, "one"), sa);
         a.obs = obs;
         a.opts.add(pile("pile1", pile1, down1));
         a.opts.add(pile("pile2", pile2, down2));
@@ -1724,8 +1732,7 @@ final class V2Asks {
     CardCollectionView chooseCardsToDelve(int genericAmount, CardCollection grave,
             Supplier<CardCollectionView> stock) {
         String obs = obs();
-        return cards("chooseCardsToDelve(int,CardCollection)", obs, V2Asks.<Card>list(grave), 0, genericAmount, null,
-                stock, CardCollection::new);
+        return cards(V2Pay.DELVE, obs, V2Asks.<Card>list(grave), 0, genericAmount, null, stock, CardCollection::new);
     }
 
     /** A recorded seat's alone: the answer is cards and the mana each pays, and the frame holds the cards. */
@@ -1737,8 +1744,7 @@ final class V2Asks {
         if (V2Tape.capturing(g())) {
             V2Tape.on(g()).convoked(r);
         }
-        set("chooseCardsForConvokeOrImprovise(SpellAbility,ManaCost,CardCollectionView,boolean,boolean,Integer)", null,
-                obs, opts, 0, opts.size(), sa, null, false, () -> r == null ? null : r.keySet());
+        set(V2Pay.CONVOKE, null, obs, opts, 0, opts.size(), sa, null, false, () -> r == null ? null : r.keySet());
         return r;
     }
 
@@ -1876,7 +1882,7 @@ final class V2Asks {
      * step; a declaration the engine refuses is taken out of the combat and counted, and the seat is asked again.
      */
     void declareAttackers(Player attacker, Combat combat, Runnable stock) {
-        String cb = "declareAttackers(Player,Combat)";
+        String cb = ATTACKERS;
         String obs = obs();
         List<Card> can = new ArrayList<>();
         for (Card c : attacker.getCreaturesInPlay()) {
