@@ -951,7 +951,7 @@ final class V2Pay {
             return null;
         }
         try {
-            final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+            final V2Check.Board b = V2Check.board(g, p);
             final List<Mana> made = new ArrayList<>();
             for (byte color : colors) {
                 made.add(new Mana(color, m.ma.getHostCard(), part, p));
@@ -1373,8 +1373,8 @@ final class V2Pay {
      */
     static Sets sets(Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> can,
             boolean artifacts, int max, int stage) {
-        final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
-        if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
+        final V2Check.Board b = V2Check.board(g, p);
+        if (b.unread(sa)) {
             return null;
         }
         final Card host = sa.getHostCard();
@@ -1458,7 +1458,7 @@ final class V2Pay {
             List<Card> set, boolean artifacts, int stage) {
         if (!artifacts && orderMatters(set, new ManaCostBeingPaid(cost))) {
             final List<Card> best = V2Opt.quiet(g, "set_order", () -> {
-                final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
+                final V2Check.Board b = V2Check.board(g, p);
                 final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
                 return completing(b, sa, cost, set, artifacts,
                         V2Check.keys(b, sa, sa.getHostCard(), tapsHost, stage + 1));
@@ -1511,8 +1511,8 @@ final class V2Pay {
             return true;        // planted: every set that taps a card is read as stranding the cost
         }
         final Boolean s = V2Opt.quiet(g, "set_strands", () -> {
-            final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
-            if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
+            final V2Check.Board b = V2Check.board(g, p);
+            if (b.unread(sa)) {
                 return false;
             }
             final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
@@ -1548,8 +1548,8 @@ final class V2Pay {
             final Player p = seat.getPlayer();
             need = need(atDelve);
             final int[] range = V2Opt.quiet(g, "delve_bound", () -> {
-                final V2Check.Board b = V2Check.board(g, p, V2Opt.sources(g, p));
-                if (b.wild != null || b.computed || b.power || V2Check.stirs(b, sa)) {
+                final V2Check.Board b = V2Check.board(g, p);
+                if (b.unread(sa)) {
                     return null;
                 }
                 final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();

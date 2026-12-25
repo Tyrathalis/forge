@@ -506,7 +506,7 @@ final class V2Opt {
             return -1;
         }
         try {
-            return quiet(g, "most", () -> V2Check.most(V2Check.board(g, p, sources(g, p)), sa, each));
+            return quiet(g, "most", () -> V2Check.most(V2Check.board(g, p), sa, each));
         } catch (RuntimeException e) {
             V2Frame.count(g, "check_error:" + e.getClass().getSimpleName());
             return -1;

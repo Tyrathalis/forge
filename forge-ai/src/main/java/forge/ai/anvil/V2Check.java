@@ -225,6 +225,11 @@ final class V2Check {
             this.g = g;
             this.p = p;
         }
+
+        /** Whether what the seat can still pay for `sa` is not read on this board as the payment goes on. */
+        boolean unread(SpellAbility sa) {
+            return wild != null || computed || power || stirs(this, sa);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -232,6 +237,11 @@ final class V2Check {
 
     private static final ZoneType[] ACTIVE = {ZoneType.Battlefield, ZoneType.Command, ZoneType.Stack,
             ZoneType.Graveyard, ZoneType.Exile, ZoneType.Hand};
+
+    /** The board of every card the seat may have a source on. */
+    static Board board(Game g, Player p) {
+        return board(g, p, V2Opt.sources(g, p));
+    }
 
     /** The seat's sources among `cards` (the listing's own cards), and what on the board the bound cannot read. */
     static Board board(Game g, Player p, List<Card> cards) {
@@ -251,7 +261,7 @@ final class V2Check {
                     // the trigger's effect, by its script: one that names no mana adds none
                     String exec = t.getParam("Execute");
                     String script = exec == null ? null : c.getSVar(exec);
-                    if (script == null || script.isEmpty() || script.contains("Mana")) {
+                    if (mayAddMana(script)) {
                         int extra = m == TriggerType.TapsForMana ? tapExtra(script) : -1;
                         if (extra < 0) {
                             wild(b, "trigger");
@@ -498,13 +508,17 @@ final class V2Check {
                 }
                 final String exec = t.getParam("Execute");
                 final String script = exec == null ? null : other.getSVar(exec);
-                if ((script == null || script.isEmpty() || script.contains("Mana"))
-                        && t.matchesValidParam("ValidCard", c) && t.matchesValidParam("Activator", p)) {
+                if (mayAddMana(script) && t.matchesValidParam("ValidCard", c) && t.matchesValidParam("Activator", p)) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    /** Whether a trigger's effect may add mana: its script names mana, or is not there to read. */
+    private static boolean mayAddMana(String script) {
+        return script == null || script.isEmpty() || script.contains("Mana");
     }
 
     /** Keywords a spell may be given on the stack that change nothing of what it costs or how it is paid. */
@@ -1032,11 +1046,7 @@ final class V2Check {
 
     /** Whether `sa`, an option of the listing with its additional and optional costs chosen, can be paid. */
     static Pay pay(Board b, SpellAbility sa) {
-        return pay(b, sa, 0);
-    }
-
-    static Pay pay(Board b, SpellAbility sa, int room) {
-        return pay(b, sa, room, false);
+        return pay(b, sa, 0, false);
     }
 
     static Pay pay(Board b, SpellAbility sa, int room, boolean announced) {
@@ -1514,7 +1524,7 @@ final class V2Check {
      * this board, and true where nothing but mana is left to read.
      */
     static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used) {
-        return rest(b, sa, left, used, false);
+        return rest(b, sa, left, used, false, null, null);
     }
 
     /** A source that taps its card for one unit of mana and nothing else, at no cost in mana: what it does to a
@@ -1538,7 +1548,7 @@ final class V2Check {
      *  still pay (`later`), for a set of the cards a keyword taps. */
     static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used, boolean spent,
             Keys later, Set<Card> gone) {
-        if (b.wild != null || b.computed || b.power || stirs(b, sa)) {
+        if (b.unread(sa)) {
             return true;
         }
         final List<ManaCostShard> shards = new ArrayList<>();
@@ -1586,7 +1596,7 @@ final class V2Check {
         if (k == 0) {
             return -1;
         }
-        final Pay pay = pay(b, sa, 4096);
+        final Pay pay = pay(b, sa, 4096, false);
         if (pay.open != null) {
             return -1;
         }

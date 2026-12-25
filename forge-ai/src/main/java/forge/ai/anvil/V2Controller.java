@@ -1786,7 +1786,7 @@ public class V2Controller extends V2Base {
             final CostPartMana mc = cost.getCostMana();
             if (mc != null && mc.getAmountOfX() > 0) {
                 final V2Check.Pay pay = V2Opt.quiet(getGame(), "x_bound", () -> V2Check.pay(
-                        V2Check.board(getGame(), p, V2Opt.sources(getGame(), p)), ability, X_ROOM, true));
+                        V2Check.board(getGame(), p), ability, X_ROOM, true));
                 if (pay.open == null && pay.shut == null) {
                     final int per = mc.getAmountOfX();
                     long most = Math.max(0, (pay.reach - pay.need) / per);
