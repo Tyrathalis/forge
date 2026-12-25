@@ -23,9 +23,9 @@ import forge.game.zone.ZoneType;
  */
 public class V2ViewTest extends V2SeatFixture {
 
-    private static String entity(final String dec, final Card c) {
-        final String e = V2ChangedTest.entity(dec, c);
-        // a link to the card can stand before the card itself
+    /** The card's own object: a link to it can stand before it. */
+    static String entity(final String dec, final Card c) {
+        final String e = V2SeatFixture.entity(dec, c);
         return e.contains("\"z\":") || e.contains("\"c\":") ? e : entity(dec.substring(dec.indexOf(e) + e.length()), c);
     }
 
@@ -65,27 +65,6 @@ public class V2ViewTest extends V2SeatFixture {
             }
         }
         throw new AssertionError("no " + kind + " of " + c + ": " + records("ev"));
-    }
-
-    /** The JSON value of a field, brackets matched. */
-    private static String field(final String text, final String key) {
-        final int at = text.indexOf("\"" + key + "\":");
-        AssertJUnit.assertTrue(key + " is in " + text, at >= 0);
-        final int from = at + key.length() + 3;
-        int depth = 0;
-        for (int i = from; i < text.length(); i++) {
-            final char ch = text.charAt(i);
-            if (ch == '{' || ch == '[') {
-                depth++;
-            } else if (ch == '}' || ch == ']') {
-                if (--depth <= 0) {
-                    return text.substring(from, depth < 0 ? i : i + 1);
-                }
-            } else if (ch == ',' && depth == 0) {
-                return text.substring(from, i);
-            }
-        }
-        throw new AssertionError(text);
     }
 
     /** The stack entry of a card in the first observation that holds one. */

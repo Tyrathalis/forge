@@ -32,7 +32,7 @@ public class V2ReviewCheckB196Test extends V2SeatFixture {
         final Player p = seatOf(game);
         addCard("Humility", oppOf(game));
         final Card angel = ready("Serra Angel", p);
-        final String e = V2ChangedTest.entity(board(game, p), angel);
+        final String e = entity(board(game, p), angel);
         System.out.println("ENT196 humility " + e);
         AssertJUnit.assertTrue("changed: " + e, e.contains("\"ty\":"));
         AssertJUnit.assertTrue("an explicit empty keyword list: " + e, e.contains("\"kw\":[]"));
@@ -63,7 +63,7 @@ public class V2ReviewCheckB196Test extends V2SeatFixture {
         }
         AssertJUnit.assertNotNull(state(game), token);
         final List<String> d = records("dec");
-        final String e = V2ChangedTest.entity(d.get(d.size() - 1), token);
+        final String e = entity(d.get(d.size() - 1), token);
         System.out.println("ENT196 copy " + e);
         AssertJUnit.assertTrue("the copy's types: " + e, e.contains("\"ty\":[\"Creature\"]"));
     }

@@ -36,13 +36,6 @@ public class V2ReviewCheckATest extends V2SeatFixture {
         throw new AssertionError("no X ask");
     }
 
-    private Card untapped(final String name, final Player p) {
-        final Card c = addCard(name, p);
-        c.setTapped(false);
-        c.setSickness(false);
-        return c;
-    }
-
     // ------------------------------------------------------------------
     // section 1: payable answers that disappear
 

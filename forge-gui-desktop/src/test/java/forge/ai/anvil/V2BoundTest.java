@@ -184,13 +184,6 @@ public class V2BoundTest extends V2SeatFixture {
         return sit(game, seatOf(game), new Script());
     }
 
-    private Card untapped(final String name, final Player p) {
-        final Card c = addCard(name, p);
-        c.setTapped(false);
-        c.setSickness(false);
-        return c;
-    }
-
     // ------------------------------------------------------------------
     // the judge
 

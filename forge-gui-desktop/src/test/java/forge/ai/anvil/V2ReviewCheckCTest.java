@@ -6,8 +6,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.testng.AssertJUnit;
 import org.testng.annotations.Test;
@@ -65,85 +63,10 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         return null;
     }
 
-    private Card ready(final String name, final Player p, final boolean dummy) {
-        final Card c = addCard(name, p);
-        c.setTapped(false);
-        c.setSickness(false);
-        return c;
-    }
-
-    /** Every place a key is written outside a `face` object. */
-    private List<String> bare(final String own) {
-        final List<String> out = new ArrayList<>();
-        final Matcher m0 = Pattern.compile("\"ak\":\"([0-9a-f]{16})\"").matcher("");
-        for (final String l : lines) {
-            final Matcher m = m0.reset(l);
-            while (m.find()) {
-                if (!m.group(1).equals(own)) {
-                    continue;
-                }
-                final String before = l.substring(Math.max(0, m.start() - 8), m.start());
-                if (!"\"face\":{".equals(before)) {
-                    out.add(l.length() > 900 ? l.substring(0, 900) : l);
-                }
-            }
-        }
-        return out;
-    }
-
-    private String faceKey() {
-        for (final String l : lines) {
-            final Matcher m = Pattern.compile("\"face\":\\{\"ak\":\"([0-9a-f]{16})\"").matcher(l);
-            if (m.find()) {
-                return m.group(1);
-            }
-        }
-        return null;
-    }
-
-    /** The array that follows `key` in a record, brackets matched (strings skipped). */
-    static String array(final String rec, final String key) {
-        final int at = rec.indexOf(key);
-        if (at < 0) {
-            return "";
-        }
-        int depth = 0;
-        boolean str = false;
-        for (int i = at + key.length() - 1; i < rec.length(); i++) {
-            final char ch = rec.charAt(i);
-            if (str) {
-                if (ch == '\\') {
-                    i++;
-                } else if (ch == '"') {
-                    str = false;
-                }
-            } else if (ch == '"') {
-                str = true;
-            } else if (ch == '[' || ch == '{') {
-                depth++;
-            } else if ((ch == ']' || ch == '}') && --depth == 0) {
-                return rec.substring(at, i + 1);
-            }
-        }
-        return rec.substring(at);
-    }
-
     /** The entity a record's observation writes for card `id`, as written; null where none. */
-    static String entity(final String rec, final int id) {
+    private static String entity(final String rec, final int id) {
         final int at = rec.indexOf("{\"e\":" + id + ",\"n\":");
-        if (at < 0) {
-            return null;
-        }
-        int depth = 0;
-        for (int i = at; i < rec.length(); i++) {
-            final char ch = rec.charAt(i);
-            if (ch == '{') {
-                depth++;
-            } else if (ch == '}' && --depth == 0) {
-                return rec.substring(at, i + 1);
-            }
-        }
-        return rec.substring(at);
+        return at < 0 ? null : balanced(rec, at);
     }
 
     // ------------------------------------------------------------------
@@ -212,7 +135,7 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         resolve(game);
         round(game);
         V2Frame.flush();
-        final String own = faceKey();
+        final String own = ownKey();
         final List<String> bare = own == null ? List.of() : bare(own);
         int copies = 0;
         for (final Card t : p.getCardsIn(ZoneType.Battlefield)) {
@@ -234,7 +157,7 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
             if (l.startsWith("{\"k\":\"ev\"") || l.startsWith("{\"k\":\"dec\"") && l.contains("\"stack\":[")) {
                 String s = l;
                 if (s.startsWith("{\"k\":\"dec\"")) {
-                    s = array(s, "\"stack\":[");
+                    s = field(s, "stack");
                 }
                 pub.add(s.replaceAll(",\"face\":\\{\"ak\":\"[0-9a-f]+\",\"see\":\\[[0-9,]*\\]\\}", "")
                         .replaceAll("\"n\":\"[^\"]*\",?", "").replaceAll("\"lbl\":\"(?:[^\"\\\\]|\\\\.)*\",?", "")
@@ -249,7 +172,7 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
     public void n2ACopyOfAFaceDownSpellKeepsTheFaceHidden() {
         final StringBuilder sb = new StringBuilder();
         final List<String> a = copyFaceDownSpell("Abzan Guide", sb);
-        final String own = faceKey();
+        final String own = ownKey();
         final List<String> bare = own == null ? List.of() : bare(own);
         closeFrame();
         final List<String> b = copyFaceDownSpell("Ainok Tracker", sb);
@@ -652,9 +575,9 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
     public void n16aKatarasWaterbendIsOpenWithThreeCreatures() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Card katara = ready("Katara, Water Tribe's Hope", p, true);
+        final Card katara = untapped("Katara, Water Tribe's Hope", p);
         for (int i = 0; i < 3; i++) {
-            ready("Grizzly Bears", p, true);
+            untapped("Grizzly Bears", p);
         }
         final V2Controller seat = seat(game);
         final V2Opt.Built b = option(game, p, katara);
@@ -671,7 +594,7 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         final Player p = seatOf(game);
         addCards("Island", 2, p);
         for (int i = 0; i < 3; i++) {
-            ready("Grizzly Bears", p, true);
+            untapped("Grizzly Bears", p);
         }
         addCard("Grizzly Bears", oppOf(game));
         final Card wave = addCardToZone("Crashing Wave", p, ZoneType.Hand);
@@ -696,9 +619,9 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         final Player p = seatOf(game);
         addCard("Ashnod's Altar", p);
         for (int i = 0; i < 3; i++) {
-            ready("Grizzly Bears", p, true);
+            untapped("Grizzly Bears", p);
         }
-        ready("Crystal Quarry", p, true);
+        untapped("Crystal Quarry", p);
         addCard("Grizzly Bears", oppOf(game));
         final Card stp = addCardToZone("Swords to Plowshares", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
@@ -714,8 +637,8 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
     public void n18AGlitteringFrostForestPaysTwoSnow() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Card spirit = ready("Ascendant Spirit", p, true);
-        final Card forest = ready("Forest", p, true);
+        final Card spirit = untapped("Ascendant Spirit", p);
+        final Card forest = untapped("Forest", p);
         addCard("Glittering Frost", p).attachToEntity(forest, null);
         game.getAction().checkStaticAbilities();
         // a card put on the battlefield by a test is not yet seen by the trigger handler: without this the Aura's
@@ -747,9 +670,9 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
     public void n19AReflectingPoolPickedFirstPaysTheGeneric() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        final Card pool = ready("Reflecting Pool", p, true);
-        ready("Llanowar Elves", p, true);
-        ready("Mountain", p, true);
+        final Card pool = untapped("Reflecting Pool", p);
+        untapped("Llanowar Elves", p);
+        untapped("Mountain", p);
         final Card bears = addCardToZone("Grizzly Bears", p, ZoneType.Hand);
         final Script script = new Script().play(bears);
         final boolean[] first = {true};
@@ -774,7 +697,7 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
     public void n20AProphericPrismImprovisesWhirOfInvention() {
         final Game game = initAndCreateGame();
         final Player p = seatOf(game);
-        ready("Prophetic Prism", p, true);
+        untapped("Prophetic Prism", p);
         addCards("Island", 3, p);
         for (int i = 0; i < 4; i++) {
             addCardToZone("Sol Ring", p, ZoneType.Library);

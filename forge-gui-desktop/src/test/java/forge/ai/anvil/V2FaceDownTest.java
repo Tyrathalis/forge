@@ -44,17 +44,6 @@ public class V2FaceDownTest extends V2SeatFixture {
         return c;
     }
 
-    /** The key the stack entry's `face` holds: the spell's own. */
-    private String ownKey() {
-        for (final String l : lines) {
-            final Matcher m = Pattern.compile("\"face\":\\{\"ak\":\"([0-9a-f]{16})\"").matcher(l);
-            if (m.find()) {
-                return m.group(1);
-            }
-        }
-        return null;
-    }
-
     @Test
     public void aFaceDownSpellsOwnKeyIsHeldInFaceForTheSeatsThatKnowIt() {
         final Game game = initAndCreateGame();

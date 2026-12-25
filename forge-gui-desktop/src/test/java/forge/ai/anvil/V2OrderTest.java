@@ -388,7 +388,7 @@ public class V2OrderTest extends V2SeatFixture {
         final String o = V2Frame.snapshot(game);
         for (final Card x : new Card[] {bear, giant}) {
             AssertJUnit.assertEquals(o, ZoneType.Library, zone(game, x));
-            final String e = V2ChangedTest.entity(o, x);
+            final String e = entity(o, x);
             AssertJUnit.assertTrue(e, e.contains("\"vis\":[1]") && e.contains("\"top\":"));
         }
     }
@@ -415,7 +415,7 @@ public class V2OrderTest extends V2SeatFixture {
         for (int s = 0; s < 2; s++) {
             for (final Card x : cards.get(s)) {
                 AssertJUnit.assertEquals(o, ZoneType.Library, zone(game, x));
-                final String e = V2ChangedTest.entity(o, x);
+                final String e = entity(o, x);
                 AssertJUnit.assertTrue(e, e.contains("\"vis\":[1]"));
             }
         }
@@ -433,7 +433,7 @@ public class V2OrderTest extends V2SeatFixture {
         frame(game);
         round(game);
         resolve(game);
-        final String e = V2ChangedTest.entity(V2Frame.snapshot(game), bear);
+        final String e = entity(V2Frame.snapshot(game), bear);
         AssertJUnit.assertTrue(e, e.contains("\"vis\":[0,1]") && e.contains("\"top\":5"));
     }
 
@@ -517,7 +517,7 @@ public class V2OrderTest extends V2SeatFixture {
         final String o = V2Frame.snapshot(game);
         for (final Card x : cards) {
             AssertJUnit.assertEquals(state(game) + script.dump(), ZoneType.Library, zone(game, x));
-            final String e = V2ChangedTest.entity(o, x);
+            final String e = entity(o, x);
             AssertJUnit.assertTrue(library(p) + e + String.join("\n", lines), e.contains("\"vis\":[1]") && e.contains("\"top\":"));
         }
     }
@@ -820,7 +820,7 @@ public class V2OrderTest extends V2SeatFixture {
             for (final Card x : game.getPlayers().get(s).getCardsIn(ZoneType.Library)) {
                 if (!x.getName().equals("Runeclaw Bear")) {
                     n++;
-                    final String e = V2ChangedTest.entity(o, x);
+                    final String e = entity(o, x);
                     AssertJUnit.assertTrue(e, e.contains("\"vis\":[" + s + "]") && e.contains("\"top\":"));
                 }
             }
@@ -1006,7 +1006,7 @@ public class V2OrderTest extends V2SeatFixture {
         final String o = V2Frame.snapshot(game);
         for (final Card c : game.getCardsInGame()) {
             if (c.getName().equals(name)) {
-                final String e = V2ChangedTest.entity(o, c);
+                final String e = entity(o, c);
                 AssertJUnit.assertTrue(story + name + ": " + e, e.contains("\"vis\":" + vis) && e.contains("\"top\":" + top));
                 return;
             }
