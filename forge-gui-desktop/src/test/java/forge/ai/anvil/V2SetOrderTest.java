@@ -141,9 +141,9 @@ public class V2SetOrderTest extends V2SeatFixture {
             final List<Card> some = new ArrayList<>(set.subList(0, 1 + r.nextInt(4)));
             final Set<String> own = new TreeSet<>();
             final Set<String> any = new TreeSet<>();
-            V2Pay.payingOrder(some, cost, false, left -> own.add(left.toString(false, null)) && false, false);
-            V2Pay.payingOrder(some, cost, false, left -> any.add(left.toString(false, null)) && false, true);
-            if (V2Pay.orderMatters(some, cost)) {
+            V2Sets.payingOrder(some, cost, false, left -> own.add(left.toString(false, null)) && false, false);
+            V2Sets.payingOrder(some, cost, false, left -> any.add(left.toString(false, null)) && false, true);
+            if (V2Sets.orderMatters(some, cost)) {
                 differ += own.equals(any) ? 0 : 1;
             } else {
                 no++;

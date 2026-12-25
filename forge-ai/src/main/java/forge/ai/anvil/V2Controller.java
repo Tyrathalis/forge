@@ -1415,7 +1415,7 @@ public class V2Controller extends V2Base {
             return super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
                     maxReduction);
         }
-        return V2Pay.convoke(this, asks, sa, manaCost, untappedCards, artifacts, creatures, maxReduction,
+        return V2Sets.convoke(this, asks, sa, manaCost, untappedCards, artifacts, creatures, maxReduction,
                 () -> super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures,
                         maxReduction));
     }
@@ -1431,7 +1431,7 @@ public class V2Controller extends V2Base {
         if (at == null && !V2Judge.free()) {
             count("delve_cost_unknown");
         }
-        return V2Pay.delve(this, asks, sa, at, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
+        return V2Sets.delve(this, asks, sa, at, genericAmount, grave, () -> super.chooseCardsToDelve(genericAmount, grave));
     }
 
     // ------------------------------------------------------------------

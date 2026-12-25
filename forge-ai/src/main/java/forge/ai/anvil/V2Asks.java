@@ -1721,7 +1721,7 @@ final class V2Asks {
     CardCollectionView chooseCardsToDelve(int genericAmount, CardCollection grave,
             Supplier<CardCollectionView> stock) {
         String obs = obs();
-        return cards(V2Pay.DELVE, obs, V2Asks.<Card>list(grave), 0, genericAmount, null, stock, CardCollection::new);
+        return cards(V2Sets.DELVE, obs, V2Asks.<Card>list(grave), 0, genericAmount, null, stock, CardCollection::new);
     }
 
     /** A recorded seat's alone: the answer is cards and the mana each pays, and the frame holds the cards. */
@@ -1733,7 +1733,7 @@ final class V2Asks {
         if (V2Tape.capturing(g())) {
             V2Tape.on(g()).convoked(r);
         }
-        set(V2Pay.CONVOKE, null, obs, opts, 0, opts.size(), sa, null, false, () -> r == null ? null : r.keySet());
+        set(V2Sets.CONVOKE, null, obs, opts, 0, opts.size(), sa, null, false, () -> r == null ? null : r.keySet());
         return r;
     }
 
