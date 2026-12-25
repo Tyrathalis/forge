@@ -1,8 +1,7 @@
 package forge.ai.anvil;
 
 /**
- * The probe mark of the v2 interface (Anvil's docs/design/v2-interface.md,
- * "The second draft's review"): a callback the engine reaches while it lists
+ * The probe mark of the v2 interface (Anvil's docs/design/v2-interface.md): a callback the engine reaches while it lists
  * options or tests a cost is a probe and never an ask. The depth is raised
  * around a test-mode cost calculation (ComputerUtilMana.calculateManaCost),
  * around the v2 option listing and around a stock seat's own deliberation.
@@ -22,7 +21,7 @@ public final class V2Probe {
     }
 
     /** A probe of a cost or of the listing on this thread (the heuristic's payability test among them), and not a
-     *  stock seat's deliberation as a whole: the probes the loop tripwire names apart (Census, point 7). */
+     *  stock seat's deliberation as a whole: the probes the loop tripwire names apart (Census). */
     public static boolean probing() {
         return DEPTH.get()[0] > 0;
     }

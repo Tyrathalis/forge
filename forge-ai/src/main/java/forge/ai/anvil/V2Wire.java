@@ -13,17 +13,18 @@ import forge.game.player.Player;
  * them the ask's own. The game has a cursor, the count of its records sent; the server answers with the count it
  * holds, and a gap or a repeat is never patched.
  *
- * Three things can come of an ask (the ruling of 12-19 in Anvil's running record):
+ * Three things can come of an ask:
  *   an answer, which is checked against the ask before it is taken;
  *   a fault, of the contract's closed list, for which the seat's controller applies the stock answer once;
  *   a loss (a deadline's expiry, a stream that ended, another ask's answer, a count of records the server
- *   says it holds that is not the count sent), which voids the game. A loss ends the session, and the worker opens another before its next game.
+ *   says it holds that is not the count sent), which voids the game. A loss ends the session, and
+ *   the worker opens another before its next game.
  * A session holds one game at a time, and every seat of the game that the model plays answers through it.
  *
- * At interface version 5 the server's hello names the network it serves, and a game's record names a seat's
+ * The server's hello names the network it serves, and a game's record names a seat's
  * generating network from it ({@link #network()}); and a game's close has a reply, the count of the game's records
- * the server holds. A close comes to one of four things, each counted, and none of them voids the game (the
- * user's ruling, 12-19: every answer of the game was the server's and the frame the worker wrote is whole):
+ * the server holds. A close comes to one of four things, each counted, and none of them voids the game (every answer of
+ * the game was the server's and the frame the worker wrote is whole):
  *   confirmed, the server holds the worker's own count;
  *   another count, the server holds more or fewer (a game it read no further after the fault `record`);
  *   no reply inside the deadline an answer has;

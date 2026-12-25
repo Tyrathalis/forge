@@ -28,7 +28,7 @@ import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
 
 /**
- * The model's seat pays mana as a person does (v2 interface, version 5, points 13 to 16): one ask for each source,
+ * The model's seat pays mana as a person does (Anvil's docs/design/v2-interface.md): one ask for each source,
  * on the engine's own road for a person's payment ({@code applyManaToCost}). A source is a mana ability the seat
  * may activate that makes mana some unpaid part of the cost takes, floating mana of one colour, or life for a
  * part that life may pay. The engine puts the mana on the cost's parts, as it does for a person. There is no
@@ -46,7 +46,7 @@ final class V2Pay {
             "chooseCardsForConvokeOrImprovise(SpellAbility,ManaCost,CardCollectionView,boolean,boolean,Integer)";
     static final String DELVE = "chooseCardsToDelve(int,CardCollection)";
 
-    /** Sources alike in everything the seat is shown are one option (point 14); off: one option a source. */
+    /** Sources alike in everything the seat is shown are one option; off: one option a source. */
     private static final boolean MERGE = !Boolean.getBoolean("anvil.v2.pay.nomerge");
     /** A source is offered only while the bound of the listing's mana test says the rest can be covered (15). */
     private static final boolean BOUND = !Boolean.getBoolean("anvil.v2.pay.nobound");
@@ -79,8 +79,8 @@ final class V2Pay {
         /** The abilities of the sources merged into this one beside its own; null: none. */
         List<SpellAbility> alike;
 
-        /** A replay of the heuristic's payment (interface version 7) taps the source the heuristic tapped, which may
-         *  be another than the first of those the option stands for. False: it stands for no such source. */
+        /** A replay of the heuristic's payment taps the source the heuristic tapped, which may be another than the
+         *  first of those the option stands for. False: it stands for no such source. */
         boolean take(java.util.function.Predicate<SpellAbility> which) {
             if (which.test(ma)) {
                 return true;
@@ -283,8 +283,8 @@ final class V2Pay {
         final boolean tapsHost = sa.getPayCosts() != null && sa.getPayCosts().hasTapCost();
         final List<Card> cards = V2Opt.sources(g, p);
         final List<Opt> sources = new ArrayList<>();
-        // a wide judged play offers what the seat's own payment narrows away before any bound, each as a cut of
-        // its own kind (registry O-201)
+        // a wide judged play offers what the seat's own payment narrows away before any bound, each as a cut of its own
+        // kind (O-201)
         final boolean wide = V2Judge.wide();
         final Map<Card, Boolean> added = new java.util.IdentityHashMap<>();
         for (Card c : cards) {
@@ -301,7 +301,7 @@ final class V2Pay {
                 final boolean tapsIt = ma.getPayCosts() != null && ma.getPayCosts().hasTapCost();
                 final boolean own = tapsHost && c == host && tapsIt;
                 // a source whose own mana cannot pay is still one where a trigger adds mana at its tap, which
-                // carries none of the ability's restrictions (Untaidake under Wild Growth; checker B's N7, 12-21)
+                // carries none of the ability's restrictions (Untaidake under Wild Growth)
                 final boolean inelig = own || !ma.isManaAbilityFor(sa, canUse)
                         && !(tapsIt && added.computeIfAbsent(c, k -> V2Check.tapAdds(g, p, k)));
                 if (inelig && !wide) {
@@ -371,18 +371,18 @@ final class V2Pay {
                     ok = V2Check.rest(b, sa, left, used);
                 }
                 if (V2Judge.plant("source")) {
-                    // a planted unsound bound (Opus's of 12-21): a source that costs more than its tap is never
+                    // a planted unsound bound: a source that costs more than its tap is never
                     // offered, and one that costs its tap alone always is
                     ok = !(o.ma.getPayCosts() != null && o.ma.getPayCosts().getCostParts().size() > 1);
                 }
                 if (V2Judge.plant("early") && sa.getPayingMana().isEmpty() && o.ma.getPayCosts() != null
                         && o.ma.getPayCosts().getCostParts().size() > 1) {
-                    // planted (the breaker review of 12-21): a source that costs more than its tap is not offered
+                    // planted: a source that costs more than its tap is not offered
                     // while nothing has been paid, a cut that is wrong only as a first pick
                     ok = false;
                 }
                 if (V2Judge.plant("outer") && sa.isSpell() && "Mountain".equals(o.ma.getHostCard().getName())) {
-                    // planted (the attribution review of 12-21): a Mountain is not offered toward a spell's cost,
+                    // planted: a Mountain is not offered toward a spell's cost,
                     // and is offered toward a mana ability's
                     ok = false;
                 }
@@ -411,8 +411,8 @@ final class V2Pay {
             } else if (open.isEmpty() && !V2Check.rest(b, sa, left, null)) {
                 // no source, and the whole of what is left cannot be covered by everything the seat can make, its
                 // floating mana counted and a Phyrexian part taken as paid with life: the payment ends here, before
-                // anything more is tapped or spent for it (interface version 6, point 6). Floating mana or life
-                // offered beside no source would only put the dead end off.
+                // anything more is tapped or spent for it. Floating mana or life offered beside no source would only
+                // put the dead end off.
                 V2Frame.count(g, "pay_unpayable");
                 return new ArrayList<>();
             }
@@ -467,15 +467,11 @@ final class V2Pay {
         return out;
     }
 
-    /**
-     * Pays `cost` for `sa` from the seat's answers. `rest`: the heuristic pays what is left, which is what
-     * happens at a fault of a step (a step has no stock answer of its own) and in a game that is void.
-     */
     /** Whether a payment that reached no source was short whatever the order of its picks: every part left is
      *  generic, so any mana pays it; no untapped card of the seat's with a mana ability is left to make more; and
      *  every mana ability of the seat's cards costs a tap alone, so that what its sources made together did not
      *  depend on the order or the ability picked (a filter land, an altar, a source paid with another's mana).
-     *  Where that is not known the failure is the last pick's, as before. */
+     *  Where that is not known the failure is the last pick's. */
     private static boolean short_(Game g, Player p, ManaCostBeingPaid cost) {
         for (ManaCostShard sh : cost.getUnpaidShards()) {
             if (sh != ManaCostShard.GENERIC && sh != ManaCostShard.X) {
@@ -485,7 +481,7 @@ final class V2Pay {
         // what a tap made must not have depended on the ability picked: no trigger or replacement that reads the
         // mana made (Forsaken Monument adds {C} to a tap for {C} and nothing to Wastes' {B} under Urborg), and
         // below, one amount for every ability of a card, none of it restricted (Eldrazi Temple's {C} and its
-        // {C}{C} for Eldrazi; checker A's A1 and the Opus review's N8, 12-21)
+        // {C}{C} for Eldrazi)
         if (V2Check.manaWatched(g)) {
             return false;
         }
@@ -521,6 +517,10 @@ final class V2Pay {
         return s == null || s.isEmpty();
     }
 
+    /**
+     * Pays `cost` for `sa` from the seat's answers. `rest`: the heuristic pays what is left, which is what
+     * happens at a fault of a step (a step has no stock answer of its own) and in a game that is void.
+     */
     static boolean pay(V2Controller seat, V2Asks asks, ManaCostBeingPaid cost, SpellAbility sa,
             ManaConversionMatrix matrix, boolean effect, boolean marked, BooleanSupplier rest) {
         final Player p = seat.getPlayer();
@@ -553,8 +553,8 @@ final class V2Pay {
                     }
                     if (marked) {
                         if (opts.isEmpty() && short_(g, p, cost)) {
-                            // no order of sources could have paid: the failure is the cost's, set before the
-                            // payment (an X too large), and not its last pick (Neon's review of the build, N8)
+                            // no order of sources could have paid: the failure is the cost's, set before the payment
+                            // (an X too large), and not its last pick
                             V2Frame.count(g, "pay_short");
                             asks.blameBefore(began);
                         }
@@ -621,7 +621,6 @@ final class V2Pay {
                             note, cutColours);
                     if (failed != null) {
                         // the pick and what the activation asked did not stand, and the payment goes on
-                        // (interface version 6, point 10)
                         asks.replayRefused(CB);
                         V2Frame.drop(g, p, call.id, picked, failed);
                         // nor does a cut answer taken inside it, in its own payment: the engine took it back
@@ -671,9 +670,9 @@ final class V2Pay {
             if (life > 0) {
                 p.payLife(life, sa, effect);
             }
-            // the audit of the cuts: a cut pick stands where mana that came of it is on the cost now that the cost
-            // is paid. Mana that only floated (a land that is not snow tapped for {S}) took nothing the bound kept
-            // from the seat, and what a refused activation took was taken back (registry O-201).
+            // the audit of the cuts: a cut pick stands where mana that came of it is on the cost now that the cost is
+            // paid. Mana that only floated (a land that is not snow tapped for {S}) took nothing the bound kept from
+            // the seat, and what a refused activation took was taken back (O-201).
             for (Object[] cutPick : pending) {
                 if (cutPick[1] == null) {
                     V2Judge.stand((String) cutPick[0]);
@@ -702,8 +701,6 @@ final class V2Pay {
         return ok;
     }
 
-    /** A person's click on a source: the colours it may make are those the cost needs, its ability is played on
-     *  the engine's road, and its mana is put on the cost where the mana may be spent on it. */
     /** A diagnostic (-Danvil.v2.pay.audit): whether the heuristic could pay what the seat's payment could not
      *  go on with. It runs the heuristic's payment test, which may write the heuristic's memory, so a game
      *  played with it on is no proof's game. */
@@ -735,8 +732,10 @@ final class V2Pay {
         }
     }
 
-    /** Returns why the activation did not stand (the engine refused it, or the land reflects nothing the payment
-     *  can use); null where it stood, its mana on the cost or floating. */
+    /** A person's click on a source: the colours it may make are those the cost needs, its ability is played on
+     *  the engine's road, and its mana is put on the cost where the mana may be spent on it. Returns why the
+     *  activation did not stand (the engine refused it, or the land reflects nothing the payment can use); null
+     *  where it stood, its mana on the cost or floating. */
     private static String activate(V2Controller seat, Player p, ManaPool pool, ManaCostBeingPaid cost,
             SpellAbility sa, SpellAbility chosen, byte viable, byte viableCut, String need, String[] note,
             List<Mana> cutColours) {
@@ -753,8 +752,8 @@ final class V2Pay {
         if (cost.isAnyPartPayableWith((byte) ManaAtom.GENERIC, pool)) {
             canUse |= ManaAtom.GENERIC;
         }
-        // where the spell counts the colours spent on it, a colour that pays a generic part is a choice beside one
-        // the cost asks for (interface version 7, point 13)
+        // where the spell counts the colours spent on it, a colour that pays a generic part is a choice beside one the
+        // cost asks for
         final boolean counted = countsColours(sa);
         final ColorSet colors = ColorSet.fromMask(0 == needed || counted ? canUse : needed);
         int produced = 0;
@@ -770,12 +769,12 @@ final class V2Pay {
         final int colourCut = viableCut != 0 && (produced & viableCut) != 0 ? produced & ~viableCut : 0;
         if (chosen.getApi() == forge.game.ability.ApiType.ManaReflected) {
             // A reflected land (Reflecting Pool, Cactus Preserve) makes no colour by its own script, so the engine's
-            // menu was every type it can reflect, those the payment cannot use among them, and a colour so picked
-            // was wasted (O-189). The menu is cut to the reflected types the payment can use (interface version 6,
-            // point 6), and never below them: any type pays a generic part, and colourless is a type of its own
-            // (ManaAtom.COLORLESS; MagicColor.COLORLESS is 0, which no test can find, O-197). Where colourless is
-            // among the usable types the engine's own menu stands, since a colour set cannot name it; where the
-            // payment can use nothing the land reflects, the land is closed for this payment.
+            // menu was every type it can reflect, those the payment cannot use among them, and a colour so picked was
+            // wasted (O-189). The menu is cut to the reflected types the payment can use, and never below them: any
+            // type pays a generic part, and colourless is a type of its own (ManaAtom.COLORLESS; MagicColor.COLORLESS
+            // is 0, which no test can find, O-197). Where colourless is among the usable types the engine's own menu
+            // stands, since a colour set cannot name it; where the payment can use nothing the land reflects, the land
+            // is closed for this payment.
             int reflect = 0;
             for (String name : forge.game.card.CardUtil.getReflectableManaColors(chosen)) {
                 reflect |= MagicColor.Constant.COLORLESS.equals(name) ? ManaAtom.COLORLESS : MagicColor.fromName(name);
@@ -835,7 +834,7 @@ final class V2Pay {
     }
 
     // ------------------------------------------------------------------
-    // the colours a source makes toward a payment (interface version 7, point 13)
+    // the colours a source makes toward a payment
 
     /** A source whose colours the seat picks as it makes them: what it is and the payment it is activated for. The
      *  seat holds it while the ability is played (`V2Controller.making`). */
@@ -1053,13 +1052,12 @@ final class V2Pay {
      * pays (a card of several colours the cost still takes is asked which, as a person is). A card whose colour pays
      * nothing that is left is not tapped.
      *
-     * <p>A card is offered only while some completion of the payment holds it (interface version 6, point 3): some
-     * set that holds it leaves the rest of the cost payable by the bound, the keywords asked after it counted. The
-     * least and the most the set may hold are those of such sets, and the ask carries what the cost needs before
-     * the set ({@code need}). A set answered that strands the cost (Whir of Invention with both Sky Diamonds
-     * tapped for improvise, so that {U}{U}{U} is left to two Islands) is refused at the ask: the action it is part
-     * of is undone. Point 1 will exclude such a set and ask again in place of the undo ({@link #strands}). Where
-     * the bound cannot read the board every card is offered, as at version 5.
+     * <p>A card is offered only while some completion of the payment holds it: some set that holds it leaves the rest
+     * of the cost payable by the bound, the keywords asked after it counted. The least and the most the set may hold
+     * are those of such sets, and the ask carries what the cost needs before the set ({@code need}). A set answered
+     * that strands the cost (Whir of Invention with both Sky Diamonds tapped for improvise, so that {U}{U}{U} is left
+     * to two Islands) is refused at the ask ({@link #strands}): the set is excluded and the ask is put again, and where
+     * no set is left the action it is part of is undone. Where the bound cannot read the board every card is offered.
      */
     static Map<Card, ManaCostShard> convoke(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCost manaCost,
             CardCollectionView untapped, boolean artifacts, boolean creatures, Integer maxReduction,
@@ -1116,9 +1114,8 @@ final class V2Pay {
         }
         final Map<Card, ManaCostShard> out = new LinkedHashMap<>();
         List<Card> chosen = null;
-        // A set that strands the cost is refused at the ask: it is excluded and the ask is put again, without an
-        // undo (interface version 6, points 1 and 3). Where no set is left, or the re-asks run out, the action is
-        // refused.
+        // A set that strands the cost is refused at the ask: it is excluded and the ask is put again, without an undo.
+        // Where no set is left, or the re-asks run out, the action is refused.
         try (V2Asks.Scope sc = asks.excl()) {
             for (int tries = 0; ; tries++) {
                 sc.ex.begin();
@@ -1130,14 +1127,14 @@ final class V2Pay {
                         return fault(asks, CONVOKE, e, stock);
                     }
                     // A set is applied, and its members' colours asked, in the order the set was offered, which is the
-                    // order its exclusion records (Neon's review of the build, N10)
+                    // order its exclusion records
                     final List<Card> order = offered;
                     chosen = new ArrayList<>(chosen);
                     chosen.sort(java.util.Comparator.comparingInt(order::indexOf));
                     // A member that would pay nothing is not tapped, so such a set is not the set applied: it is
-                    // refused at the ask as a stranding set is (O-195; Astra's review of the build, 5a).
-                    // The order it is applied in is the offer's where every card pays in that order and the rest can
-                    // be paid, else one in which they do (O-201: {R/G}{G}{G/W} by two Bears and then a Goblin).
+                    // refused at the ask as a stranding set is (O-195). The order it is applied in is the offer's where
+                    // every card pays in that order and the rest can be paid, else one in which they do (O-201:
+                    // {R/G}{G}{G/W} by two Bears and then a Goblin).
                     final List<Card> applied = applied(seat, g, p, sa, manaCost, chosen, artifacts, stage);
                     final boolean idle = applied == null || V2Judge.plant("idle") && chosen.size() > 1;
                     if (!idle) {
@@ -1159,7 +1156,7 @@ final class V2Pay {
                     }
                     asks.count(idle ? "set_idle" : "set_strands");
                     if (!seat.marked()) {
-                        break;      // no action to undo: the set stands as chosen, as version 5 had it
+                        break;      // no action to undo: the set stands as chosen
                     }
                     if (asks.refusedIn(sc, CONVOKE, tries >= V2Asks.REASKS) || tries >= V2Asks.REASKS) {
                         seat.refuse("set_strands");     // the action's undo closes the call
@@ -1187,8 +1184,8 @@ final class V2Pay {
                             keep |= one;
                         }
                     }
-                    // as colourless it pays a generic part alone, so where none is left, or a later member needs
-                    // it, that is no option (interface version 7, point 15)
+                    // as colourless it pays a generic part alone, so where none is left, or a later member needs it,
+                    // that is no option
                     final ManaCostBeingPaid after = new ManaCostBeingPaid(left);
                     final boolean plain = after.payManaViaConvoke((byte) 0) != null
                             && everyMemberPays(chosen, i + 1, after, false);
@@ -1281,8 +1278,8 @@ final class V2Pay {
 
     /**
      * An order of `set` in which each card pays a part of `cost` and what is left passes `rest`, or null where there
-     * is none: the set's own order where that one does, else the first the search meets (the breaker's hybrid board
-     * of 12-22, registry O-201). A person who taps the cards one by one chooses the order as well.
+     * is none: the set's own order where that one does, else the first the search meets (a board of hybrid
+     * parts, O-201). A person who taps the cards one by one chooses the order as well.
      */
     static List<Card> payingOrder(List<Card> set, ManaCostBeingPaid cost, boolean artifacts,
             java.util.function.Predicate<ManaCostBeingPaid> rest) {
@@ -1337,8 +1334,8 @@ final class V2Pay {
         return false;
     }
 
-    /** What a keyword's set may hold (interface version 6, point 3): the cards some completion holds, and the
-     *  least and the most of the sets that leave the rest payable. */
+    /** What a keyword's set may hold: the cards some completion holds, and the least and the most of the sets that
+     *  leave the rest payable. */
     static final class Sets {
         final List<Card> members = new ArrayList<>();
         int lo = Integer.MAX_VALUE;
@@ -1489,8 +1486,8 @@ final class V2Pay {
         return false;
     }
 
-    /** Whether a set answered leaves no completion of the payment (interface version 6, point 3): the place where
-     *  point 1 will exclude it. False where the bound does not read the board. */
+    /** Whether a set answered leaves no completion of the payment, so that it is excluded and asked again. False where
+     *  the bound does not read the board. */
     static boolean strands(V2Controller seat, Game g, Player p, SpellAbility sa, ManaCost cost, List<Card> set,
             boolean artifacts, int stage) {
         if (V2Judge.plant("strands") && !set.isEmpty()) {
@@ -1509,11 +1506,11 @@ final class V2Pay {
     }
 
     /**
-     * Delve: a set of the cards of the graveyard, as many as the generic part takes at the most. With the spell and
-     * its cost as the engine has adjusted it before delve (`atDelve`; null where it is not known), a card is
-     * offered only while some number of cards delved leaves the rest payable by the bound, the keywords asked after
-     * delve counted, and the least and the most are those numbers (interface version 6, point 3). Every card of a
-     * graveyard pays alike, so the numbers that leave the rest payable run from the least to the most.
+     * Delve: a set of the cards of the graveyard, as many as the generic part takes at the most. With the spell and its
+     * cost as the engine has adjusted it before delve (`atDelve`; null where it is not known), a card is offered only
+     * while some number of cards delved leaves the rest payable by the bound, the keywords asked after delve counted,
+     * and the least and the most are those numbers. Every card of a graveyard pays alike, so the numbers that leave the
+     * rest payable run from the least to the most.
      */
     static CardCollectionView delve(V2Controller seat, V2Asks asks, SpellAbility sa, ManaCostBeingPaid atDelve,
             int generic, CardCollection grave, java.util.function.Supplier<CardCollectionView> stock) {

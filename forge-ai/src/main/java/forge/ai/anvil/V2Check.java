@@ -50,11 +50,11 @@ import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
 
 /**
- * The two tests of the option listing that are not the engine's play test (Anvil docs/design/v2-contracts.md,
- * 2.4.3 and 2.4.4; registry O-072): whether an option's mana can be paid, and whether its required targets can be
- * chosen. Each closes an option only when it can show the answer is no, and leaves it open when it cannot tell.
- * An open option that cannot be paid is refused by the engine and undone (2.2.10), so a wrong "open" costs time
- * and a wrong "closed" hides a legal play: the first is counted and the second is a fault.
+ * The two tests of the option listing that are not the engine's play test (Anvil docs/design/v2-contracts.md, 2.4.3 and
+ * 2.4.4; O-072): whether an option's mana can be paid, and whether its required targets can be chosen. Each closes an
+ * option only when it can show the answer is no, and leaves it open when it cannot tell. An open option that cannot be
+ * paid is refused by the engine and undone (2.2.10), so a wrong "open" costs time and a wrong "closed" hides a legal
+ * play: the first is counted and the second is a fault.
  *
  * <b>The mana test is a bound and not a search.</b> One side is the least the cost can be: the engine's own
  * adjustment of the cost (CostAdjustment, as the cast procedure calls it), with an announced X at its least and
@@ -103,16 +103,16 @@ import forge.game.zone.ZoneType;
  * one kind whose result is known to turn on the order, and it is unread.
  * <p>
  * <b>Two things are taken as they stand when the listing runs.</b> A mana ability the play test refuses by its own
- * condition is no source, and the option is open where another source or the option's own cost could meet it. And an amount counted from the board (a count of permanents, a devotion, the source's own power or
- * counters) is read now, and only on a board where no source's cost or effect, and no cost of the option,
- * could raise it.
+ * condition is no source, and the option is open where another source or the option's own cost could meet it. And an
+ * amount counted from the board (a count of permanents, a devotion, the source's own power or counters) is read
+ * now, and only on a board where no source's cost or effect, and no cost of the option, could raise it.
  *
  * <b>The target test</b> closes an option that needs more targets than it has candidates, by the engine's count,
  * and a modal one with fewer modes that can be chosen than it must choose. It takes no count for an ability
  * whose targets depend on what the cast has yet to set: an announced value, another node's target, a number of
  * targets that is not in the script, and targets an earlier cast left on the ability.
  *
- * The source list is the one a payment ask will list from at interface version 5: {@link Board#sources}.
+ * The source list is the one a payment ask lists from: {@link Board#sources}.
  *
  * Nothing here runs the heuristic's payer or reads its memory (2.4.5). The tests run inside the listing, so a
  * controller callback the engine reaches is a probe and the game's random stream is not drawn from.
@@ -151,9 +151,9 @@ final class V2Check {
         /** The mana one activation costs. */
         int costs;
         boolean taps;
-        /** The units, of any type, that triggers add when its card is tapped for mana (a land's aura, a doubler),
-         *  and how many of them are snow: a trigger's mana is made by the trigger's card (Glittering Frost, a snow
-         *  Aura, makes snow mana; registry O-197). */
+        /** The units, of any type, that triggers add when its card is tapped for mana (a land's aura, a doubler), and
+         *  how many of them are snow: a trigger's mana is made by the trigger's card (Glittering Frost, a snow Aura,
+         *  makes snow mana; O-197). */
         int extra;
         int extraSnow;
         /** An amount of its mana is counted from the board as it stands, and one is its card's power. */
@@ -196,11 +196,11 @@ final class V2Check {
         /** A static in play changes a spell once it is on the stack (convoke for artifact spells): no spell's
          *  cost is read from where its card is. */
         boolean stackGrant;
-        /** The sources whose cost holds X and that make that X in other types (interface version 6, point 2). */
+        /** The sources whose cost holds X and that make that X in other types. */
         final List<Source> filters = new ArrayList<>();
-        /** A mana ability the engine's play test refuses now by a condition of its own (Lys Alana Dignitary with no
-         *  Elf in the graveyard, Temple of the False God at four lands): bit 1 where anything a payment does may
-         *  meet the condition, bit 2 where only what raises a count on the battlefield may (registry O-168). */
+        /** A mana ability the engine's play test refuses now by a condition of its own (Lys Alana Dignitary with no Elf
+         *  in the graveyard, Temple of the False God at four lands): bit 1 where anything a payment does may meet the
+         *  condition, bit 2 where only what raises a count on the battlefield may (O-168). */
         int dormant;
         /** Mana a source is making toward the payment that pays no part of it: it will float beside the pool's. */
         List<Mana> made = Collections.emptyList();
@@ -291,7 +291,7 @@ final class V2Check {
                     gainsLife |= gainsLife(ma);
                     if (ma.getPayCosts() != null && ma.getPayCosts().hasSpecificCostType(CostUntap.class)) {
                         // its card may be tapped by the payment itself, for a keyword or another cost, and then be
-                        // untapped for this mana (Pili-Pala under improvise; the breaker of 12-22, O-201)
+                        // untapped for this mana (Pili-Pala under improvise; O-201)
                         wild(b, "source:untap");
                     }
                     if (!ma.canPlay()) {
@@ -321,12 +321,12 @@ final class V2Check {
         }
         if (((b.dormant & 1) != 0 && shifts) || ((b.dormant & 2) != 0 && moves)) {
             // a source's cost or effect may meet the condition of a mana ability that is refused now, inside one
-            // payment (Phyrexian Tower's sacrifice of an Elf beside Lys Alana Dignitary; checker A's A2, 12-21)
+            // payment (Phyrexian Tower's sacrifice of an Elf beside Lys Alana Dignitary)
             wild(b, "source:dormant");
         }
         if (paysLife && gainsLife) {
             // a source that costs life is bounded, or refused, by the life held now, and another raises it inside the
-            // payment (Pristine Talisman beside Myr Convert at 1 life; the breaker of 12-22, O-201)
+            // payment (Pristine Talisman beside Myr Convert at 1 life; O-201)
             wild(b, "life:gained");
         }
         if ((b.computed && moves) || (b.power && shifts)) {
@@ -341,7 +341,7 @@ final class V2Check {
                 if (b.tapUnits.get(i) > 0
                         && (moves || (t.matchesValidParam("ValidCard", s.host) && t.matchesValidParam("Activator", p)))) {
                     // a filter nets no mana by the bound's reading, and a trigger on its tap adds some (Kinnan on
-                    // Wizard's Rockets; checker A's A6, 12-21)
+                    // Wizard's Rockets)
                     wild(b, "trigger:filter");
                 }
             }
@@ -360,9 +360,9 @@ final class V2Check {
         return b;
     }
 
-    /** A card's mana abilities with the alternative activations the engine offers its player (a land another
-     *  player controls under Piracy, a static's alternative cost): forge-gui's {@code InputPayMana}, as the
-     *  payment lists them (interface version 6, point 2). */
+    /** A card's mana abilities with the alternative activations the engine offers its player (a land another player
+     *  controls under Piracy, a static's alternative cost): forge-gui's {@code InputPayMana}, as the payment lists
+     *  them. */
     private static List<SpellAbility> abilities(Card c, Player p, Board b) {
         final List<SpellAbility> out = new ArrayList<>();
         for (SpellAbility ma : c.getManaAbilities()) {
@@ -417,7 +417,7 @@ final class V2Check {
 
     /** Whether the ability or its own card lowers or sets what it costs: the board's scan leaves a card's own
      *  cost static to the listing's read of that card's options, which a test off priority does not make
-     *  (Johann's Stopgap bargained at an effect's cast; checker B's N8, 12-21). */
+     *  (Johann's Stopgap bargained at an effect's cast). */
     static boolean lowersItself(SpellAbility sa) {
         if (sa.hasParam("ReduceCost")) {
             return true;
@@ -495,10 +495,10 @@ final class V2Check {
     private static final String[] STACK_QUIET = {"Cascade", "Demonstrate", "Storm", "Lifelink", "Deathtouch",
         "Split second", "Rebound", "Ripple"};
 
-    /** A continuous static that changes a spell on the stack and not the card where it is cast from: the listing
-     *  reads the card before it moves, so what such a static gives it (convoke, improvise, affinity, a type a
-     *  reduction reads) is not there to read. One that gives only keywords known to leave the cost alone is not
-     *  counted (an independent review's case, 12-18: Chief Engineer). */
+    /** A continuous static that changes a spell on the stack and not the card where it is cast from: the listing reads
+     *  the card before it moves, so what such a static gives it (convoke, improvise, affinity, a type a reduction
+     *  reads) is not there to read. One that gives only keywords known to leave the cost alone is not counted (Chief
+     *  Engineer). */
     private static boolean stackOnly(StaticAbility st) {
         if (!st.checkMode(StaticAbilityMode.Continuous)) {
             return false;
@@ -615,9 +615,9 @@ final class V2Check {
      * parts of the cost that are not mana may be paid first. A static is therefore read only when everything it
      * tests is known not to move with any of that: its parameters are all of the plain kind (no condition, no
      * presence test, no number asked, nothing of a target), its amount is a number or a count the cast leaves
-     * alone, and its filters hold only plain words. Every other is unread, whatever it would do: an independent
-     * review broke a rule that named the hazards one at a time, four times running (12-18; the last was Wilt in
-     * the Heat, {2} less "if a card left your graveyard this turn", cast from the graveyard).
+     * alone, and its filters hold only plain words. Every other is unread, whatever it would do: a rule
+     * that named the hazards one at a time would miss some (Wilt in the Heat, {2} less "if a card left your
+     * graveyard this turn", cast from the graveyard).
      */
     private static boolean costStaticUnread(StaticAbility st) {
         return costStaticUnread(st, null, false);
@@ -664,8 +664,8 @@ final class V2Check {
     }
 
     /**
-     * Whether a static of the option's own card, whose amount the engine counts from the spell itself (Relative),
-     * is read all the same (interface version 6, point 2). Two kinds are:
+     * Whether a static of the option's own card, whose amount the engine counts from the spell itself (Relative), is
+     * read all the same. Two kinds are:
      * <ul>
      * <li>a raise counted from the spell's targets, which the engine reads before the spell has any: its count is
      * then the least the cast can make it (Fireball's {1} for each target beyond the first);</li>
@@ -748,13 +748,12 @@ final class V2Check {
     private static final String[] COST_READS = {"Target", "Chosen", "Remembered", "Stack", "Spell", "Cast", "Paid",
         "Optional", "Kick", "SVar", "Compare"};
 
-    /** Whether a counted cost static's amount is the same in the listing as in the cast. The engine chooses a
-     *  spell's targets before it reads the cost, so an amount counted from them is nothing in a listing and
-     *  something in the cast (an independent review's cases, 12-18: Battlefield Thaumaturge and Hinata,
-     *  Dawn-Crowned take {1} off for each target). An amount the engine counts from the spell itself (Relative,
-     *  AffectedX) is not read, and any other is read only where it is a count of the battlefield or of a card
-     *  there. A reduction may also count a graveyard: the cast can only take the spell out of one, which
-     *  makes the true reduction no larger. A raise may not, for the same reason turned round. */
+    /** Whether a counted cost static's amount is the same in the listing as in the cast. The engine chooses a spell's
+     *  targets before it reads the cost, so an amount counted from them is nothing in a listing and something in the
+     *  cast (Battlefield Thaumaturge and Hinata, Dawn-Crowned take {1} off for each target). An amount the engine
+     *  counts from the spell itself (Relative, AffectedX) is not read, and any other is read only where it is a count
+     *  of the battlefield or of a card there. A reduction may also count a graveyard: the cast can only take the spell
+     *  out of one, which makes the true reduction no larger. A raise may not, for the same reason turned round. */
     private static boolean costCountedNow(StaticAbility st) {
         final String amount = st.getParam("Amount");
         if ("Undaunted".equals(amount)) {
@@ -887,8 +886,8 @@ final class V2Check {
             int n;
             if (xcost) {
                 // a source with X in its own cost that makes that X (Wizard's Rockets) nets no mana: each unit paid
-                // into it comes out as a type it makes. It is read as a filter, once, from a tap; any other is not
-                // read (registry O-186; interface version 6, point 2)
+                // into it comes out as a type it makes. It is read as a filter, once, from a tap; any other is not read
+                // (O-186)
                 if (!once || node != ma || !"X".equals(amount) || !"Count$xPaid".equals(node.getSVar("X"))) {
                     wild(b, "cost:x");
                     return null;
@@ -1039,11 +1038,10 @@ final class V2Check {
         return out;
     }
 
-    /** A spell not yet cast is read as the engine reads it once it is on the stack: with the zone it is cast from
-     *  and the ability that casts it both set on its card, and held through the cost's adjustment and the tests
-     *  of what each unit of mana may be spent on. A reduction for spells cast from a graveyard and mana that only
-     *  such a spell may spend both read the two (an independent review's cases, 12-18: Gravebreaker Lamia, Altar
-     *  of the Lost). Both are put back as they were. */
+    /** A spell not yet cast is read as the engine reads it once it is on the stack: with the zone it is cast from and
+     *  the ability that casts it both set on its card, and held through the cost's adjustment and the tests of what
+     *  each unit of mana may be spent on. A reduction for spells cast from a graveyard and mana that only such a spell
+     *  may spend both read the two (Gravebreaker Lamia, Altar of the Lost). Both are put back as they were. */
     private static void pay0(Board b, SpellAbility sa, Pay out) {
         asCast(sa, () -> {
             pay1(b, sa, out);
@@ -1197,10 +1195,9 @@ final class V2Check {
     static final int WATERBENT = 4;
 
     /**
-     * What a cost's keywords may pay (interface version 6, points 2 and 3): a card delved pays one generic part, a
-     * creature convoked pays one generic part or one part of its colour, an artifact improvised one generic part,
-     * and a creature or artifact waterbent one generic part, waterbend no more parts than its most. Summoning
-     * sickness does not stop a card being tapped for these.
+     * What a cost's keywords may pay: a card delved pays one generic part, a creature convoked pays one generic part or
+     * one part of its colour, an artifact improvised one generic part, and a creature or artifact waterbent one generic
+     * part, waterbend no more parts than its most. Summoning sickness does not stop a card being tapped for these.
      */
     static final class Keys {
         /** The graveyard's cards that may be delved. */
@@ -1228,8 +1225,7 @@ final class V2Check {
         Integer bend = sa.getMaxWaterbend();
         final forge.game.cost.Cost own = sa.getPayCosts();
         if (own != null && own.getMaxWaterbend() != null && !StringUtils.isNumeric(own.getMaxWaterbend())) {
-            // a waterbend of X before X is announced reads 0: it may tap every artifact and creature (Katara;
-            // Neon's review of the build, N16)
+            // a waterbend of X before X is announced reads 0: it may tap every artifact and creature (Katara)
             bend = Integer.MAX_VALUE;
         }
         if (!delve && !convoke && !improvise && !(stage <= WATERBENT && bend != null && bend > 0)) {
@@ -1277,8 +1273,6 @@ final class V2Check {
      * The units the seat can make for `sa`, added to `units`, each the set of types it could be: its floating
      * mana, then each source's. Returns how many it can have at once, with what each source costs to activate
      * taken off. `only`: a source that is to be used, so that no other way of tapping its card is counted.
-     */
-    /**
      * `spent`: the source `only` has been used already, so no way of tapping its card is counted at all. `keys`:
      * what the cost's keywords may still pay, counted beside the sources (null: nothing). `gone`: cards a keyword
      * of this payment has tapped already, which make nothing by a tap (null: none).
@@ -1289,12 +1283,11 @@ final class V2Check {
         // what the seat can make: a unit is the set of types it could be
         int reach = 0;
         // Mana that may not be spent on the option can still pay what a source costs to activate (a filter land
-        // paid with mana that casts no spell, registry O-182): each such unit, floating or to be made, is taken
+        // paid with mana that casts no spell, O-182): each such unit, floating or to be made, is taken
         // off every source's cost. That counts it once for each source, which can only leave more open.
         int away = 0;
         // A source's mana may pay another source's cost (Ashnod's Altar three times into Crystal Quarry's {5}): a
-        // source is counted as often as the option and every other source's cost could use it (Neon's review of
-        // the build, N17)
+        // source is counted as often as the option and every other source's cost could use it
         int fed = most;
         for (Source s : b.sources) {
             fed = (int) Math.min(4096L, (long) fed + s.costs);
@@ -1350,7 +1343,7 @@ final class V2Check {
             }
             // what a trigger adds when the card is tapped for mana is not the ability's mana and carries none of
             // its restrictions: it counts where the ability's own mana may not be spent on the option (Untaidake
-            // under Wild Growth; checker B's N7, 12-21)
+            // under Wild Growth)
             if (s.taps) {
                 for (int c = 0; c < s.extra && u.size() < 4096; c++) {
                     u.add(ALL | (c < s.extraSnow ? SNOW : 0));
@@ -1450,8 +1443,7 @@ final class V2Check {
                 } else {
                     merged.set(0, merged.get(0) | key);
                     if (gives[gi] == 0) {
-                        // its mana costs what it makes (Prophetic Prism), and the keyword's tap costs nothing
-                        // (O-197; Astra's review of the build, 1a)
+                        // its mana costs what it makes (Prophetic Prism), and the keyword's tap costs nothing (O-197)
                         reach++;
                     }
                 }
@@ -1483,17 +1475,16 @@ final class V2Check {
             for (int i = 0; i < units.size(); i++) {
                 units.set(i, units.get(i) | filter);
             }
-            // Mana that may not be spent on the option may be paid into the filter's X (Pit Automaton's for
-            // abilities, Rosheen Meanderer's for costs with X), and comes out as mana that may (O-197; Astra's
-            // review of the build, 1b and 1c). It was counted against sources' costs above too, which can only
-            // leave more open.
+            // Mana that may not be spent on the option may be paid into the filter's X (Pit Automaton's for abilities,
+            // Rosheen Meanderer's for costs with X), and comes out as mana that may (O-197). It was counted against
+            // sources' costs above too, which can only leave more open.
             for (int i = 0; i < away && units.size() < 8192; i++) {
                 units.add(filter);
                 reach++;
             }
         }
-        // a permission to cast it with mana of any type, or of any colour (Tinybones' stash, Gonti): every unit
-        // may then pay any part (O-197; Astra's review of the build, 1e)
+        // a permission to cast it with mana of any type, or of any colour (Tinybones' stash, Gonti): every unit may
+        // then pay any part (O-197)
         final forge.game.card.CardPlayOption play = sa.getMayPlayOption();
         if (play != null && (play.isIgnoreManaCostType() || play.isIgnoreManaCostColor()
                 || play.isIgnoreSnowSourceManaCostColor())) {
@@ -1531,7 +1522,7 @@ final class V2Check {
     }
 
     /** The same with what a keyword of the payment has tapped (`gone`) and what the keywords asked after it may
-     *  still pay (`later`), for the sets of interface version 6, point 3. */
+     *  still pay (`later`), for a set of the cards a keyword taps. */
     static boolean rest(Board b, SpellAbility sa, List<ManaCostShard> left, Source used, boolean spent,
             Keys later, Set<Card> gone) {
         if (b.wild != null || b.computed || b.power || stirs(b, sa)) {
@@ -1589,12 +1580,11 @@ final class V2Check {
         return Math.max(0, (pay.reach - pay.need) / k);
     }
 
-    /** Whether the cast puts the card in a face it is not in now: a half of a split card, an adventure, the back
-     *  of a double-faced card, a bestowed Aura, a prototype, a face-down spell (Card.setSplitStateToPlayAbility,
-     *  which the cast procedure calls before it reads a cost or asks a target). The listing reads the card as it
-     *  is, with the whole card's types and colours, so such a spell's cost and targets are not read (an
-     *  independent review's cases, 12-18: Stomp beside Goblin Electromancer, Wear beside Gloom, Ice at a
-     *  creature with protection from red). */
+    /** Whether the cast puts the card in a face it is not in now: a half of a split card, an adventure, the back of a
+     *  double-faced card, a bestowed Aura, a prototype, a face-down spell (Card.setSplitStateToPlayAbility, which the
+     *  cast procedure calls before it reads a cost or asks a target). The listing reads the card as it is, with the
+     *  whole card's types and colours, so such a spell's cost and targets are not read (Stomp beside Goblin
+     *  Electromancer, Wear beside Gloom, Ice at a creature with protection from red). */
     static boolean otherFace(SpellAbility sa, Card host) {
         if (host == null || host.isInPlay()) {
             return false;
@@ -1628,7 +1618,7 @@ final class V2Check {
     /** Why an option's own cost is not read here; null when it is. */
     private static String unread(Board b, SpellAbility sa, Card host, Cost base, boolean announced) {
         // a reduction the ability carries itself, by an amount that is not a number: it may count the ability's
-        // targets, which the listing does not hold (an independent review's case, 12-18: Raft Security Officer)
+        // targets, which the listing does not hold (Raft Security Officer)
         if (sa.hasParam("ReduceCost")
                 && !StringUtils.isNumeric(sa.getParamOrDefault("ReduceAmount", sa.getParam("ReduceCost")))) {
             return "coststatic:param";
@@ -1663,7 +1653,7 @@ final class V2Check {
                 }
             }
             // a conversion the card makes for itself, which works only once it is cast (prismatic's AnyType to
-            // AnyColor on the stack, registry O-197): the engine applies it at the payment, and the board's scan
+            // AnyColor on the stack, O-197): the engine applies it at the payment, and the board's scan
             // reads only what works from where the card is now
             for (StaticAbility st : host.getStaticAbilities()) {
                 if (st.checkMode(StaticAbilityMode.ManaConvert)) {
@@ -1699,8 +1689,8 @@ final class V2Check {
             return "coststatic";
         }
         // the card's own cost statics apply from where it is, and the board's scan may not hold it. One that does not
-        // work from there is not read (Cemetery Prowler's reduction works on the battlefield and not in a hand;
-        // interface version 6, point 6); one that works only on the stack is read above.
+        // work from there is not read (Cemetery Prowler's reduction works on the battlefield and not in a hand); one
+        // that works only on the stack is read above.
         boolean counted = b.reducerCounts;
         for (StaticAbility st : host.getStaticAbilities()) {
             if (!st.zonesCheck()) {
@@ -1842,8 +1832,8 @@ final class V2Check {
             final Cost cost = sa.getPayCosts();
             final boolean x = cost != null && cost.hasXInAnyCostPart();
             if (sa.getApi() == ApiType.Charm) {
-                // a mode's candidates may turn on the value too (Confront the Past returns a planeswalker of mana
-                // value X or less, none at the X the listing holds; registry O-197): its modes are not counted
+                // a mode's candidates may turn on the value too (Confront the Past returns a planeswalker of mana value
+                // X or less, none at the X the listing holds; O-197): its modes are not counted
                 if ((x || sa.hasParam("Announce") || sa.hasParam("AnnounceType")) && readsX(sa)) {
                     V2Frame.count(g, "tgt_open:x");
                     return null;
@@ -1892,7 +1882,7 @@ final class V2Check {
         for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
             nodes.add(node);
         }
-        // a charm's modes and what each leads to (registry O-197)
+        // a charm's modes and what each leads to (O-197)
         for (AbilitySub ch : sa.getAdditionalAbilityList("Choices")) {
             for (SpellAbility node = ch; node != null; node = node.getSubAbility()) {
                 nodes.add(node);

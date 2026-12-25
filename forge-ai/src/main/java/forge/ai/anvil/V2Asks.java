@@ -88,8 +88,7 @@ final class V2Asks {
         return V2Frame.snapshot(g());
     }
 
-    /** Notes the objects a callback was given that the ask does not otherwise name (interface version 7, point 11);
-     *  a null among them is left out. */
+    /** Notes the objects a callback was given that the ask does not otherwise name; a null among them is left out. */
     static V2Ask given(V2Ask a, Object... objects) {
         List<Object> l = new ArrayList<>();
         for (Object o : objects) {
@@ -149,7 +148,7 @@ final class V2Asks {
             }
         }
         if (judge != null && !stockAnswers()) {
-            // a judged play (interface version 6, point 14): the judge answers, and nothing is written
+            // a judged play: the judge answers, and nothing is written
             if (!a.form.equals("number") && a.opts.isEmpty()) {
                 a.form = "set";
                 a.min = 0;
@@ -163,9 +162,9 @@ final class V2Asks {
             return decode.apply(n == 1 ? V2Answerer.only(a) : judge.pick(a));
         }
         if (Census.loopTripped(g()) && !stockAnswers()) {
-            // The game is capped for a loop (interface version 6, point 7). What the engine still asks of the seat
-            // on its way out is given the least answer, as the stock seat's tripped hooks give the first option,
-            // so that a loop which re-asks on an empty answer ends; it is written nowhere and asks no answerer.
+            // The game is capped for a loop. What the engine still asks of the seat on its way out is given the least
+            // answer, as the stock seat's tripped hooks give the first option, so that a loop which re-asks on an empty
+            // answer ends; it is written nowhere and asks no answerer.
             count("after_cap:" + a.cb);
             if (!a.form.equals("number") && a.opts.isEmpty()) {
                 a.form = "set";
@@ -218,7 +217,7 @@ final class V2Asks {
         long s = write(a);
         List<Integer> picks;
         if (tape != null) {
-            // the heuristic's decision, given as the answer (interface version 7, points 5 to 7)
+            // the heuristic's decision, given as the answer
             a.forced = n == 1;
             picks = tape.answer(a, o -> encode.apply(V2Asks.<T>as(o)));
         } else if (n == 1) {
@@ -258,8 +257,8 @@ final class V2Asks {
         }
     }
 
-    /** How deep the seat is in a stock answer whose own callbacks are no asks: the single picks the heuristic's set
-     *  is made of (interface version 7, point 7). */
+    /** How deep the seat is in a stock answer whose own callbacks are no asks: the single picks the heuristic's set is
+     *  made of. */
     private int nested;
 
     /** The stock answer of a set, whose single picks are not asked beside it. */
@@ -293,7 +292,7 @@ final class V2Asks {
         try {
             r = stock.get();
         } catch (StepFault e) {
-            // the step has no stock answer: its row says who failed it and holds no answer (version 5, point 4)
+            // the step has no stock answer: its row says who failed it and holds no answer
             e.why = a.why;
             V2Frame.answer(g(), s, a, null, null);
             walked(a, null, s);
@@ -320,7 +319,7 @@ final class V2Asks {
     }
 
     // ------------------------------------------------------------------
-    // failed prefixes (interface version 6, point 1)
+    // failed prefixes
 
     /** The scopes of failed prefixes open now, innermost first: the open action's and a re-asked invocation's. */
     private final java.util.ArrayDeque<V2Excl> scopes = new java.util.ArrayDeque<>();
@@ -394,7 +393,7 @@ final class V2Asks {
 
     /** The same, `last` where the caller asks no more after this refusal and its action is undone: the refused
      *  attempt is then the outer scopes' last step, so their exclusion names it and not the choice before it,
-     *  which other answers here could still follow (Reverse Engineer's fifth stranding set; checker B's N4, 12-21).
+     *  which other answers here could still follow (Reverse Engineer's fifth stranding set).
      *  Where this scope is exhausted no answer here stands, and the failure is the step before, as ever. */
     boolean refusedIn(Scope sc, String cb, boolean last) {
         // the refused attempt's steps are on every scope outside this one too: they are taken off there, so an
@@ -453,7 +452,7 @@ final class V2Asks {
     }
 
     /**
-     * The game is void (a deadline's expiry, a lost stream: no fault, by the ruling of 12-19). It is ended, and
+     * The game is void (a deadline's expiry, a lost stream: no fault). It is ended, and
      * what the engine still asks of the seat on its way out is answered by the heuristic and written nowhere.
      * Called at every ask: an undo of the action the loss fell in puts the game's own flags back.
      */
@@ -469,8 +468,8 @@ final class V2Asks {
 
     void endVoid() {
         Game g = g();
-        // Counted once a game (interface version 6, point 13): an undo of the action the loss fell in puts the
-        // cap reason back, and the next ask voids the game again, but the frame stays shut across the undo.
+        // Counted once a game: an undo of the action the loss fell in puts the cap reason back, and the next ask voids
+        // the game again, but the frame stays shut across the undo.
         if (!"wire_void".equals(g.getAnvilCapReason()) && !V2Frame.isShut(g)) {
             // by the kind of loss alone: what follows the first colon is the transport's own words
             String how = String.valueOf(who.lost());
@@ -599,7 +598,7 @@ final class V2Asks {
     }
 
     // ------------------------------------------------------------------
-    // calls: one invocation of a callback, which may be several asks (interface version 5, points 1 and 2)
+    // calls: one invocation of a callback, which may be several asks
 
     /** One invocation of a callback that puts several asks. Its id is taken when its first ask is written. */
     final class Call implements AutoCloseable {
@@ -686,14 +685,14 @@ final class V2Asks {
         return V2Frame.ask(g(), me(), a);
     }
 
-    /** Who answers the seat's asks in a judged play (interface version 6, point 14); null in play. */
+    /** Who answers the seat's asks in a judged play; null in play. */
     V2Judge.Pick judge;
 
     /** What the model's seat runs before each of its asks is put, with whether the ask is a choice (it has more
      *  than one answer): the name a refusal is counted under. */
     java.util.function.BiConsumer<String, Boolean> before;
-    /** What the model's seat runs once an ask of its own is written and answered, with whether it was a choice:
-     *  the undo point's proof injects there (interface version 6, point 13). */
+    /** What the model's seat runs once an ask of its own is written and answered, with whether it was a choice: the
+     *  undo point's proof injects there. */
     java.util.function.BiConsumer<String, Boolean> after;
     /** The asks of the model's seat so far, forced ones among them. */
     int puts;
@@ -746,15 +745,15 @@ final class V2Asks {
 
     /** The widest range a number ask states (contracts 2.1.3: the fork gives a finite maximum). The engine gives
      *  the largest integer for a cost that may be paid any number of times, and a seat that answered with it
-     *  would have the engine add the cost that often. The payable maximum comes with the payability check. */
+     *  would have the engine add the cost that often. A top the payability bound read is not cut by it. */
     static final int NUMBER_SPAN = Integer.getInteger("anvil.v2.number.span", 99);
 
-    /** A stock answer of no number (the heuristic cancels an announcement): a recorded seat's ask and a fault's
-     *  row are then written with no answer, as an answer outside the range is (interface version 6, point 6). */
+    /** A stock answer of no number (the heuristic cancels an announcement): a recorded seat's ask and a fault's row are
+     *  then written with no answer, as an answer outside the range is. */
     static final int NONE = Integer.MIN_VALUE;
 
-    /** A range wider than the span is cut to it, unless its top is the bound's own; a cut is a truncation and the
-     *  ask carries it (interface version 6, point 2), with the reason its caller gave where it gave one. */
+    /** A range wider than the span is cut to it, unless its top is the bound's own; a cut is a truncation and the ask
+     *  carries it, with the reason its caller gave where it gave one. */
     private void cut(V2Ask a) {
         if (!a.bounded && (long) a.hi - a.lo > NUMBER_SPAN) {
             a.hi = a.lo + NUMBER_SPAN;
@@ -766,15 +765,15 @@ final class V2Asks {
 
     int number(V2Ask a, IntSupplier stock) {
         if (a.hi < a.lo) {
-            // the engine asks with no number in range (casualty X with no creature: a maximum of the least int);
-            // no answer is the seat's, nothing is written, and the engine's own answer stands (smoke of 12-20)
+            // the engine asks with no number in range (casualty X with no creature: a maximum of the least int); no
+            // answer is the seat's, nothing is written, and the engine's own answer stands
             count("number_empty:" + a.cb);
             return stock.getAsInt();
         }
         cut(a);
-        // A stock answer outside the range the ask states is not written clamped (version 5, point 12): a
-        // recorded seat's ask is then not written, and a fault's row holds no answer. The ask is written once
-        // the stock answer is known, which a number's never changes the game before.
+        // A stock answer outside the range the ask states is not written clamped: a recorded seat's ask is then not
+        // written, and a fault's row holds no answer. The ask is written once the stock answer is known, which a
+        // number's never changes the game before.
         return put(a, false, () -> stock.getAsInt(), r -> {
             if (r == NONE) {
                 count("number_none:" + a.cb);      // the heuristic announced nothing: no number is written
@@ -928,7 +927,7 @@ final class V2Asks {
         return abilities(cb, form, obs, options, min, max, rep, sa, -1, null, stock0);
     }
 
-    /** The same, `weight` what each option takes of `budget` (interface version 7, point 12); null: no budget. */
+    /** The same, `weight` what each option takes of `budget`; null: no budget. */
     private List<SpellAbility> abilities(String cb, String form, String obs, List<SpellAbility> options, int min,
             int max, boolean rep, SpellAbility sa, int budget, java.util.function.ToIntFunction<SpellAbility> weight,
             Supplier<? extends Iterable<? extends SpellAbility>> stock0) {
@@ -1298,7 +1297,7 @@ final class V2Asks {
     <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> optionList, DelayedReveal delayedReveal,
             SpellAbility sa, boolean isOptional, Player targetedPlayer, Supplier<T> stock) {
         // the headings the engine puts between the kinds of source it lists are no source: they are not offered
-        // (interface version 7, point 14; ChooseSourceEffect asks again for a heading, so none is an answer)
+        // (ChooseSourceEffect asks again for a heading, so none is an answer)
         List<T> options = new ArrayList<>();
         for (T o : optionList) {
             if (!(o instanceof Card && ((Card) o).getZone() == null && ((Card) o).getName().startsWith("--"))) {
@@ -1327,7 +1326,7 @@ final class V2Asks {
     }
 
     /** The seat chose these cards for a zone: where they go from a library back into it, the effect shuffles and then
-     *  puts them in a known place, and the seat still knows where they are (interface version 7, point 3). */
+     *  puts them in a known place, and the seat still knows where they are. */
     void chosenFor(ZoneType destination, List<ZoneType> origin, Iterable<Card> chosen) {
         if (judge == null && destination == ZoneType.Library && origin != null && origin.contains(ZoneType.Library)
                 && chosen != null) {
@@ -1370,7 +1369,7 @@ final class V2Asks {
     }
 
     /** `colorless`: whether colourless is an option (a convoked card pays as colourless only where a generic part is
-     *  left; interface version 7, point 15). */
+     *  left). */
     byte chooseColorAllowColorless(Card card, ColorSet colors, boolean colorless, Supplier<Byte> stock) {
         return color("chooseColorAllowColorless(String,Card,ColorSet)", null, card, colors, colorless, stock);
     }
@@ -1426,9 +1425,8 @@ final class V2Asks {
         if (!isOptional || min < 2 || upTo(sa)) {
             return cards(cb, obs, options, isOptional ? 0 : min, max, sa, stock, CardCollection::new);
         }
-        // An optional choice of two or more is none or a count the engine takes (interface version 7, point 14; The
-        // Mimeoplasm exiles two cards or none): a yes or no whether to choose, and on a yes the set with the
-        // engine's own least count.
+        // An optional choice of two or more is none or a count the engine takes (The Mimeoplasm exiles two cards or
+        // none): a yes or no whether to choose, and on a yes the set with the engine's own least count.
         Once<CardCollectionView> once = new Once<>(stock);
         if (stockAnswers()) {
             int n = once.get() == null ? 0 : once.get().size();
@@ -1531,14 +1529,7 @@ final class V2Asks {
         return null;
     }
 
-    /**
-     * A card's name (interface version 6, point 8; v2-interface.md, "Card naming"), one of `names` as a symbol in
-     * the space `card`. A fault, a void game and an answer outside the menu take the first name, counted, and never
-     * the stock answer, which reads hidden cards. With no name to give the answer is the empty name, which names
-     * nothing, counted.
-     */
-    /** A recorded seat's name ask: the heuristic's answer, written where the menu holds it (Neon's review of the
-     *  build, N22). */
+    /** A recorded seat's name ask: the heuristic's answer, written where the menu holds it. */
     String cardName(String cb, SpellAbility sa, List<String> names, Supplier<String> stock) {
         if (names.isEmpty()) {
             count("name_menu_empty:" + cb);
@@ -1552,9 +1543,14 @@ final class V2Asks {
         }
     }
 
-    /** The ask being built is answered by a heuristic that reads hidden cards (interface version 7, point 6). */
+    /** The ask being built is answered by a heuristic that reads hidden cards. */
     private boolean readsHidden;
 
+    /**
+     * A card's name (v2-interface.md, "Card naming"), one of `names` as a symbol in the space `card`. A fault, a
+     * void game and an answer outside the menu take the first name, counted, and never the stock answer, which
+     * reads hidden cards. With no name to give the answer is the empty name, which names nothing, counted.
+     */
     String cardName(String cb, SpellAbility sa, List<String> names) {
         if (names.isEmpty()) {
             count("name_menu_empty:" + cb);
@@ -1574,9 +1570,9 @@ final class V2Asks {
     }
 
     /**
-     * Which of two piles the seat takes (interface version 6, point 8), each shown as the effect shows it: a pile
-     * face up by its cards, a pile face down by its count alone (the effect's FaceDown: True for both, One for the
-     * first). The answer is the first pile or the second.
+     * Which of two piles the seat takes, each shown as the effect shows it: a pile face up by its cards, a pile face
+     * down by its count alone (the effect's FaceDown: True for both, One for the first). The answer is the first pile
+     * or the second.
      */
     boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceDown,
             BooleanSupplier stock) {
@@ -1623,12 +1619,11 @@ final class V2Asks {
     }
 
     /**
-     * The optional costs of a cast outside priority (an effect's cast: cascade, discover, a play effect; interface
-     * version 6, point 5), asked as the listing asks them at priority: one option for each combination, the cast
-     * with none of them among them, each written as the listing writes the way it plays, its optional costs named
-     * in `occ`. A combination the payment cannot cover is not offered, counted; the cast with none always is. A
-     * cast with more than four optional costs is offered with none and with all of them, and the ask carries
-     * `trunc` (O-168).
+     * The optional costs of a cast outside priority (an effect's cast: cascade, discover, a play effect), asked as the
+     * listing asks them at priority: one option for each combination, the cast with none of them among them, each
+     * written as the listing writes the way it plays, its optional costs named in `occ`. A combination the payment
+     * cannot cover is not offered, counted; the cast with none always is. A cast with more than four optional costs is
+     * offered with none and with all of them, and the ask carries `trunc` (O-168).
      */
     List<forge.game.spellability.OptionalCostValue> chooseOptionalCosts(SpellAbility chosen,
             List<forge.game.spellability.OptionalCostValue> costs, java.util.function.Predicate<SpellAbility> payable,
@@ -1683,19 +1678,19 @@ final class V2Asks {
         return out;
     }
 
-    /** The cards of the seat's hand it splices onto a spell (interface version 6, point 5). */
+    /** The cards of the seat's hand it splices onto a spell. */
     List<Card> chooseCardsForSplice(SpellAbility sa, List<Card> cards, Supplier<List<Card>> stock) {
         return cards("chooseCardsForSplice(SpellAbility,List)", obs(cards, null), new ArrayList<>(cards), 0,
                 cards.size(), sa, stock, ArrayList::new);
     }
 
-    /** How much of a reduction that may be taken in part is taken (interface version 6, point 5). */
+    /** How much of a reduction that may be taken in part is taken. */
     int chooseNumberForCostReduction(SpellAbility sa, int min, int max, IntSupplier stock) {
         return number(about(V2Ask.number("chooseNumberForCostReduction(SpellAbility,int,int)", min, max), sa), stock);
     }
 
-    /** Whether an optional static applies: an optional mana conversion (North Star), an optional count, an
-     *  alternative assignment of combat damage (interface version 6, point 5). */
+    /** Whether an optional static applies: an optional mana conversion (North Star), an optional count, an alternative
+     *  assignment of combat damage. */
     boolean confirmStaticApplication(Card hostCard, BooleanSupplier stock) {
         V2Ask a = V2Ask.yesNo("confirmStaticApplication(Card,PlayerActionConfirmMode,String,String)");
         a.host = hostCard;
@@ -1796,7 +1791,7 @@ final class V2Asks {
             return kept;
         });
         // a stock answer of no mode is the heuristic's way to cancel: the ask's least count stands, and the answer,
-        // which it does not hold, is counted and not written (interface version 7, bar line 18)
+        // which it does not hold, is counted and not written
         List<SpellAbility> r = abilities("chooseModeForAbility(SpellAbility,List,int,int,boolean)", "set", obs,
                 opts, min, num, allowRepeat, sa, budget, weight,
                 () -> once.get() == null ? null : new ArrayList<SpellAbility>(once.get()));
@@ -1820,8 +1815,8 @@ final class V2Asks {
         return out;
     }
 
-    /** The order simultaneous abilities are put on the stack in, as the answer's convention has it on every seat:
-     *  the first item of the answer resolves first (registry O-202). */
+    /** The order simultaneous abilities are put on the stack in, as the answer's convention has it on every seat: the
+     *  first item of the answer resolves first (O-202). */
     List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs, Supplier<List<SpellAbility>> stock) {
         String obs = obs();
         List<SpellAbility> opts = new ArrayList<>(activePlayerSAs);
@@ -1994,7 +1989,7 @@ final class V2Asks {
     }
 
     /** A vote: one ask for each, among what may be voted for, with `none` where the effect lets the seat vote for
-     *  fewer (interface version 7, point 8). */
+     *  fewer. */
     Object vote(SpellAbility sa, List<Object> options, boolean optional, Supplier<Object> stock0) {
         String cb = "vote(SpellAbility,String,List,ListMultimap,Player,boolean)";
         String obs = obs(options, null);
@@ -2023,13 +2018,13 @@ final class V2Asks {
         }, p -> p.isEmpty() || p.get(0) < shift ? null : options.get(p.get(0) - shift));
     }
 
-    /** The attackers to exert, once the attack is declared; none is an answer (interface version 7, point 8). */
+    /** The attackers to exert, once the attack is declared; none is an answer. */
     List<Card> exertAttackers(List<Card> attackers, Supplier<List<Card>> stock) {
         return set("exertAttackers(List)", null, obs(), attackers, 0, attackers.size(), null, null, false, stock);
     }
 
-    /** A discard of `num` cards, or of one that has a type: a person picks cards until they are the one or the
-     *  other. Another set is refused whole and asked again (interface version 7, point 8). */
+    /** A discard of `num` cards, or of one that has a type: a person picks cards until they are the one or the other.
+     *  Another set is refused whole and asked again. */
     CardCollectionView chooseCardsToDiscardUnlessType(int num, CardCollectionView hand, String[] types,
             SpellAbility sa, Supplier<CardCollectionView> stock) {
         String cb = "chooseCardsToDiscardUnlessType(int,CardCollectionView,String[],SpellAbility)";
@@ -2103,8 +2098,8 @@ final class V2Asks {
     }
 
     /** The attackers a creature may be given to block, with the blocks of `combat` so far. An attacker that must be
-     *  blocked closes the others to a creature only where no other creature can meet that requirement; where one
-     *  can, the whole block is judged once it is declared (the review of 12-23). */
+     *  blocked closes the others to a creature only where no other creature can meet that requirement; where one can,
+     *  the whole block is judged once it is declared. */
     private List<Card> mayBlock(Card b, Combat combat) {
         List<Card> may = new ArrayList<>();
         if (CombatUtil.canBlock(b, combat)) {
@@ -2176,7 +2171,6 @@ final class V2Asks {
                 for (Card b : blockers) {
                     // read from the block as it stands so far: a blocker given before may meet a requirement that
                     // closed the other attackers to this one, or be the most an attacker may be blocked by
-                    // (interface version 7, point 14)
                     List<Card> may = mayBlock(b, combat);
                     if (may.isEmpty()) {
                         continue;

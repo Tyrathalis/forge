@@ -106,9 +106,9 @@ final class V2Opt {
         }
     }
 
-    /** A static ability or a replacement effect as an option: its identity and its label. It holds no engine
-     *  object id (interface version 5, point 9), so two of them alike in identity are alike in everything the
-     *  frame holds but the label, which is for people ({@link #same}). */
+    /** A static ability or a replacement effect as an option: its identity and its label. It holds no engine object id,
+     *  so two of them alike in identity are alike in everything the frame holds but the label, which is for people
+     *  ({@link #same}). */
     static String trait(Game g, CardTraitBase t, String tag) {
         String k = traitKey(g, t, tag);
         Card host = t.getHostCard();
@@ -171,7 +171,7 @@ final class V2Opt {
             if (!o.isEmpty()) {
                 sb.append(",\"occ\":{").append(o).append('}');
             }
-            // no engine object id (interface version 5, point 9): the ability's id counts up over a worker's life
+            // no engine object id: the ability's id counts up over a worker's life
             sb.append(",\"lbl\":").append(Obs.q(trunc(String.valueOf(sa))));
             if (!f.isEmpty()) {
                 sb.append(",\"f\":{").append(f).append('}');
@@ -635,10 +635,10 @@ final class V2Opt {
         return sa.isLandAbility() || CastPlanRealizer.passesRestrictions(g, p, sa);
     }
 
-    /** A mana ability whose whole cost is tapping its card and whose whole effect is mana: it is made inside a
-     *  payment and is no option at priority, unless the game's `plain_taps` is on (interface version 5, point
-     *  22). Every other mana ability is an option at priority as well: one with a cost beside the tap or an
-     *  effect beside the mana (a sacrifice, a payment, damage, a card drawn). */
+    /** A mana ability whose whole cost is tapping its card and whose whole effect is mana: it is made inside a payment
+     *  and is no option at priority, unless the game's `plain_taps` is on. Every other mana ability is an option at
+     *  priority as well: one with a cost beside the tap or an effect beside the mana (a sacrifice, a payment, damage, a
+     *  card drawn). */
     static boolean plainTap(SpellAbility sa) {
         final forge.game.cost.Cost cost = sa.getPayCosts();
         if (cost == null || cost.getCostParts().size() != 1
@@ -649,7 +649,7 @@ final class V2Opt {
                 || sa.getApi() == forge.game.ability.ApiType.ManaReflected) && sa.getSubAbility() == null;
     }
 
-    /** A diagnostic: no mana ability is listed at priority, as at version 4 (-Danvil.v2.skip=mana). */
+    /** A diagnostic: no mana ability is listed at priority (-Danvil.v2.skip=mana). */
     private static final boolean NO_MANA = off("mana");
 
     /** The abilities with those that a permission to play the card gives in the order the permissions were made.

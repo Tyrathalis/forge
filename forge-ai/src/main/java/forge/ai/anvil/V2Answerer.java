@@ -124,7 +124,7 @@ public interface V2Answerer {
                 return picks;
             }
             if (a.form.equals("number")) {
-                // uniform over the range less the values a failed prefix excludes (interface version 6, point 1)
+                // uniform over the range less the values a failed prefix excludes
                 List<Long> gone = new ArrayList<>();
                 for (List<Integer> o : a.out) {
                     long v = o.get(0);

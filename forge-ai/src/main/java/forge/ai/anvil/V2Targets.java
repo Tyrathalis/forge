@@ -24,7 +24,7 @@ import forge.game.zone.ZoneType;
 import forge.util.Aggregates;
 
 /**
- * The model's seat chooses targets as a person does (v2 interface, version 5, point 18): each targeting node of an
+ * The model's seat chooses targets as a person does (Anvil's docs/design/v2-interface.md): each targeting node of an
  * ability is one set ask over what the engine lets a person choose, and the set is then given to the engine one
  * target at a time under the tests a person's choices pass. A set those tests refuse is closed by a `redo` and
  * asked again; a node that divides an amount is then one number ask for each target but the last. Targets chosen
@@ -91,7 +91,6 @@ final class V2Targets {
             }
             sa.setTargets(old);
             // the new targets did not stand, and the old ones are kept: the yes and the asks after it are marked
-            // (point 10; Astra's review of the build, 5b)
             seat.dropIfRefused(false, before + 1, "retarget_refused");
             return null;
         } catch (V2Asks.StepFault e) {
@@ -224,8 +223,8 @@ final class V2Targets {
         }
         int lo = Math.max(0, minTargets - numTargeted);
         // Several targets of which one must be a Flagbearer are two steps of one invocation: one of the Flagbearers,
-        // then the rest among everything (interface version 7, point 15), as a person's input asks again once the
-        // Flagbearer is picked ({@code InputSelectTargets.addTarget}).
+        // then the rest among everything, as a person's input asks again once the Flagbearer is picked ({@code
+        // InputSelectTargets.addTarget}).
         final boolean more = flag && hi > 0 && maxTargets - numTargeted > 1;
         if (flag) {
             lo = 1;
@@ -270,10 +269,9 @@ final class V2Targets {
                 Card last = numTargeted == 0 ? null : lastCard(held);
                 List<Integer> order = picks;
                 if (sa.hasParam("MaxTotalTargetPower") || sa.hasParam("MaxTotalTargetCMC")) {
-                    // The engine checks a total as each target is added, so a set whose total holds is refused
-                    // in an order that passes the limit on the way (a negative power last). A set is a set: it is
-                    // added smallest first, where no running total passes the larger of the first and the whole
-                    // (O-181; Astra's review of the build, 3b).
+                    // The engine checks a total as each target is added, so a set whose total holds is refused in an
+                    // order that passes the limit on the way (a negative power last). A set is a set: it is added
+                    // smallest first, where no running total passes the larger of the first and the whole (O-181).
                     order = new ArrayList<>(picks);
                     order.sort(java.util.Comparator.comparingInt(
                             (Integer i) -> node.options.get(i) instanceof Card ? sa.hasParam("MaxTotalTargetPower")
@@ -320,7 +318,7 @@ final class V2Targets {
                 }
                 asks.count("whole_refused:" + cb);
                 asks.count("target_refused:" + refused + (whole ? "" : ":unflagged"));
-                // the refused set is excluded from the asks that follow (interface version 6, point 1)
+                // the refused set is excluded from the asks that follow
                 final boolean spent = asks.refusedIn(sc, cb);
                 if (spent) {
                     why = "exhausted";

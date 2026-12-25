@@ -13,7 +13,7 @@ import forge.game.keyword.Keyword;
 import forge.game.player.Player;
 
 /**
- * The model's seat divides combat damage as a person does (v2 interface, version 5, point 19): one number ask for
+ * The model's seat divides combat damage as a person does (Anvil's docs/design/v2-interface.md): one number ask for
  * each recipient but the last, whose ranges are the rules a person's dialog enforces (forge-gui's
  * {@code VAssignCombatDamage}). The last recipient takes what is left, so every answer is a legal division.
  *

@@ -12,9 +12,9 @@ import forge.util.Localizer;
 
 /**
  * What a reader is given of a value the engine tells a seat (notifyOfValue; the event Value's `val`): the numbers,
- * symbols and players its text is, when it is nothing else (Anvil's docs/design/v2-interface.md, interface version 7,
- * point 4). The text itself is for people and holds players' names. It is read as the engine writes it, in the
- * language the engine writes it in, and a text that is none of the forms below gives nothing.
+ * symbols and players its text is, when it is nothing else (Anvil's docs/design/v2-interface.md). The text itself is
+ * for people and holds players' names. It is read as the engine writes it, in the language the engine writes it in, and
+ * a text that is none of the forms below gives nothing.
  */
 final class V2Value {
     private static final Pattern NUMBER = Pattern.compile("-?\\d{1,9}");

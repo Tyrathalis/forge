@@ -47,14 +47,11 @@ import forge.util.ITriggerEvent;
 import forge.util.collect.FCollectionView;
 
 /**
- * The recording controller of the v2 frame writer: a seat the stock
- * heuristic plays (answerer "stock"), with each of its decisions written as
- * the ask and the answer the v2 interface gives that callback (Anvil's
- * anvil/v2/contract/callbacks.yaml). It changes no decision: every method
- * returns what the stock controller it extends returns. The seat the model
- * plays is not this class: it is V2Controller, which stands beside the
- * heuristic and not on top of it. It extends the harness's stock seat, so that
- * a loop is capped as that seat caps it (interface version 6, point 7).
+ * The recording controller of the v2 frame writer: a seat the stock heuristic plays (answerer "stock"), with each of
+ * its decisions written as the ask and the answer the v2 interface gives that callback (Anvil's
+ * anvil/v2/contract/callbacks.yaml). It changes no decision: every method returns what the stock controller it extends
+ * returns. The seat the model plays is not this class: it is V2Controller, which stands beside the heuristic and not on
+ * top of it. It extends the harness's stock seat, so that a loop is capped as that seat caps it.
  *
  * <p>A yes-or-no or a number ask is written before the heuristic answers. Any
  * other ask is written once the heuristic has answered, with the observation
@@ -64,11 +61,9 @@ import forge.util.collect.FCollectionView;
  * damage are rewritten from the heuristic's whole answer into the interface's
  * sequence of asks.
  *
- * <p>An action, an attack and a block are written from a replay (interface
- * version 7, points 5 to 7; V2Replay): the heuristic's play is made again on the
- * road of the model's seat with the heuristic's decisions given as the answers,
- * and the asks are the ones that road puts, payment and targets among them.
- * Where the two roads do not end alike the asks are written as this class
+ * <p>An action, an attack and a block are written from a replay (V2Replay): the heuristic's play is made again on the
+ * road of the model's seat with the heuristic's decisions given as the answers, and the asks are the ones that road
+ * puts, payment and targets among them. Where the two roads do not end alike the asks are written as this class
  * describes above, payment and targets are not, and the mark says so.
  */
 public class V2Recorder extends CensusPlayerController {
@@ -107,8 +102,7 @@ public class V2Recorder extends CensusPlayerController {
     // ------------------------------------------------------------------
     // priority and the action it opens
 
-    /** The listing the frame writes, which the stock seat does not make: its callbacks feed no loop count (Neon's
-     *  review of the build, N12). */
+    /** The listing the frame writes, which the stock seat does not make: its callbacks feed no loop count. */
     private List<V2Opt.Built> quietListing(forge.game.Game g) {
         Census.enterQuiet();
         try {
@@ -237,8 +231,8 @@ public class V2Recorder extends CensusPlayerController {
             boolean failed = !failedBefore && getAi().hasFailedToCast(sa);
             if (failed) {
                 // The engine returned the play to its owner by its own procedure, and no undo of ours ran: a tapped
-                // land or a mana ability's side effect can stand, and what the play showed stays shown. The mark
-                // says so, and the tracker is not put back (interface version 5, point 3; Anvil's registry O-169).
+                // land or a mana ability's side effect can stand, and what the play showed stays shown. The mark says
+                // so, and the tracker is not put back (O-169).
                 V2Frame.rollbackAction(g, "not_played");
             } else {
                 V2Frame.closeAction(g, true, null);
@@ -494,7 +488,7 @@ public class V2Recorder extends CensusPlayerController {
         if (alreadyPaid || !V2Controller.payable(getGame(), getPlayer(), cost, sa, new boolean[1])) {
             count(alreadyPaid ? "unless_already_paid"
                     : "cannot_pay:payCostToPreventEffect(Cost,SpellAbility,boolean,FCollectionView)");
-            return stock.getAsBoolean();        // no choice, and no ask (interface version 7, point 7)
+            return stock.getAsBoolean();        // no choice, and no ask
         }
         final BooleanSupplier written = () -> asks.payCostToPreventEffect(sa, allPayers, stock);
         return !roads() ? written.getAsBoolean() : effect("unless", sa, written, written,
@@ -786,8 +780,7 @@ public class V2Recorder extends CensusPlayerController {
         return asks.chooseKeywordForPump(options, sa, tgtCard, () -> super.chooseKeywordForPump(options, sa, prompt, tgtCard));
     }
 
-    // the asks of points 5 and 8, which the recorded seat writes as v2's seat asks them (Neon's review of the
-    // build, N22)
+    // the asks which the recorded seat writes as v2's seat asks them
 
     @Override
     public String chooseCardName(SpellAbility sa, java.util.function.Predicate<forge.card.ICardFace> cpp, String valid,
@@ -897,8 +890,8 @@ public class V2Recorder extends CensusPlayerController {
             return super.orderSimultaneousSa(activePlayerSAs);
         }
         // The ask's answer is v2's convention, the person's controller's: its first item resolves first. The
-        // heuristic's list is pushed as it stands, so its first item resolves last: it is written turned round,
-        // and turned back for the heuristic's own push (registry O-202; the user, 12-21).
+        // heuristic's list is pushed as it stands, so its first item resolves last: it is written turned round, and
+        // turned back for the heuristic's own push (O-202).
         return V2Asks.turned(asks.orderSimultaneousSa(activePlayerSAs,
                 () -> V2Asks.turned(super.orderSimultaneousSa(activePlayerSAs))));
     }
@@ -1077,8 +1070,8 @@ public class V2Recorder extends CensusPlayerController {
     // ------------------------------------------------------------------
     // counted and not written
 
-    /** The catalogue's asks this seat writes nowhere but in a replay, by name: each call of one is counted
-     *  (interface version 7, point 8). A new override of one here takes it off the list. */
+    /** The catalogue's asks this seat writes nowhere but in a replay, by name: each call of one is counted. A new
+     *  override of one here takes it off the list. */
     private static final java.util.Set<String> LEFT_OUT = java.util.Set.of(
             "addKeywordCost", "announceRequirements", "chooseCardToKeepStickers",
             "chooseCardsForEffectMultiple", "chooseContraptionsToCrank",

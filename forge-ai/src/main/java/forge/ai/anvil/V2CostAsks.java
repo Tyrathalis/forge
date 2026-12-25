@@ -9,7 +9,7 @@ import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 
 /**
- * The asks of a cost's parts for the model's seat (v2 interface, version 5, point 17): what a person's cost
+ * The asks of a cost's parts for the model's seat (Anvil's docs/design/v2-interface.md): what a person's cost
  * decision ({@link V2CostDecision}) asks its screen is put to the seat. An ask is filed under the callback that
  * hands the engine the decision maker, and its step is the part's name and the step's, {@code CostSacrifice.cards}.
  *
@@ -57,7 +57,7 @@ final class V2CostAsks implements V2CostDecision.Chooser {
                     return chosen;
                 }
                 asks.count("whole_refused:" + CB);
-                // the refused set is excluded from the asks that follow (interface version 6, point 1)
+                // the refused set is excluded from the asks that follow
                 final boolean spent = asks.refusedIn(sc, CB, tries >= V2Asks.REASKS);
                 asks.redo(call, "refused");
                 if (spent) {

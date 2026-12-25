@@ -25,8 +25,8 @@ final class V2Ask {
     Card host;
     String ak;
     String subj;
-    /** The objects the callback is given and the ask does not otherwise name, in the callback's order (interface
-     *  version 7, point 11): cards, players and a destination zone. V2Frame writes them. */
+    /** The objects the callback is given and the ask does not otherwise name, in the callback's order: cards, players
+     *  and a destination zone. V2Frame writes them. */
     List<Object> about = List.of();
 
     /** `about` by the frame's ids, for a comparison of two asks; empty where there is none. */
@@ -53,43 +53,42 @@ final class V2Ask {
     /** A model's answer: the temperature it was drawn at, and whether it was taken without a draw. */
     double temp = 1.0;
     boolean greedy;
-    /** The invocation of the callback the ask belongs to, counted from 0 for the game, the ask's place in it, and
-     *  how often the invocation was refused whole before (interface version 5, point 1). -1: the writer gives the
-     *  ask an invocation of its own. */
+    /** The invocation of the callback the ask belongs to, counted from 0 for the game, the ask's place in it, and how
+     *  often the invocation was refused whole before. -1: the writer gives the ask an invocation of its own. */
     int call = -1;
     int ci;
     int catt;
     /** The invocation this ask's invocation was made inside (a colour asked while a payment is open); -1: none. */
     int par = -1;
-    /** A payment ask: what is left to pay, as a list of identities (point 10). */
+    /** A payment ask: what is left to pay, as a list of identities. */
     String need;
-    /** Why the ask's range or list is cut short of what the soundness rule allows (interface version 6, the
-     *  rule under points 1 to 3); null when it is not cut. Written as {@code trunc}. */
+    /** Why the ask's range or list is cut short of what the soundness rule allows; null
+     *  when it is not cut. Written as {@code trunc}. */
     String trunc;
     /** Why a number ask's range would be cut at the span, where its caller knows (the bound could not read the
      *  board); null: the span alone. Not written. */
     String cutWhy;
-    /** A number ask whose top is the bound's own (interface version 6, point 2): no span cuts it. Not written. */
+    /** A number ask whose top is the bound's own: no span cuts it. Not written. */
     boolean bounded;
     /** A number ask's top as the bound read it, where the judge asks with the bound off; -1: none. Not written. */
     int boundHi = -1;
-    /** The answers a failed prefix excludes here (interface version 6, point 1), each in its canonical form
-     *  ({@link #canon}): a number ask's value alone, a set's picks sorted, any other form's picks as they are.
-     *  Written as {@code out}; an answer in it is no answer of the ask. */
+    /** The answers a failed prefix excludes here, each in its canonical form ({@link #canon}): a number ask's value
+     *  alone, a set's picks sorted, any other form's picks as they are. Written as {@code out}; an answer in it is no
+     *  answer of the ask. */
     final List<List<Integer>> out = new ArrayList<>();
     /** What a replay of the heuristic's decision reads an ask by ({@link V2Tape}): the ability it is about, and the
      *  engine's object of each option, or of the one thing it is about where its form has no options. Not written. */
     SpellAbility sa;
     List<?> objs;
-    /** The answer is the heuristic's and reads cards the seat does not see (interface version 7, point 6): written
-     *  on the answer as {@code reads_hidden}, and no label. */
+    /** The answer is the heuristic's and reads cards the seat does not see: written on the answer as
+     *  {@code reads_hidden}, and no label. */
     boolean readsHidden;
-    /** The options of a priority ask closed whole for the window (interface version 6, point 1), as the listing
-     *  wrote them; written in its `trunc`. Null: none. */
+    /** The options of a priority ask closed whole for the window, as the listing wrote them; written in its `trunc`.
+     *  Null: none. */
     List<String> closed;
-    /** A set ask whose options cost a part of one budget (interface version 7, point 12): the weight of each option,
-     *  and the most an answer's options may weigh together, a repeated one counted each time. Null: no budget. An
-     *  answer over it is no answer of the ask. Written as {@code cond.budget}. */
+    /** A set ask whose options cost a part of one budget: the weight of each option, and the most an answer's options
+     *  may weigh together, a repeated one counted each time. Null: no budget. An answer over it is no answer of the
+     *  ask. Written as {@code cond.budget}. */
     int[] weights;
     int budget;
 
@@ -210,7 +209,7 @@ final class V2Ask {
     }
 
     // ------------------------------------------------------------------
-    // exclusions (interface version 6, point 1): anvil/v2/contract's open_picks with `out`
+    // exclusions: anvil/v2/contract's open_picks with `out`
 
     /** An answer in the form {@link #out} holds it: a set's picks sorted (a set is the same set in any pick
      *  order), any other form's as they are. */

@@ -20,7 +20,7 @@ import forge.game.trigger.Trigger;
 import forge.game.zone.ZoneType;
 
 /**
- * A card's public marks and links (Anvil's docs/design/v2-interface.md, interface version 7, point 10): what the
+ * A card's public marks and links (Anvil's docs/design/v2-interface.md): what the
  * rules make every player keep in mind of a card in a zone all see. Never called for a card in a hand or a library.
  * It reads the game through getters that change nothing.
  */
