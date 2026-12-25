@@ -403,6 +403,7 @@ public final class GameMemento {
                         HashTables.release(m, limit);   // a map left held would never grow its table again
                     }
                     if (!sameMap(m, kv, n)) { inexact.add("order of " + c.getClass().getName()); }
+                    if (size != null && HashTables.size(m) != size.n) { inexact.add("table size after the refill of " + c.getClass().getName()); }
                     break;
                 }
                 case MULTIMAP: {

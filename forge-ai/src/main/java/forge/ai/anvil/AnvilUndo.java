@@ -101,7 +101,8 @@ public final class AnvilUndo {
      *  {@link #undo} can be undone to it once more (V2Replay does), until the game is played on for good. */
     public static final class Mark {
         private final Game game;
-        private final GameMark state;
+        private GameMark state;                 // null where GameMark is off, and once released
+        private boolean released;
         private final GameMemento memento;      // the state where GameMark is off, and what it is held to in a check
         private final byte[] rng;
         private final Field[] staticFields;
@@ -132,7 +133,7 @@ public final class AnvilUndo {
 
         /** The objects the memento holds, for a report of the mark's size. */
         public int objectCount() {
-            return state != null ? state.objectCount() : memento.objectCount();
+            return state != null ? state.objectCount() : memento != null ? memento.objectCount() : 0;
         }
 
         /** The game will not be undone to this mark again: what it holds serves the next one. */
@@ -140,6 +141,8 @@ public final class AnvilUndo {
             if (state != null) {
                 state.release();
             }
+            state = null;       // the arrays may be a later mark's from here on
+            released = true;
         }
     }
 
@@ -194,6 +197,9 @@ public final class AnvilUndo {
         UNDOS.incrementAndGet();
         mark.problems.clear();
         try {
+            if (mark.released) {
+                throw new IllegalStateException("the mark was released");
+            }
             restore(mark);
             mark.game.getGameLog().truncateTo(mark.logSize);
             if (mark.game.getGameLog().size() != mark.logSize) {

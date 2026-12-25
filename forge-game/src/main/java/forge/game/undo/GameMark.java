@@ -144,7 +144,11 @@ public final class GameMark {
         if (b - a > 1 || s.kind == GameMemento.Kind.ARRAY) { return false; }
         final Object size = a == b ? null : vals[a];
         if (a != b && !GameMemento.isTableSize(size)) { return false; }     // it held one thing
-        return isEmpty(o, s.kind) && tableSize(o, s.table) == size;
+        if (!isEmpty(o, s.kind) || tableSize(o, s.table) != size) { return false; }
+        // As the memento does: a clear also takes the multimap's key table out of the mode that many keys of like
+        // hash put it in, which an emptied one keeps.
+        if (s.kind == GameMemento.Kind.MULTIMAP) { ((Multimap<?, ?>) o).clear(); }
+        return true;
     }
 
     private GameMemento.Snap snap(int i) {
@@ -219,6 +223,7 @@ public final class GameMark {
         private int[] seen = new int[1 << 12];          // the capture that last met the object
         private int[] place = new int[1 << 12];         // and where in it
         private int count;
+        int sweepOver = 4096;                           // the dead objects a sweep waits for; a test sets it low
         private int gen;
         private GameMark last, spare;
         private GameMark prior;         // the capture before the one in progress
@@ -232,6 +237,7 @@ public final class GameMark {
             last = null;                // a capture that throws is followed by one that starts anew
             try {
                 walk(m, before, root);
+                if (count > 2 * m.n + sweepOver) { sweep(m); }
             } catch (final RuntimeException | Error e) {
                 known = new Object[1 << 12];
                 hash = new int[1 << 12];
@@ -246,7 +252,6 @@ public final class GameMark {
             m.inexact.clear();
             last = m;
             if (before != null && before.owner == null) { spare = before; }
-            if (count > 2 * m.n + 4096) { sweep(m); }
             return m;
         }
 

@@ -39,6 +39,7 @@ public class GameMarkTest {
             final int[] nextId = { 1000 };
             final List<Item> pool = new ArrayList<>(r.items);
             final GameMark.Recorder rec = new GameMark.Recorder();
+            if (seed % 2 == 0) { rec.sweepOver = -1 << 20; }       // a sweep at every capture
             final List<GameMark> live = new ArrayList<>();
             final List<GameMemento> wants = new ArrayList<>();
             final List<String> prints = new ArrayList<>();
@@ -93,6 +94,73 @@ public class GameMarkTest {
             AssertJUnit.assertEquals(was, Model.fingerprint(r));
             m.release();
         }
+    }
+
+    @Test
+    public void whatStandsWhereItStoodIsFollowedRightAfterASweep() {
+        final Root r = GameMementoTest.sampleRoot();
+        for (int i = 0; i < 50; i++) { r.items.add(new Item(5000 + i)); }
+        final GameMark.Recorder rec = new GameMark.Recorder();
+        rec.sweepOver = -1 << 20;
+        for (int round = 0; round < 6; round++) {
+            r.items.remove(3 + round);      // the numbers after it are no longer the places
+            same("round " + round, rec.capture(r), r);
+            same("again " + round, rec.capture(r), r);
+        }
+    }
+
+    @Test
+    public void anEmptyContainerGetsItsTableBack() {
+        for (final Object c : new Object[] { new HashMap<Object, Object>(), new HashSet<Object>(),
+                new IdentityHashMap<Object, Object>(), new ConcurrentHashMap<Object, Object>() }) {
+            add(c, 1, 0);
+            clear(c);
+            final int size = GameMemento.hashTableSize(c);
+            final Object[] root = { c };
+            final GameMark m = new GameMark.Recorder().capture(root);
+            add(c, 200, 0);
+            clear(c);
+            AssertJUnit.assertTrue(GameMemento.hashTableSize(c) > size);
+            AssertJUnit.assertTrue(m.restore());
+            AssertJUnit.assertEquals(c.getClass().getName(), size, GameMemento.hashTableSize(c));
+        }
+    }
+
+    @Test
+    public void aRestoreThatIsNotExactSaysSo() {
+        final HashMap<Object, Object> c = new HashMap<>(1);
+        c.merge("a", 1, (x, y) -> x);
+        AssertJUnit.assertEquals("a table of one, which no refill by put makes", 1, GameMemento.hashTableSize(c));
+        final Object[] root = { c };
+        final GameMark m = new GameMark.Recorder().capture(root);
+        c.clear();
+        AssertJUnit.assertTrue(m.restore());
+        AssertJUnit.assertEquals(Collections.singletonMap("a", 1), c);
+        AssertJUnit.assertFalse(m.inexact.isEmpty());
+    }
+
+    /** Thirty-two keys of one hash. */
+    private static final class Alike {
+        @Override public int hashCode() { return 1; }
+    }
+
+    @Test
+    public void anEmptiedMultimapIsClearedAsAMementoClearsIt() {
+        final List<List<Object>> orders = new ArrayList<>();
+        for (final boolean mark : new boolean[] { true, false }) {
+            final com.google.common.collect.Multimap<Object, Object> c = com.google.common.collect.ArrayListMultimap.create();
+            final Object[] root = { c };
+            final GameMark m = new GameMark.Recorder().capture(root);
+            final GameMemento want = GameMemento.capture(root);
+            final List<Object> keys = new ArrayList<>();
+            for (int i = 0; i < 32; i++) { keys.add(new Alike()); c.put(keys.get(i), i); }
+            for (final Object k : keys) { c.removeAll(k); }
+            if (mark) { AssertJUnit.assertTrue(m.restore()); } else { want.restore(); }
+            for (final String k : new String[] { "a", "b", "c", "d", "e", "f" }) { c.put(k, k); }
+            c.removeAll("a");
+            orders.add(new ArrayList<>(c.keySet()));
+        }
+        AssertJUnit.assertEquals(orders.get(1), orders.get(0));
     }
 
     private enum E { A, B }
@@ -151,7 +219,9 @@ public class GameMarkTest {
     public void aCaptureThatThrowsLeavesARecorderThatWorks() {
         final Root r = GameMementoTest.sampleRoot();
         final GameMark.Recorder rec = new GameMark.Recorder();
+        for (int i = 0; i < 40; i++) { r.items.add(new Item(7000 + i)); }
         rec.capture(r);
+        r.items.subList(5, 20).clear();
         r.fragile.armed = true;
         try {
             rec.capture(r);
@@ -159,6 +229,8 @@ public class GameMarkTest {
         } catch (final IllegalStateException e) {
             r.fragile.armed = false;
         }
+        // what stands where it stood must not be followed to the numbers of before the throw, which new objects now get
+        for (int i = 0; i < 40; i++) { r.items.add(new Item(8000 + i)); }
         same("after the throw", rec.capture(r), r);
         same("and again", rec.capture(r), r);
     }
