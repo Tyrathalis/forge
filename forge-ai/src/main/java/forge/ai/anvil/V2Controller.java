@@ -861,6 +861,9 @@ public class V2Controller extends V2Base {
             if (pr != null) {
                 pr.committed(g, p);
             }
+            if (mark != null) {
+                mark.release();
+            }
             return true;
         }
         if (!take) {
@@ -873,6 +876,7 @@ public class V2Controller extends V2Base {
         }
         V2Frame.beforeUndo(g);
         boolean clean = AnvilUndo.undo(mark);
+        mark.release();
         V2Frame.afterUndo(g, tracker);
         answerer.restore(asked);        // as it was before the priority ask was answered
         count("undo");
@@ -1153,6 +1157,7 @@ public class V2Controller extends V2Base {
         V2Frame.afterUndo(g, tracker);
         answerer.restore(ans);
         Census.restoreLoop(g, loop);
+        mark.release();
         return clean ? out : voided(g);
     }
 

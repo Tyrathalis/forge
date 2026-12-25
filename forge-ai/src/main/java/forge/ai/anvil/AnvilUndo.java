@@ -32,6 +32,7 @@ import forge.game.spellability.SpellAbility;
 import forge.game.spellability.SpellAbilityStackInstance;
 import forge.game.staticability.StaticAbility;
 import forge.game.trigger.Trigger;
+import forge.game.undo.GameMark;
 import forge.game.undo.GameMemento;
 import forge.util.MyRandom;
 
@@ -74,17 +75,14 @@ public final class AnvilUndo {
     private AnvilUndo() {
     }
 
-    /**
-     * What the last mark of `recorded` saw of each object. A mark is whole in itself; it shares with the one before
-     * it the snapshot of every object that did not change, and finds its way by what that one met.
-     */
-    private static GameMemento.Recorder recorder;
+    /** The marks of the game being played, each of which follows the one before it (GameMark). */
+    private static GameMark.Recorder recorder;
     private static Game recorded;
 
     /** Each game has a recorder of its own, so that a game whose thread outlives it never meets the next one's. */
-    private static synchronized GameMemento.Recorder recorderOf(final Game game) {
+    private static synchronized GameMark.Recorder recorderOf(final Game game) {
         if (recorder == null || recorded != game) {
-            recorder = new GameMemento.Recorder(true);
+            recorder = new GameMark.Recorder();
             recorded = game;
         }
         return recorder;
@@ -95,11 +93,16 @@ public final class AnvilUndo {
         recorded = null;
     }
 
+    /** -Danvil.undo.check=1 holds every mark, and the game after every undo, to a memento of the same moment, which
+     *  finds its own way to every object. It is slow. A difference fails the mark or the undo. */
+    private static final boolean CHECK = "1".equals(System.getProperty("anvil.undo.check"));
+
     /** What {@link #mark} saved. It holds copies and an undo writes all of them back, so a game that goes on from an
      *  {@link #undo} can be undone to it once more (V2Replay does), until the game is played on for good. */
     public static final class Mark {
         private final Game game;
-        private final GameMemento memento;
+        private final GameMark state;
+        private final GameMemento memento;      // the state where GameMark is off, and what it is held to in a check
         private final byte[] rng;
         private final Field[] staticFields;
         private final Object[] staticValues;
@@ -111,10 +114,11 @@ public final class AnvilUndo {
         /** Why the last {@link AnvilUndo#undo} to this mark was not clean; empty when it was. */
         public final List<String> problems = new ArrayList<>();
 
-        private Mark(final Game game, final GameMemento memento, final byte[] rng, final Field[] staticFields,
+        private Mark(final Game game, final GameMark state, final GameMemento memento, final byte[] rng, final Field[] staticFields,
                 final Object[] staticValues, final int logSize, final List<Map<String, Integer>> loops,
                 final Map<String, String> tokenPins, final Object aiCache, final Object uiCards) {
             this.game = game;
+            this.state = state;
             this.memento = memento;
             this.rng = rng;
             this.staticFields = staticFields;
@@ -128,7 +132,14 @@ public final class AnvilUndo {
 
         /** The objects the memento holds, for a report of the mark's size. */
         public int objectCount() {
-            return memento.objectCount();
+            return state != null ? state.objectCount() : memento.objectCount();
+        }
+
+        /** The game will not be undone to this mark again: what it holds serves the next one. */
+        public void release() {
+            if (state != null) {
+                state.release();
+            }
         }
     }
 
@@ -154,15 +165,18 @@ public final class AnvilUndo {
                 roots = Arrays.copyOf(roots, roots.length + also.length);
                 System.arraycopy(also, 0, roots, roots.length - also.length, also.length);
             }
-            final GameMemento m = recorderOf(game).captureStandalone(roots);
-            if (!m.problems.isEmpty()) {
+            final GameMark state = GameMark.ON ? recorderOf(game).capture(roots) : null;
+            final GameMemento m = state == null || CHECK ? GameMemento.capture(roots) : null;
+            final List<String> bad = m == null ? Collections.emptyList()
+                    : state == null || !m.problems.isEmpty() ? m.problems : state.unlike(m);
+            if (!bad.isEmpty()) {
                 MARK_FAILURES.incrementAndGet();
-                System.err.println("[anvil-undo] mark problems: " + m.problems);
+                System.err.println("[anvil-undo] mark problems: " + bad);
                 return null;
             }
             // after the capture, so that the classes of this game's objects are known
             final Field[] fields = staticFields();
-            return new Mark(game, m, saveRandom(), fields, readStatics(fields), game.getGameLog().size(),
+            return new Mark(game, state, m, saveRandom(), fields, readStatics(fields), game.getGameLog().size(),
                     RunawayLoop.snapshot(game), TokenInfo.snapshotPins(game), AiCache.snapshot(),
                     Card.uiCardsSnapshot());
         } catch (final Throwable e) {
@@ -180,13 +194,7 @@ public final class AnvilUndo {
         UNDOS.incrementAndGet();
         mark.problems.clear();
         try {
-            mark.memento.problems.clear();
-            mark.memento.inexact.clear();
-            if (!mark.memento.restore()) {
-                mark.problems.add("the memento did not restore");
-            }
-            mark.problems.addAll(mark.memento.problems);
-            mark.problems.addAll(mark.memento.inexact);
+            restore(mark);
             mark.game.getGameLog().truncateTo(mark.logSize);
             if (mark.game.getGameLog().size() != mark.logSize) {
                 mark.problems.add("game log has " + mark.game.getGameLog().size() + " entries, not " + mark.logSize);
@@ -219,6 +227,23 @@ public final class AnvilUndo {
             return false;
         }
         return true;
+    }
+
+    private static void restore(final Mark mark) {
+        final GameMark s = mark.state;
+        final GameMemento m = mark.memento;
+        final List<String> problems = s != null ? s.problems : m.problems;
+        final List<String> inexact = s != null ? s.inexact : m.inexact;
+        problems.clear();
+        inexact.clear();
+        if (!(s != null ? s.restore() : m.restore())) {
+            mark.problems.add("the mark did not restore");
+        }
+        mark.problems.addAll(problems);
+        mark.problems.addAll(inexact);
+        if (s != null && m != null) {   // the check: the marked objects as a memento of now finds them
+            mark.problems.addAll(GameMemento.capture(m.root()).diff(m));
+        }
     }
 
     private static final Object ROADS = new Object();

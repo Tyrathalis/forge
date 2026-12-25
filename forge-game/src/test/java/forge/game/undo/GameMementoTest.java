@@ -37,7 +37,7 @@ public class GameMementoTest {
     }
 
     /** A graph with every kind of content. */
-    private static Root sampleRoot() {
+    static Root sampleRoot() {
         final Root r = new Root();
         for (int i = 0; i < 6; i++) { item(r, i); }
         r.items.get(0).partner = r.items.get(1);
@@ -54,7 +54,7 @@ public class GameMementoTest {
         return r;
     }
 
-    private static String fp(Root r) {
+    static String fp(Root r) {
         r.fragile.armed = false;
         return Model.fingerprint(r);
     }
@@ -298,7 +298,7 @@ public class GameMementoTest {
         }
     }
 
-    private static void mutate(Root r, Random rnd, List<Item> pool, int[] nextId) {
+    static void mutate(Root r, Random rnd, List<Item> pool, int[] nextId) {
         final List<Item> live = new ArrayList<>(r.items);
         final Item any = live.isEmpty() ? null : live.get(rnd.nextInt(live.size()));
         final Item old = pool.get(rnd.nextInt(pool.size()));   // may be unreachable right now

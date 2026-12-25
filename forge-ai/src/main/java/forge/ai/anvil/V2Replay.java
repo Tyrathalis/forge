@@ -103,9 +103,10 @@ final class V2Replay {
         long first = play.from;
         boolean said = false;
         V2Tape tape = null;
+        AnvilUndo.Mark mark = null;
         if (why == null) {
             tape = new V2Tape(g, p);
-            final AnvilUndo.Mark mark = AnvilUndo.mark(g, play.also);
+            mark = AnvilUndo.mark(g, play.also);
             if (mark == null) {
                 why = "mark_failed";
             } else {
@@ -191,6 +192,9 @@ final class V2Replay {
                     }
                 }
             }
+        }
+        if (mark != null) {
+            mark.release();
         }
         final boolean stood = why == null;
         if (stood) {
