@@ -56,15 +56,6 @@ public class V2ReviewCheckCTest extends V2SeatFixture {
         }
     }
 
-    static V2Opt.Built option(final Game game, final Player p, final Card host) {
-        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
-            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility()) {
-                return b;
-            }
-        }
-        throw new AssertionError("no option of " + host + " passes the engine's play test");
-    }
-
     static V2BoundTest.Asked number(final List<V2BoundTest.Asked> asks, final String q) {
         for (final V2BoundTest.Asked a : asks) {
             if (a.form.equals("number") && q.equals(a.q) && a.cb.startsWith("announceRequirements")) {

@@ -27,15 +27,6 @@ public class V2ReviewCheckATest extends V2SeatFixture {
         return new ArrayList<>(List.of(xs));
     }
 
-    private static V2Opt.Built option(final Game game, final Player p, final Card host) {
-        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
-            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility()) {
-                return b;
-            }
-        }
-        throw new AssertionError("no option of " + host + " passes the engine's play test");
-    }
-
     private static V2BoundTest.Asked xAsk(final V2Controller seat, final V2Opt.Built opt) {
         for (final V2BoundTest.Asked a : V2BoundTest.asked(seat, opt, new HashMap<>(), null)) {
             if (a.form.equals("number") && "X".equals(a.q) && a.cb.startsWith("announceRequirements")) {

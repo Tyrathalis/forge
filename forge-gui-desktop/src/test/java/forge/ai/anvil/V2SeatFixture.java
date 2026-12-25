@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -96,7 +97,7 @@ abstract class V2SeatFixture extends AITest {
     static final class Script implements V2Answerer {
         final List<Seen> seen = new ArrayList<>();
         final List<Function<V2Ask, List<Integer>>> rules = new ArrayList<>();
-        final Deque<java.util.function.Predicate<String>> plays = new ArrayDeque<>();
+        final Deque<Predicate<String>> plays = new ArrayDeque<>();
         String faultWhy = "model_error";
         private String fault;
 
@@ -269,6 +270,27 @@ abstract class V2SeatFixture extends AITest {
         final V2Controller c = new V2Controller(game, p, p.getLobbyPlayer(), answerer);
         p.dangerouslySetController(c);
         return c;
+    }
+
+    /** The static abilities and triggers of a board set up by hand are the board's. */
+    static void settle(final Game game) {
+        game.getAction().checkStaticAbilities();
+        game.getTriggerHandler().resetActiveTriggers();
+    }
+
+    /** The seat's first option of a card that is not a land play. */
+    static V2Opt.Built option(final Game game, final Player p, final Card host) {
+        return option(game, p, host, null);
+    }
+
+    /** The first such option that `which` takes (null: any). */
+    static V2Opt.Built option(final Game game, final Player p, final Card host, final Predicate<V2Opt.Built> which) {
+        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
+            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility() && (which == null || which.test(b))) {
+                return b;
+            }
+        }
+        throw new AssertionError("no such option of " + host + " passes the engine's play test");
     }
 
     /** A creature put in play by hand as one that has been there since the turn began. */

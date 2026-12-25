@@ -1,14 +1,11 @@
 package forge.ai.anvil;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
 
 import org.testng.AssertJUnit;
-import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 import forge.game.Game;
@@ -26,75 +23,10 @@ import forge.game.zone.ZoneType;
  * the option's. A test whose name begins "held" or "probe" asserted from the first that the audit did what it
  * claims.
  */
-public class V2AuditBreakTest extends V2SeatFixture {
+public class V2AuditBreakTest extends V2AuditFixture {
 
-    private static void say(final String s) {
-        System.out.println("[break] " + s);
-    }
-
-    @AfterMethod
-    public void unplant() {
-        V2Judge.PLANT = null;
-    }
-
-    private static void settle(final Game game) {
-        game.getAction().checkStaticAbilities();
-        game.getTriggerHandler().resetActiveTriggers();
-    }
-
-    private static V2Opt.Built option(final Game game, final Player p, final Card host,
-            final Predicate<V2Opt.Built> which) {
-        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
-            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility() && (which == null || which.test(b))) {
-                return b;
-            }
-        }
-        throw new AssertionError("no such option of " + host);
-    }
-
-    private V2Controller seat;
-
-    /** The audit of one option, as a game runs it; `salt` is the count of options the seat has judged before. */
-    private Map<String, Integer> audit(final Game game, final Player p, final Card card, final long salt,
-            final Predicate<V2Opt.Built> which, final boolean quiet) {
-        seat = sit(game, p, new Script());
-        frame(game);
-        final V2Opt.Built b = option(game, p, card, which);
-        try {
-            final Field f = V2Audit.class.getDeclaredField("judgedOptions");
-            f.setAccessible(true);
-            f.setLong(seat.audit, salt);
-            final Method m = V2Audit.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
-            m.setAccessible(true);
-            m.invoke(seat.audit, game, p, List.of(b));
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
-        final Map<String, Integer> shown = new TreeMap<>();
-        for (final Map.Entry<String, Integer> e : counters(game).entrySet()) {
-            final String k = e.getKey();
-            if (k.startsWith("audit") || k.startsWith("judge") || k.startsWith("cut_") || k.startsWith("planted")
-                    || k.startsWith("undo")) {
-                shown.put(k, e.getValue());
-            }
-        }
-        if (!quiet) {
-            say(card + (V2Judge.PLANT == null ? "" : " planted " + V2Judge.PLANT) + " salt " + salt + ": listed "
-                    + b.shut + " pay.open " + (b.pay == null ? "off" : b.pay.open) + "; " + shown);
-        }
-        return shown;
-    }
-
-    private Map<String, Integer> audit(final Game game, final Player p, final Card card) {
-        return audit(game, p, card, 0, null, false);
-    }
-
-    private static int at(final Map<String, Integer> n, final String prefix) {
-        int out = 0;
-        for (final Map.Entry<String, Integer> e : n.entrySet()) {
-            out += e.getKey().startsWith(prefix) ? e.getValue() : 0;
-        }
-        return out;
+    public V2AuditBreakTest() {
+        super("break");
     }
 
     // ------------------------------------------------------------------
@@ -150,7 +82,7 @@ public class V2AuditBreakTest extends V2SeatFixture {
             final Player p = seatOf(game);
             final Card c = board.set(game, p);
             settle(game);
-            last = audit(game, p, c, salt, null, true);
+            last = audit(game, p, c, null, salt, null, true);
             AssertJUnit.assertEquals("a play threw: " + last, 0, at(last, "judge_threw"));
             if (at(last, "judge_unsound") > 0) {
                 caught++;
@@ -302,7 +234,7 @@ public class V2AuditBreakTest extends V2SeatFixture {
         ready("Wizard's Rockets", p);
         final Card c = addCardToZone(spell, p, ZoneType.Hand);
         settle(game);
-        return audit(game, p, c, 0, which, false);
+        return audit(game, p, c, null, 0, which, false);
     }
 
     @Test

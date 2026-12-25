@@ -26,15 +26,6 @@ import forge.game.zone.ZoneType;
  */
 public class V2SetOrderTest extends V2SeatFixture {
 
-    private static V2Opt.Built option(final Game game, final Player p, final Card host) {
-        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
-            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility()) {
-                return b;
-            }
-        }
-        return null;
-    }
-
     /** Listed open, and some play of the seat's own stands. */
     private void pays(final String what, final Game game, final Player p, final Card card) {
         game.getAction().checkStaticAbilities();

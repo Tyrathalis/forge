@@ -50,7 +50,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         }
         final Card re = addCardToZone("Reverse Engineer", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built b = V2ReviewCheckCTest.option(game, p, re);
+        final V2Opt.Built b = option(game, p, re);
         final boolean pays = V2BoundTest.pays(seat, b, new HashMap<>());
         final List<V2BoundTest.Asked> asked = V2BoundTest.asked(seat, b, new HashMap<>(), null);
         say("Reverse Engineer listed shut=" + b.shut + "; judge pays: " + pays + "; asks " + asked);
@@ -74,7 +74,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         addCard("Wastes", p).setTapped(true);
         final Card wail = addCardToZone("Warping Wail", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built b = V2ReviewCheckCTest.option(game, p, wail);
+        final V2Opt.Built b = option(game, p, wail);
         final boolean pays = V2BoundTest.pays(seat, b, new HashMap<>());
         say("Warping Wail listed shut=" + b.shut + "; judge pays: " + pays);
         AssertJUnit.assertNull("the listing closes Warping Wail: " + b.shut, b.shut);
@@ -122,7 +122,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         addCardToZone("Liliana of the Veil", p, ZoneType.Graveyard);
         final Card ctp = addCardToZone("Confront the Past", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built b = V2ReviewCheckCTest.option(game, p, ctp);
+        final V2Opt.Built b = option(game, p, ctp);
         final boolean pays = V2BoundTest.pays(seat, b, Map.of("X", 3));
         say("Confront the Past listed shut=" + b.shut + "; judge stands at X=3: " + pays);
         AssertJUnit.assertTrue("the judge casts Confront the Past at X=3", pays);
@@ -141,7 +141,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         bolt.addStaticAbility("Mode$ ManaConvert | EffectZone$ Stack | ValidPlayer$ You | ValidCard$ Card.Self"
                 + " | ValidSA$ Spell | ManaConversion$ AnyType->AnyColor");
         final V2Controller seat = seat(game);
-        final V2Opt.Built b = V2ReviewCheckCTest.option(game, p, bolt);
+        final V2Opt.Built b = option(game, p, bolt);
         final boolean pays = V2BoundTest.pays(seat, b, new HashMap<>());
         say("prismatic Bolt with a Wastes: listed shut=" + b.shut + " open=" + (b.pay == null ? null : b.pay.open)
                 + "; judge pays: " + pays + "; statics " + bolt.getStaticAbilities());
@@ -272,7 +272,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         ready("Forest", p);
         final Card looter = addCardToZone("Merfolk Looter", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built opt = V2ReviewCheckCTest.option(game, p, looter);
+        final V2Opt.Built opt = option(game, p, looter);
         say("Merfolk Looter asks with the bounds on: " + V2BoundTest.asked(seat, opt, new HashMap<>(), null));
         cutsSound("Merfolk Looter", walkCuts(seat, opt, new HashMap<>()));
     }
@@ -291,7 +291,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         addCardToZone("Sol Ring", p, ZoneType.Library);
         final Card whir = addCardToZone("Whir of Invention", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built opt = V2ReviewCheckCTest.option(game, p, whir);
+        final V2Opt.Built opt = option(game, p, whir);
         // the set answered as given (both Diamonds, then a Diamond and a Spellbook), every other ask walked
         final List<String[]> plays = new ArrayList<>();
         for (final Card[] set : new Card[][] {{d1, d2}, {d1, b1}}) {
@@ -317,7 +317,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         addCards("Mountain", 3, p);
         final Card coil = addCardToZone("Stonecoil Serpent", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built opt = V2ReviewCheckCTest.option(game, p, coil);
+        final V2Opt.Built opt = option(game, p, coil);
         final List<String[]> plays = new ArrayList<>(walkCuts(seat, opt, Map.of("X", 4)));
         plays.addAll(walkCuts(seat, opt, Map.of("X", 3)));
         cutsSound("Stonecoil Serpent", plays);
@@ -335,7 +335,7 @@ public class V2BoundClaimsTest extends V2SeatFixture {
         ready("Capital City", p);
         final Card ring = addCardToZone("Sol Ring", p, ZoneType.Hand);
         final V2Controller seat = seat(game);
-        final V2Opt.Built opt = V2ReviewCheckCTest.option(game, p, ring);
+        final V2Opt.Built opt = option(game, p, ring);
         final String asked = String.valueOf(V2BoundTest.asked(seat, opt, new HashMap<>(), null));
         say("Capital City asks with the bounds on: " + asked);
         AssertJUnit.assertFalse("the bound offers the filter ability", asked.contains("one mana of any color"));

@@ -70,15 +70,6 @@ public class V2BoundTest extends V2SeatFixture {
         }
     }
 
-    private static V2Opt.Built option(final Game game, final Player p, final Card host) {
-        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
-            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility()) {
-                return b;
-            }
-        }
-        throw new AssertionError("no option of " + host + " passes the engine's play test");
-    }
-
     /** The answer a test gives an ask itself, or null to leave it to the judge or the least answer. */
     private static List<Integer> fixed(final V2Ask a, final Map<String, Integer> values,
             final Function<V2Ask, List<Integer>> also) {

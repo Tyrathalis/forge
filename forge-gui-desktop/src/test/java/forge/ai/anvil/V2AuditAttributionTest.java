@@ -1,13 +1,8 @@
 package forge.ai.anvil;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
 import org.testng.AssertJUnit;
-import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 import forge.game.Game;
@@ -23,66 +18,10 @@ import forge.game.zone.ZoneType;
  * The two boards the audit missed are turned round: the seat's own pass, walked whole, never stands where a judged
  * play does, and the audit says so ("cut:live_none").
  */
-public class V2AuditAttributionTest extends V2SeatFixture {
+public class V2AuditAttributionTest extends V2AuditFixture {
 
-    private static void say(final String s) {
-        System.out.println("[attr] " + s);
-    }
-
-    @AfterMethod
-    public void unplant() {
-        V2Judge.PLANT = null;
-    }
-
-    private static void settle(final Game game) {
-        game.getAction().checkStaticAbilities();
-        game.getTriggerHandler().resetActiveTriggers();
-    }
-
-    private static V2Opt.Built option(final Game game, final Player p, final Card host) {
-        for (final V2Opt.Built b : V2Opt.listingAll(game, p)) {
-            if (b.way.base.getHostCard() == host && !b.way.base.isLandAbility()) {
-                return b;
-            }
-        }
-        throw new AssertionError("no such option of " + host);
-    }
-
-    private V2Controller seat;
-
-    private Map<String, Integer> audit(final Game game, final Player p, final Card card) {
-        seat = sit(game, p, new Script());
-        frame(game);
-        final V2Opt.Built b = option(game, p, card);
-        try {
-            final Field f = V2Audit.class.getDeclaredField("judgedOptions");
-            f.setAccessible(true);
-            f.setLong(seat.audit, 0);
-            final Method m = V2Audit.class.getDeclaredMethod("audit", Game.class, Player.class, List.class);
-            m.setAccessible(true);
-            m.invoke(seat.audit, game, p, List.of(b));
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
-        final Map<String, Integer> shown = new TreeMap<>();
-        for (final Map.Entry<String, Integer> e : counters(game).entrySet()) {
-            final String k = e.getKey();
-            if (k.startsWith("audit") || k.startsWith("judge") || k.startsWith("cut_") || k.startsWith("planted")
-                    || k.startsWith("undo")) {
-                shown.put(k, e.getValue());
-            }
-        }
-        say(card + (V2Judge.PLANT == null ? "" : " planted " + V2Judge.PLANT) + ": listed " + b.shut + " pay.open "
-                + (b.pay == null ? "off" : b.pay.open) + "; " + shown);
-        return shown;
-    }
-
-    private static int at(final Map<String, Integer> n, final String prefix) {
-        int out = 0;
-        for (final Map.Entry<String, Integer> e : n.entrySet()) {
-            out += e.getKey().startsWith(prefix) ? e.getValue() : 0;
-        }
-        return out;
+    public V2AuditAttributionTest() {
+        super("attr");
     }
 
     /** Whether any play of the option pays it: `free` false is the live seat's own play, bounds and plant on;
