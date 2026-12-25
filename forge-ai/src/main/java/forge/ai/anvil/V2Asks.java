@@ -1864,12 +1864,73 @@ final class V2Asks {
         StepFault() {
             super("a step of a declaration has no stock answer of its own", null, false, false);
         }
+
+        /** The reason, `record` where no answerer gave one: the frame could not hold the ask. */
+        String cause() {
+            return why == null ? "record" : why;
+        }
+
+        /** What a call closed by this fault is marked with. */
+        String reason() {
+            return "fault:" + cause();
+        }
     }
 
     static <T> Supplier<T> noStock() {
         return () -> {
             throw new StepFault();
         };
+    }
+
+    /** One attempt of the seat's at an invocation the engine judges whole. */
+    private interface Attempt<T> {
+        /** Puts the attempt's asks, `first` for the first attempt of all, and applies them. Returns what the callback
+         *  answers where the engine takes the whole, and null where it refuses it. */
+        T put(boolean first);
+    }
+
+    /**
+     * The model's seat answers `cb` by asks that the engine judges whole: a refused attempt is excluded and the seat
+     * is asked again, until one stands, no answer is left, a step faults or the re-asks run out. `takeBack` undoes
+     * what a failed attempt applied, once its call is closed. After the last the callback is a fault, and `written`
+     * answers it as a recorded seat's is; in a void game the answer is `stock`.
+     */
+    private <T> T reask(String cb, Attempt<T> attempt, Runnable takeBack, Supplier<T> stock, Supplier<T> written) {
+        String why = "reask_exhausted";
+        int att = 0;
+        try (Scope sc = excl()) {
+            for (int tries = 0; tries <= REASKS; tries++) {
+                sc.ex.begin();
+                try (Call call = call(cb, att)) {
+                    try {
+                        final T answer = attempt.put(tries == 0);
+                        if (answer != null) {
+                            return answer;
+                        }
+                        count("whole_refused:" + cb);
+                        if (refusedIn(sc, cb)) {
+                            tries = REASKS;
+                            why = "exhausted";
+                        }
+                        att += redo(call, "refused") ? 1 : 0;
+                    } catch (StepFault e) {
+                        tries = REASKS;
+                        why = e.why == null ? why : e.why;
+                        att += !lost() && redo(call, e.reason()) ? 1 : 0;
+                    }
+                }
+                takeBack.run();
+            }
+        }
+        if (lost()) {
+            return voided(stock);
+        }
+        stockAtt = att;
+        try {
+            return faulted(cb, why, written);
+        } finally {
+            stockAtt = 0;
+        }
     }
 
     private static List<Card> byIdOf(Iterable<Card> cards) {
@@ -1922,63 +1983,35 @@ final class V2Asks {
             }
             return;
         }
-        String why = "reask_exhausted";
-        int att = 0;
-        try (Scope sc = excl()) {
-        for (int tries = 0; tries <= REASKS; tries++) {
-            List<Card> declared = new ArrayList<>();
-            sc.ex.begin();
-            try (Call call = call(cb, att)) {
-              try {
-                List<Card> chosen = byId(set(cb, "attackers", tries == 0 ? obs : null, can, 0, can.size(), null, null,
-                        true, V2Asks.<List<Card>>noStock()));
-                for (Card c : chosen) {
-                    List<GameEntity> may = mayAttack(c, defenders);
-                    if (may.isEmpty()) {
-                        continue;       // it can attack and has nobody to attack: it stays home
-                    }
-                    GameEntity d = may.size() < 2 ? may.get(0)
-                            : one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null,
-                                    V2Asks.<GameEntity>noStock());
-                    combat.addAttacker(c, d);
-                    declared.add(c);
+        final List<Card> mayDeclare = can;
+        final List<Card> declared = new ArrayList<>();
+        reask(cb, first -> {
+            declared.clear();
+            List<Card> chosen = byId(set(cb, "attackers", first ? obs : null, mayDeclare, 0, mayDeclare.size(), null, null,
+                    true, V2Asks.<List<Card>>noStock()));
+            for (Card c : chosen) {
+                List<GameEntity> may = mayAttack(c, defenders);
+                if (may.isEmpty()) {
+                    continue;       // it can attack and has nobody to attack: it stays home
                 }
-                if (CombatUtil.validateAttackers(combat)) {
-                    return;
-                }
-                count("whole_refused:" + cb);
-                if (refusedIn(sc, cb)) {
-                    tries = REASKS;
-                    why = "exhausted";
-                }
-                att += redo(call, "refused") ? 1 : 0;
-              } catch (StepFault e) {
-                tries = REASKS;
-                why = e.why == null ? why : e.why;
-                att += !lost() && redo(call, "fault:" + (e.why == null ? "record" : e.why)) ? 1 : 0;
-              }
+                GameEntity d = may.size() < 2 ? may.get(0)
+                        : one(cb, "defender", "{\"e\":" + c.getId() + "}", true, null, may, false, null,
+                                V2Asks.<GameEntity>noStock());
+                combat.addAttacker(c, d);
+                declared.add(c);
             }
+            return CombatUtil.validateAttackers(combat) ? true : null;
+        }, () -> {
             for (Card c : declared) {
                 combat.removeFromCombat(c);
             }
-        }
-        }
-        if (lost()) {
-            voided(() -> {
-                stock.run();
-                return null;
-            });
-            return;
-        }
-        stockAtt = att;
-        try {
-            faulted(cb, why, () -> {
-                declareAttackers(attacker, combat, stock);
-                return null;
-            });
-        } finally {
-            stockAtt = 0;
-        }
+        }, () -> {
+            stock.run();
+            return null;
+        }, () -> {
+            declareAttackers(attacker, combat, stock);
+            return null;
+        });
     }
 
     private static List<GameEntity> mayAttack(Card c, List<GameEntity> defenders) {
@@ -2040,45 +2073,16 @@ final class V2Asks {
             }
             return once.get();
         }
-        String why = "reask_exhausted";
-        int att = 0;
-        try (Scope sc = excl()) {
-            for (int tries = 0; tries <= REASKS; tries++) {
-                sc.ex.begin();
-                try (Call call = call(cb, att)) {
-                    try {
-                        List<Card> chosen = set(cb, null, tries == 0 ? obs : null, can, 1, num, sa, null, true,
-                                V2Asks.<List<Card>>noStock());
-                        boolean typed = false;
-                        for (Card c : chosen) {
-                            typed |= c.isValid(types, sa.getActivatingPlayer(), sa.getHostCard(), sa);
-                        }
-                        if (chosen.size() >= Math.min(num, can.size()) || typed && chosen.size() == 1) {
-                            return new CardCollection(chosen);
-                        }
-                        count("whole_refused:" + cb);
-                        if (refusedIn(sc, cb)) {
-                            tries = REASKS;
-                            why = "exhausted";
-                        }
-                        att += redo(call, "refused") ? 1 : 0;
-                    } catch (StepFault e) {
-                        tries = REASKS;
-                        why = e.why == null ? why : e.why;
-                        att += !lost() && redo(call, "fault:" + (e.why == null ? "record" : e.why)) ? 1 : 0;
-                    }
-                }
+        return reask(cb, first -> {
+            List<Card> chosen = set(cb, null, first ? obs : null, can, 1, num, sa, null, true,
+                    V2Asks.<List<Card>>noStock());
+            boolean typed = false;
+            for (Card c : chosen) {
+                typed |= c.isValid(types, sa.getActivatingPlayer(), sa.getHostCard(), sa);
             }
-        }
-        if (lost()) {
-            return voided(stock);
-        }
-        stockAtt = att;
-        try {
-            return faulted(cb, why, () -> chooseCardsToDiscardUnlessType(num, hand, types, sa, stock));
-        } finally {
-            stockAtt = 0;
-        }
+            return chosen.size() >= Math.min(num, can.size()) || typed && chosen.size() == 1
+                    ? new CardCollection(chosen) : null;
+        }, () -> { }, stock, () -> chooseCardsToDiscardUnlessType(num, hand, types, sa, stock));
     }
 
     /** Whether a declaration has a choice in it: a creature that can attack, or one that can block an attacker. */
@@ -2162,68 +2166,39 @@ final class V2Asks {
             }
             return;
         }
-        String why = "reask_exhausted";
-        int att = 0;
-        try (Scope sc = excl()) {
-        for (int tries = 0; tries <= REASKS; tries++) {
-            List<Card> declared = new ArrayList<>();
-            sc.ex.begin();
-            try (Call call = call(cb, att)) {
-              try {
-                boolean firstAsk = tries == 0;
-                for (Card b : blockers) {
-                    // read from the block as it stands so far: a blocker given before may meet a requirement that
-                    // closed the other attackers to this one, or be the most an attacker may be blocked by
-                    List<Card> may = mayBlock(b, combat);
-                    if (may.isEmpty()) {
-                        continue;
-                    }
-                    List<Card> blocked = set(cb, "blocker", firstAsk ? obs : null, may, 0, mostBlocked(b, may), null,
-                            "{\"e\":" + b.getId() + "}", true, V2Asks.<List<Card>>noStock());
-                    firstAsk = false;
-                    for (Card a : blocked) {
-                        combat.addBlocker(a, b);
-                    }
-                    if (!blocked.isEmpty()) {
-                        declared.add(b);
-                    }
+        final List<Card> declared = new ArrayList<>();
+        reask(cb, first -> {
+            declared.clear();
+            boolean firstAsk = first;
+            for (Card b : blockers) {
+                // read from the block as it stands so far: a blocker given before may meet a requirement that
+                // closed the other attackers to this one, or be the most an attacker may be blocked by
+                List<Card> may = mayBlock(b, combat);
+                if (may.isEmpty()) {
+                    continue;
                 }
-                if (CombatUtil.validateBlocks(combat, defender) == null) {
-                    return;
+                List<Card> blocked = set(cb, "blocker", firstAsk ? obs : null, may, 0, mostBlocked(b, may), null,
+                        "{\"e\":" + b.getId() + "}", true, V2Asks.<List<Card>>noStock());
+                firstAsk = false;
+                for (Card a : blocked) {
+                    combat.addBlocker(a, b);
                 }
-                count("whole_refused:" + cb);
-                if (refusedIn(sc, cb)) {
-                    tries = REASKS;
-                    why = "exhausted";
+                if (!blocked.isEmpty()) {
+                    declared.add(b);
                 }
-                att += redo(call, "refused") ? 1 : 0;
-              } catch (StepFault e) {
-                tries = REASKS;
-                why = e.why == null ? why : e.why;
-                att += !lost() && redo(call, "fault:" + (e.why == null ? "record" : e.why)) ? 1 : 0;
-              }
             }
+            return CombatUtil.validateBlocks(combat, defender) == null ? true : null;
+        }, () -> {
             for (Card b : declared) {
                 combat.undoBlockingAssignment(b);
             }
-        }
-        }
-        if (lost()) {
-            voided(() -> {
-                stock.run();
-                return null;
-            });
-            return;
-        }
-        stockAtt = att;
-        try {
-            faulted(cb, why, () -> {
-                declareBlockers(defender, combat, stock);
-                return null;
-            });
-        } finally {
-            stockAtt = 0;
-        }
+        }, () -> {
+            stock.run();
+            return null;
+        }, () -> {
+            declareBlockers(defender, combat, stock);
+            return null;
+        });
     }
 
     /** A number row of a recorded seat whose answer its caller holds. */

@@ -46,7 +46,7 @@ final class V2CostAsks implements V2CostDecision.Chooser {
                     chosen = asks.set(CB, name, tries == 0 ? asks.obs(options, null) : null, options, min, max, sa,
                             null, whole != null, V2Asks.<List<Card>>noStock());
                 } catch (V2Asks.StepFault e) {
-                    asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                    asks.redo(call, e.reason());
                     throw e;
                 }
                 if (whole == null) {
@@ -84,7 +84,7 @@ final class V2CostAsks implements V2CostDecision.Chooser {
                 chosen = asks.one(CB, part + "." + step, null, false, asks.obs(), options, false, sa,
                         V2Asks.<Player>noStock());
             } catch (V2Asks.StepFault e) {
-                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                asks.redo(call, e.reason());
                 throw e;
             }
             open = call;

@@ -2008,7 +2008,7 @@ public class V2Controller extends V2Base {
                 }
                 return out;
             } catch (V2Asks.StepFault e) {
-                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                asks.redo(call, e.reason());
                 return V2Pay.fault(asks, cb, e, () -> super.specifyManaCombo(sa, colorSet, manaAmount, different));
             }
         }

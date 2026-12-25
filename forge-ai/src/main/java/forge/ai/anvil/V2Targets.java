@@ -260,7 +260,7 @@ final class V2Targets {
                 try {
                     picks = asks.step(a);
                 } catch (V2Asks.StepFault e) {
-                    asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                    asks.redo(call, e.reason());
                     throw e;
                 }
                 final List<Object> added = new ArrayList<>();
@@ -302,7 +302,7 @@ final class V2Targets {
                         try {
                             divided = pickDivision(asks, cb, sa, added, divisionValues);
                         } catch (V2Asks.StepFault e) {
-                            asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                            asks.redo(call, e.reason());
                             throw e;
                         }
                         if (!divided) {
@@ -480,7 +480,7 @@ final class V2Targets {
                             n = asks.stepNumber(a);
                         } catch (V2Asks.StepFault e) {
                             // the targets answered in this invocation do not stand: the heuristic aims and divides
-                            asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                            asks.redo(call, e.reason());
                             throw e;
                         }
                     }

@@ -138,7 +138,7 @@ final class V2Damage {
                 return walk(attacker, blockers, damage, defender, overrideOrder,
                         (to, lo, hi) -> hi <= lo ? lo : asks.stepNumber(ask(asks, attacker, to, defender, lo, hi)));
             } catch (V2Asks.StepFault e) {
-                asks.redo(call, "fault:" + (e.why == null ? "record" : e.why));
+                asks.redo(call, e.reason());
                 return V2Pay.fault(asks, CB, e, stock);
             }
         }

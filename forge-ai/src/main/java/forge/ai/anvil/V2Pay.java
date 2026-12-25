@@ -608,7 +608,7 @@ final class V2Pay {
                     }
                     // What the seat paid before the fault stays paid, so its answers stand and no mark takes
                     // them back: the fault's own row says where the seat's part of the payment ended.
-                    final String why = e.why == null ? "record" : e.why;
+                    final String why = e.cause();
                     asks.count("fault:" + CB + ":" + why);
                     return settle(p, sa, life, effect, asks.asFault(() -> rest.getAsBoolean()));
                 }
@@ -1605,7 +1605,7 @@ final class V2Pay {
         if (asks.lost()) {
             return asks.voided(stock);
         }
-        asks.count("fault:" + cb + ":" + (e.why == null ? "record" : e.why));
+        asks.count("fault:" + cb + ":" + e.cause());
         return asks.asFault(stock);
     }
 }
