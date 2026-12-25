@@ -3,20 +3,15 @@ package forge.ai.anvil;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.apache.commons.lang3.StringUtils;
 
 import forge.card.CardStateName;
-import forge.card.CardType;
 import forge.card.MagicColor;
 import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCost;
@@ -55,9 +50,7 @@ import forge.game.player.Player;
 import forge.game.replacement.ReplacementEffect;
 import forge.game.replacement.ReplacementType;
 import forge.game.spellability.AbilityManaPart;
-import forge.game.spellability.AbilitySub;
 import forge.game.spellability.SpellAbility;
-import forge.game.spellability.TargetRestrictions;
 import forge.game.staticability.StaticAbility;
 import forge.game.staticability.StaticAbilityMode;
 import forge.game.trigger.Trigger;
@@ -288,7 +281,7 @@ final class V2Check {
                 }
                 if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.SetCost)) {
                     b.reducers = true;
-                    b.reducerCounts |= counts(st);
+                    b.reducerCounts |= V2CostStatics.counts(st);
                 }
                 if (st.checkMode(StaticAbilityMode.ManaConvert)) {
                     // a conversion is read by whether it can apply to the seat's payments, whoever controls it (an
@@ -297,7 +290,7 @@ final class V2Check {
                         wild(b, "convert");
                     }
                 } else if ((st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
-                        || st.checkMode(StaticAbilityMode.SetCost)) && costStaticUnread(st)) {
+                        || st.checkMode(StaticAbilityMode.SetCost)) && V2CostStatics.costStaticUnread(st)) {
                     b.costWild = true;
                 }
             }
@@ -588,227 +581,10 @@ final class V2Check {
         return amount * produced;
     }
 
-    /** A cost static whose amount is not a number in its script. */
-    private static boolean counts(StaticAbility st) {
-        return st.hasParam("Amount") && !StringUtils.isNumeric(st.getParam("Amount"));
-    }
-
     private static void wild(Board b, String why) {
         if (b.wild == null) {
             b.wild = why;
         }
-    }
-
-    /** The parameters of a cost static that read nothing a cast changes before the engine reads the cost. */
-    private static final Set<String> COST_PARAMS = Set.of("Mode", "Description", "Amount",
-            "Type", "ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected", "EffectZone", "AffectedZone",
-            "Cost", "Color", "Secondary", "IgnoreGeneric", "ForEachShard", "RaiseTo", "PlayerTurn", "Phases",
-            "OnlyFirstSpell", "Condition");
-    /** The conditions of a cost static that a cast cannot change: whose turn it is, and day or night. Any other
-     *  (delirium, metalcraft) can be met by the card's move or by a part of the cost paid first. */
-    private static final Set<String> COST_CONDITIONS = Set.of("PlayerTurn", "NotPlayerTurn", "Night", "Day");
-    private static final boolean PRINT = Integer.getInteger("anvil.v2.check.audit.print", 0) > 0;
-    private static final Set<String> PRINTED = ConcurrentHashMap.newKeySet();
-    private static final String[] COST_FILTERS = {"ValidCard", "ValidSA", "ValidSpell", "Activator", "Affected"};
-    /** The words of a filter that a cast does not change, beside the names of types: who and whose, the kind of
-     *  ability, colours, and where a spell was cast from (which the read holds on the card). */
-    private static final Set<String> PLAIN_WORDS = Set.of("Card", "Self", "You", "Opponent",
-            "Player", "Activated", "Spell", "Static", "YouCtrl", "YouOwn", "OppCtrl", "OppOwn", "Other",
-            "Permanent", "Historic", "token", "Colorless", "MultiColor", "MonoColor", "White", "Blue", "Black",
-            "Red", "Green", "Equip", "Loyalty", "ManaAbility", "IsCommander", "Active");
-    /** Words that read what the static's own card chose as it entered: fixed while that card is in play. */
-    private static final Set<String> CHOSEN_WORDS = Set.of("ChosenType", "NamedCard");
-
-    /** Whether a word of a filter reads only what the card is: a type, a colour, an owner, a controller. */
-    private static boolean plainWord(String word, Card source) {
-        String w = word.trim();
-        if (w.startsWith("!")) {
-            w = w.substring(1);
-        }
-        if (w.isEmpty() || PLAIN_WORDS.contains(w) || w.startsWith("wasCast")) {
-            return true;
-        }
-        if (CHOSEN_WORDS.contains(w)) {
-            return source != null && source.isInPlay();
-        }
-        if (w.startsWith("non") && w.length() > 3) {
-            w = w.substring(3);
-        }
-        return CardType.isACardType(w) || CardType.isASupertype(w) || CardType.isASubType(w);
-    }
-
-    /**
-     * A cost static the listing does not read. The cast moves the card, chooses and pays before the engine reads
-     * the mana cost: the card goes to the stack and leaves its zone, modes, values and targets are chosen, and the
-     * parts of the cost that are not mana may be paid first. A static is therefore read only when everything it
-     * tests is known not to move with any of that: its parameters are all of the plain kind (no condition, no
-     * presence test, no number asked, nothing of a target), its amount is a number or a count the cast leaves
-     * alone, and its filters hold only plain words. Every other is unread, whatever it would do: a rule
-     * that named the hazards one at a time would miss some (Wilt in the Heat, {2} less "if a card left your
-     * graveyard this turn", cast from the graveyard).
-     */
-    private static boolean costStaticUnread(StaticAbility st) {
-        return costStaticUnread(st, null, false);
-    }
-
-    /** `sa`: the option whose own card holds the static, which lets a static whose amount the cast reads from
-     *  the spell itself be read where {@link #relativeRead} says so; `announced`: the cast has announced its
-     *  values. */
-    private static boolean costStaticUnread(StaticAbility st, SpellAbility sa, boolean announced) {
-        final boolean unread = costStaticUnread0(st, sa, announced);
-        if (unread && PRINT && PRINTED.add(String.valueOf(st.getHostCard()).replaceAll(" \\(\\d+\\)$", ""))) {
-            System.out.println("[v2-check] COSTSTATIC " + st.getHostCard() + " | " + st.getMapParams());
-        }
-        return unread;
-    }
-
-    private static boolean costStaticUnread0(StaticAbility st, SpellAbility sa, boolean announced) {
-        final boolean relative = relativeRead(st, sa, announced);
-        for (String key : st.getMapParams().keySet()) {
-            if (!COST_PARAMS.contains(key) && !(relative && key.equals("Relative"))) {
-                return true;
-            }
-        }
-        // "the first spell each turn" is plain: the engine counts a spell as cast once it is paid for
-        // (MagicStack.add), so the listing and the cast count alike
-        if (st.hasParam("Condition") && !COST_CONDITIONS.contains(st.getParam("Condition"))) {
-            return true;
-        }
-        if (counts(st) && !relative && !costCountedNow(st)) {
-            return true;
-        }
-        for (String filter : COST_FILTERS) {
-            final String v = st.getParam(filter);
-            if (v == null) {
-                continue;
-            }
-            for (String word : v.split("[,+.]")) {
-                if (!plainWord(word, st.getHostCard())) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Whether a static of the option's own card, whose amount the engine counts from the spell itself (Relative), is
-     * read all the same. Two kinds are:
-     * <ul>
-     * <li>a raise counted from the spell's targets, which the engine reads before the spell has any: its count is
-     * then the least the cast can make it (Fireball's {1} for each target beyond the first);</li>
-     * <li>once the cast has announced its values, an amount counted from those values alone (March of Otherworldly
-     * Light's {2} less for each card exiled, the number of exiled cards being announced first).</li>
-     * </ul>
-     */
-    private static boolean relativeRead(StaticAbility st, SpellAbility sa, boolean announced) {
-        if (sa == null || !st.hasParam("Relative") || st.getHostCard() != sa.getHostCard()) {
-            return false;
-        }
-        final String amount = st.getParam("Amount");
-        if (amount == null) {
-            return false;
-        }
-        String expr = st.hasSVar(amount) ? st.getSVar(amount) : null;
-        if (expr == null) {
-            return false;
-        }
-        if (st.checkMode(StaticAbilityMode.RaiseCost) && expr.startsWith("TargetedObjects$Amount")) {
-            for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
-                if (node.usesTargeting() && node.getTargets() != null && !node.getTargets().isEmpty()) {
-                    return false;       // targets an earlier cast left: the count is not the least
-                }
-            }
-            return true;
-        }
-        if (!announced || !sa.hasParam("Announce")) {
-            return false;
-        }
-        final Set<String> vars = new HashSet<>();
-        for (String v : sa.getParam("Announce").split(",")) {
-            vars.add(v.trim());
-        }
-        // follow the amount's references (SVar$Name, with an operation after a slash) to announced values
-        for (int depth = 0; depth < 6 && expr != null; depth++) {
-            if (!expr.startsWith("SVar$")) {
-                return false;
-            }
-            final String name = expr.substring("SVar$".length()).split("/")[0];
-            if (vars.contains(name)) {
-                return true;
-            }
-            expr = st.hasSVar(name) ? st.getSVar(name) : null;
-        }
-        return false;
-    }
-
-    /** Whether a restriction on what mana may be spent on reads only plain things of the spell. One that fails
-     *  in the listing is believed only then: any other may pass once the cast has chosen (a kicked spell, a
-     *  mana value with X in it), and its mana is counted as if it could be spent. */
-    private static boolean believed(AbilityManaPart part) {
-        if (part == null) {
-            return true;
-        }
-        for (String all : new String[] {part.getManaRestrictions(), part.getExtraManaRestriction()}) {
-            if (all == null || all.isEmpty()) {
-                continue;
-            }
-            for (String r : all.split(",")) {
-                if (r.equals("nonSpell") || r.equals("CumulativeUpkeep") || r.equals("CantPayGenericCosts")
-                        || r.startsWith("CostContains") || r.startsWith("CantCastSpellFrom")) {
-                    continue;
-                }
-                for (String word : r.split("[+.]")) {
-                    if (!plainWord(word, part.getSourceCard())) {
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
-    /** What a cost static's amount may be counted from and still be, in the listing, what the cast will count. */
-    private static final String[] COST_COUNTS = {"Count$Valid ", "Count$Party", "Count$CardPower",
-        "Count$CardCounters.", "Count$Devotion.", "Count$Domain", "Count$StartingPlayer", "Number$"};
-    /** What an amount must not read: what the cast sets before the engine reads the cost (its targets, a chosen
-     *  value, what was paid), the stack the spell will be on, and another amount this does not follow. */
-    private static final String[] COST_READS = {"Target", "Chosen", "Remembered", "Stack", "Spell", "Cast", "Paid",
-        "Optional", "Kick", "SVar", "Compare"};
-
-    /** Whether a counted cost static's amount is the same in the listing as in the cast. The engine chooses a spell's
-     *  targets before it reads the cost, so an amount counted from them is nothing in a listing and something in the
-     *  cast (Battlefield Thaumaturge and Hinata, Dawn-Crowned take {1} off for each target). An amount the engine
-     *  counts from the spell itself (Relative, AffectedX) is not read, and any other is read only where it is a count
-     *  of the battlefield or of a card there. A reduction may also count a graveyard: the cast can only take the spell
-     *  out of one, which makes the true reduction no larger. A raise may not, for the same reason turned round. */
-    private static boolean costCountedNow(StaticAbility st) {
-        final String amount = st.getParam("Amount");
-        if ("Undaunted".equals(amount)) {
-            return true;
-        }
-        if ("AffectedX".equals(amount) || st.hasParam("Relative")) {
-            return false;
-        }
-        final String expr = st.hasSVar(amount) ? st.getSVar(amount) : null;
-        if (expr == null || expr.isEmpty()) {
-            return false;
-        }
-        for (String w : COST_READS) {
-            if (expr.contains(w)) {
-                return false;
-            }
-        }
-        final boolean raise = st.checkMode(StaticAbilityMode.RaiseCost);
-        if (raise && (expr.startsWith("Count$CardPower") || expr.startsWith("Count$CardCounters."))) {
-            return false;       // a spell's own counters do not follow it to the stack, and the raise would fall
-        }
-        for (String ok : COST_COUNTS) {
-            if (expr.startsWith(ok)) {
-                return true;
-            }
-        }
-        return !raise && expr.startsWith("Count$ValidGraveyard ");
     }
 
     private static Source source(Board b, Card host, SpellAbility ma) {
@@ -1074,7 +850,7 @@ final class V2Check {
     }
 
     /** Runs a read with a spell's card holding the zone it is cast from and the ability that casts it. */
-    private static <T> T asCast(SpellAbility sa, Supplier<T> read) {
+    static <T> T asCast(SpellAbility sa, Supplier<T> read) {
         final Card host = sa.getHostCard();
         if (host == null || !sa.isSpell() || host.isInZone(ZoneType.Stack)) {
             return read.get();
@@ -1317,7 +1093,7 @@ final class V2Check {
             fed = (int) Math.min(4096L, (long) fed + s.costs);
         }
         for (Mana m : p.getManaPool()) {
-            if (m.meetsManaRestrictions(sa) || !believed(m.getManaAbility())) {
+            if (m.meetsManaRestrictions(sa) || !V2CostStatics.believed(m.getManaAbility())) {
                 units.add((m.getColor() & ALL) | (m.isSnow() ? SNOW : 0));
                 reach++;
             } else {
@@ -1330,7 +1106,7 @@ final class V2Check {
         }
         for (Source s : b.sources) {
             for (int k = 0; k < s.parts.size() && away < 4096; k++) {
-                if (!s.parts.get(k).meetsManaRestrictions(sa) && believed(s.parts.get(k))) {
+                if (!s.parts.get(k).meetsManaRestrictions(sa) && V2CostStatics.believed(s.parts.get(k))) {
                     away += s.units.get(k) * Math.max(1, Math.min(s.times, fed));
                 }
             }
@@ -1352,7 +1128,7 @@ final class V2Check {
             final int snow = s.host.isSnow() ? SNOW : 0;
             int once = 0;
             for (int k = 0; k < s.parts.size(); k++) {
-                if (!s.parts.get(k).meetsManaRestrictions(sa) && believed(s.parts.get(k))) {
+                if (!s.parts.get(k).meetsManaRestrictions(sa) && V2CostStatics.believed(s.parts.get(k))) {
                     continue;
                 }
                 final int[] masks = s.masks.get(k);
@@ -1721,10 +1497,11 @@ final class V2Check {
             }
             if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
                     || st.checkMode(StaticAbilityMode.SetCost)) {
-                if (costStaticUnread(st, sa, announced)) {
+                if (V2CostStatics.costStaticUnread(st, sa, announced)) {
                     return "coststatic";
                 }
-                counted |= !st.checkMode(StaticAbilityMode.RaiseCost) && counts(st) && !relativeRead(st, sa, announced);
+                counted |= !st.checkMode(StaticAbilityMode.RaiseCost) && V2CostStatics.counts(st)
+                        && !V2CostStatics.relativeRead(st, sa, announced);
             }
         }
         // A part that is not mana and whose amount the cast sets (sacrifice X permanents, pay X life): a
@@ -1823,230 +1600,5 @@ final class V2Check {
             }
         }
         return false;
-    }
-
-    // ------------------------------------------------------------------
-    // the target test
-
-    /**
-     * Why `sa` cannot be given its required targets, or null. An ability that needs more targets than it has
-     * candidates cannot be cast (the engine's count: TargetRestrictions.getNumCandidates). A modal ability is
-     * closed when fewer of its modes can be chosen than it must choose, by the engine's own rule for a mode
-     * (CharmEffect.makePossibleOptions, read here without its writes). Targets left on an ability by an earlier
-     * cast would narrow the count, so an ability that holds any is left open and counted.
-     */
-    static String targets(Game g, Player p, SpellAbility sa) {
-        return asCast(sa, () -> targets0(g, p, sa));
-    }
-
-    private static String targets0(Game g, Player p, SpellAbility sa) {
-        try {
-            if (sa.isLandAbility()) {
-                return null;
-            }
-            final String recast = recast(sa, sa.getHostCard(), p);
-            if (recast != null) {
-                V2Frame.count(g, "tgt_open:" + recast);
-                return null;
-            }
-            // what a cast sets before or while it targets, and a count taken now would not hold: a value it
-            // announces, and the targets an earlier cast left anywhere on the chain (a node reads the others')
-            // an X in the cost changes the count only where a node reads it (Logic Knot's target does not)
-            final Cost cost = sa.getPayCosts();
-            final boolean x = cost != null && cost.hasXInAnyCostPart();
-            if (sa.getApi() == ApiType.Charm) {
-                // a mode's candidates may turn on the value too (Confront the Past returns a planeswalker of mana value
-                // X or less, none at the X the listing holds; O-197): its modes are not counted
-                if ((x || sa.hasParam("Announce") || sa.hasParam("AnnounceType")) && readsX(sa)) {
-                    V2Frame.count(g, "tgt_open:x");
-                    return null;
-                }
-                return charm(g, sa);
-            }
-            if (sa.hasParam("Announce") || sa.hasParam("AnnounceType") || (x && readsX(sa))) {
-                V2Frame.count(g, "tgt_open:x");
-                return null;
-            }
-            for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
-                if (node.usesTargeting() && node.getTargets() != null && !node.getTargets().isEmpty()) {
-                    V2Frame.count(g, "tgt_open:stale");
-                    return null;
-                }
-            }
-            for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
-                String why = node(g, node);
-                if (why != null) {
-                    return why;
-                }
-            }
-        } catch (RuntimeException e) {
-            V2Frame.count(g, "tgt_open:error:" + e.getClass().getSimpleName());
-        }
-        return null;
-    }
-
-    /** An X named as a value in a parameter: the variable alone, or after a comparison (`cmcLEX`). */
-    private static final Pattern X_VALUE =
-            Pattern.compile("(?<![A-Za-z])X(?![A-Za-z])|(LE|GE|EQ|LT|GT|NE)X(?![A-Za-z])");
-
-    /** Whether any targeting node of the chain names X among the parameters that say what it may target and how
-     *  many (ValidTgts, Target*, Tgt*), so that its candidates or its count turn on the announced value. A node
-     *  that names none is counted as it stands whatever X is (Logic Knot's X is its `UnlessCost`). */
-    private static boolean readsX(SpellAbility sa) {
-        final Set<String> announced = new HashSet<>();
-        for (String key : new String[] {"Announce", "AnnounceType"}) {
-            if (sa.hasParam(key)) {
-                for (String v : sa.getParam(key).split(",")) {
-                    announced.add(v.trim());
-                }
-            }
-        }
-        final List<SpellAbility> nodes = new ArrayList<>();
-        for (SpellAbility node = sa; node != null; node = node.getSubAbility()) {
-            nodes.add(node);
-        }
-        // a charm's modes and what each leads to (O-197)
-        for (AbilitySub ch : sa.getAdditionalAbilityList("Choices")) {
-            for (SpellAbility node = ch; node != null; node = node.getSubAbility()) {
-                nodes.add(node);
-            }
-        }
-        for (SpellAbility node : nodes) {
-            if (!node.usesTargeting()) {
-                continue;
-            }
-            for (Map.Entry<String, String> e : node.getMapParams().entrySet()) {
-                final String k = e.getKey();
-                final boolean aims = k.equals("ValidTgts") || k.startsWith("Target") || k.startsWith("Tgt");
-                if (aims && e.getValue() != null && namesX(node, e.getValue(), announced, 0)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static final Pattern COMPARED = Pattern.compile("(LE|GE|EQ|LT|GT|NE)([A-Za-z0-9_]+)$");
-
-    /** Whether a parameter's value names X, an announced value, or a variable of the script that reads either
-     *  (Erebos's Intervention's `XX`, Count$xPaid twice over): what it names cannot be read before the cast sets
-     *  it. A variable is followed six deep. */
-    private static boolean namesX(SpellAbility node, String value, Set<String> announced, int depth) {
-        if (X_VALUE.matcher(value).find() || value.contains("xPaid")) {
-            return true;
-        }
-        if (depth > 6) {
-            return true;
-        }
-        for (String w : value.split("[^A-Za-z0-9_]+")) {
-            if (w.isEmpty()) {
-                continue;
-            }
-            final Matcher m = COMPARED.matcher(w);
-            for (String name : m.find() ? new String[] {w, m.group(2)} : new String[] {w}) {
-                if (announced.contains(name)) {
-                    return true;
-                }
-                if (node.hasSVar(name) && namesX(node, node.getSVar(name), announced, depth + 1)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static final String[] DEPENDS = {"TargetsWithDefinedController", "TargetsWithSharedCardType",
-        "TargetsWithControllerProperty", "TargetsWithRelatedProperty", "TargetingPlayerControls",
-        "MaxTotalTargetCMC", "MaxTotalTargetPower"};
-
-    private static String node(Game g, SpellAbility node) {
-        if (!node.usesTargeting()) {
-            return null;
-        }
-        if (node.hasParam("TargetingPlayer")) {
-            V2Frame.count(g, "tgt_open:chooser");
-            return null;
-        }
-        // a count that reads what another node targets, or a number the cast has yet to set, is not taken
-        for (String param : DEPENDS) {
-            if (node.hasParam(param)) {
-                V2Frame.count(g, "tgt_open:depends");
-                return null;
-            }
-        }
-        if (related(node)) {
-            V2Frame.count(g, "tgt_open:depends");
-            return null;
-        }
-        if (node.hasParam("TargetMin") && !StringUtils.isNumeric(node.getParam("TargetMin"))) {
-            V2Frame.count(g, "tgt_open:computed");
-            return null;
-        }
-        final TargetRestrictions tr = node.getTargetRestrictions();
-        final int min = node.getMinTargets();
-        if (min <= 0) {
-            return null;
-        }
-        return tr.getNumCandidates(node) < min ? "targets" : null;
-    }
-
-    /** Whether a node's candidates are named by what another node of the cast targets (a creature "that player
-     *  controls"): before the cast aims the other node the count reads none, and would close a legal cast. */
-    private static boolean related(SpellAbility node) {
-        final TargetRestrictions tr = node.getTargetRestrictions();
-        if (tr == null || tr.getValidTgts() == null) {
-            return false;
-        }
-        for (final String valid : tr.getValidTgts()) {
-            if (valid != null && valid.contains("Target")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String charm(Game g, SpellAbility sa) {
-        if (sa.isCopied() || sa.isEntwine() || sa.hasParam("CanRepeatModes")) {
-            return null;
-        }
-        final Card source = sa.getHostCard();
-        if (source.getZone() == null) {
-            return null;
-        }
-        if (sa.hasParam("ChoiceRestriction")) {
-            V2Frame.count(g, "tgt_open:charm_restriction");
-            return null;
-        }
-        // a number of modes the cast has yet to set (an X) is not read
-        if (!StringUtils.isNumeric(sa.getParamOrDefault("CharmNum", "1"))
-                || !StringUtils.isNumeric(sa.getParamOrDefault("MinCharmNum", "1"))) {
-            V2Frame.count(g, "tgt_open:computed");
-            return null;
-        }
-        int can = 0;
-        for (AbilitySub ch : sa.getAdditionalAbilityList("Choices")) {
-            if (ch.getTargets() != null && !ch.getTargets().isEmpty()) {
-                V2Frame.count(g, "tgt_open:stale");
-                return null;
-            }
-            if (!(ch.usesTargeting() && ch.getMinTargets() > 0 && ch.getTargetRestrictions().getNumCandidates(ch) == 0)) {
-                can++;
-            } else {
-                if (related(ch)) {
-                    V2Frame.count(g, "tgt_open:depends");
-                    return null;
-                }
-                for (String param : DEPENDS) {
-                    if (ch.hasParam(param)) {
-                        V2Frame.count(g, "tgt_open:depends");
-                        return null;
-                    }
-                }
-            }
-        }
-        final int num = AbilityUtils.calculateAmount(source, sa.getParamOrDefault("CharmNum", "1"), sa);
-        final int min = sa.hasParam("MinCharmNum")
-                ? AbilityUtils.calculateAmount(source, sa.getParam("MinCharmNum"), sa) : num;
-        return min > can ? "modes" : null;
     }
 }

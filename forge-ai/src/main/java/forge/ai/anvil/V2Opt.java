@@ -735,7 +735,7 @@ final class V2Opt {
             if (!sa.isLandAbility()) {
                 sa.setActivatingPlayer(p);
                 if (!off("tgt")) {
-                    b.tgt = V2Check.targets(g, p, sa);
+                    b.tgt = V2CheckTargets.targets(g, p, sa);
                 }
                 if (board != null) {
                     b.pay = V2Check.pay(board, sa);
