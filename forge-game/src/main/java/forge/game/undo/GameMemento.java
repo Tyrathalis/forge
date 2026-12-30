@@ -1,6 +1,7 @@
 package forge.game.undo;
 
 import com.google.common.collect.Multimap;
+import com.google.common.collect.Multiset;
 import com.google.common.collect.Table;
 
 import java.lang.reflect.Array;
@@ -36,7 +37,7 @@ public final class GameMemento {
             "forge.game.GameRules", "forge.game.GameLog", "forge.game.player.PlayerController",
             "forge.game.player.RegisteredPlayer", "forge.ai.anvil.", "forge.ai.simulation." };
 
-    enum Kind { LEAF, OBJECT, ARRAY, COLLECTION, MAP, MULTIMAP, TABLE }
+    enum Kind { LEAF, OBJECT, ARRAY, COLLECTION, MULTISET, MAP, MULTIMAP, TABLE }
 
     private static final int P_REF = 0, P_INT = 1, P_LONG = 2, P_BOOL = 3, P_DOUBLE = 4, P_FLOAT = 5,
             P_BYTE = 6, P_SHORT = 7, P_CHAR = 8;
@@ -441,6 +442,15 @@ public final class GameMemento {
                     if (!same) { inexact.add("order of " + c.getClass().getName()); }
                     break;
                 }
+                case MULTISET: {
+                    final Multiset<Object> m = (Multiset<Object>) c;
+                    final Object[] en = ((SeqSnap) snap).items;
+                    if (sameMultiset(m, en)) { break; }
+                    m.clear();
+                    for (int i = 0; i < en.length; i += 2) { m.add(en[i], (Integer) en[i + 1]); }
+                    if (!sameMultiset(m, en)) { inexact.add("order of " + c.getClass().getName()); }
+                    break;
+                }
                 case COLLECTION: {
                     final Collection<Object> col = (Collection<Object>) c;
                     final Object[] items = ((SeqSnap) snap).items;
@@ -469,6 +479,22 @@ public final class GameMemento {
         for (Object x : col) { if (x != arr[i++]) { return false; } }
         return true;
     }
+
+    private static boolean sameMultiset(Multiset<?> m, Object[] en) {
+        if (m.entrySet().size() * 2 != en.length) { return false; }
+        int i = 0;
+        for (Multiset.Entry<?> e : m.entrySet()) {
+            if (e.getElement() != en[i] || e.getCount() != (Integer) en[i + 1]) { return false; }
+            i += 2;
+        }
+        return true;
+    }
+
+    // Anvil (O-242): a multiset is saved as each element and its count, since a card can hold millions of counters.
+    // Snapshots are compared by identity, so each count is one object.
+    private static final Map<Integer, Integer> COUNTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static Integer countOf(Multiset.Entry<?> e) { return COUNTS.computeIfAbsent(e.getCount(), k -> k); }
 
     private static boolean sameMap(Map<?, ?> m, Object[] kv, int n) {
         if (m.size() * 2 != n) { return false; }
@@ -784,7 +810,7 @@ public final class GameMemento {
             if (isMap) { return Kind.MAP; }
             if (isMulti) { return Kind.MULTIMAP; }
             if (isTable) { return Kind.TABLE; }
-            return Kind.COLLECTION;
+            return Multiset.class.isAssignableFrom(c) ? Kind.MULTISET : Kind.COLLECTION;
         }
         if (isMemoizingSupplier(c)) { return Kind.OBJECT; }
         // Anvil: a closure (an anonymous class, a lambda) is walked as any other object. An anonymous class can be a
@@ -1308,6 +1334,9 @@ public final class GameMemento {
                     break;
                 case MULTIMAP:
                     for (Map.Entry<?, ?> e : ((Multimap<?, ?>) o).entries()) { putSeq(e.getKey()); putSeq(e.getValue()); }
+                    break;
+                case MULTISET:
+                    for (Multiset.Entry<?> e : ((Multiset<?>) o).entrySet()) { putSeq(e.getElement()); putSeq(countOf(e)); }
                     break;
                 case TABLE:
                     for (Table.Cell<?, ?, ?> c : ((Table<?, ?, ?>) o).cellSet()) {

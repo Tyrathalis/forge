@@ -1,6 +1,7 @@
 package forge.game.undo;
 
 import com.google.common.collect.Multimap;
+import com.google.common.collect.Multiset;
 import com.google.common.collect.Table;
 
 import java.lang.reflect.Array;
@@ -161,7 +162,7 @@ public final class GameMark {
             case MAP: return ((Map<?, ?>) o).isEmpty();
             case MULTIMAP: return ((Multimap<?, ?>) o).isEmpty();
             case TABLE: return ((Table<?, ?, ?>) o).isEmpty();
-            case COLLECTION: return ((Collection<?>) o).isEmpty();
+            case COLLECTION: case MULTISET: return ((Collection<?>) o).isEmpty();
             default: return false;
         }
     }
@@ -314,6 +315,12 @@ public final class GameMark {
                                 for (Map.Entry<?, ?> e : ((Multimap<?, ?>) o).entries()) {
                                     vn = item(m, before, vn, at++, end, e.getKey());
                                     vn = item(m, before, vn, at++, end, e.getValue());
+                                }
+                                break;
+                            case MULTISET:
+                                for (Multiset.Entry<?> e : ((Multiset<?>) o).entrySet()) {
+                                    vn = item(m, before, vn, at++, end, e.getElement());
+                                    vn = item(m, before, vn, at++, end, GameMemento.countOf(e));
                                 }
                                 break;
                             case TABLE:

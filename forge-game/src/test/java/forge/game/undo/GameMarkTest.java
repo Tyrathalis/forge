@@ -1,5 +1,9 @@
 package forge.game.undo;
 
+import com.google.common.collect.HashMultiset;
+import com.google.common.collect.LinkedHashMultiset;
+import com.google.common.collect.Multiset;
+
 import forge.game.mementotest.Model;
 import forge.game.mementotest.Model.Item;
 import forge.game.mementotest.Model.Root;
@@ -171,7 +175,7 @@ public class GameMarkTest {
                 new IdentityHashMap<Object, Object>(), new ConcurrentHashMap<Object, Object>(), new HashSet<Object>(),
                 new LinkedHashSet<Object>(), new ArrayList<Object>(), ConcurrentHashMap.newKeySet(),
                 Collections.newSetFromMap(new ConcurrentHashMap<>()), Collections.newSetFromMap(new IdentityHashMap<>()),
-                new EnumMap<E, Object>(E.class) };
+                new EnumMap<E, Object>(E.class), HashMultiset.create(), LinkedHashMultiset.create() };
         for (final Object kind : kinds) {
             for (int had = 0; had < 3; had++) {
                 final Object[] root = { kind, had };
@@ -190,6 +194,32 @@ public class GameMarkTest {
                 clear(kind);
             }
         }
+    }
+
+    /** Counters by the million on one card are saved as their number, and a restore puts back count and order. */
+    @Test
+    public void aMultisetIsSavedByItsCounts() {
+        final Multiset<Object> counters = HashMultiset.create();
+        counters.add("P1P1", 50_000_000);
+        counters.add("CHARGE", 3);
+        final Object[] root = { counters };
+        final GameMark.Recorder rec = new GameMark.Recorder();
+        final GameMark m = rec.capture(root);
+        final GameMemento want = GameMemento.capture(root);
+        AssertJUnit.assertEquals(Collections.emptyList(), m.unlike(want));
+        counters.add("P1P1", 7);
+        AssertJUnit.assertFalse("a count that moved is a change", m.unlike(GameMemento.capture(root)).isEmpty());
+        counters.setCount("CHARGE", 0);
+        counters.add("LOYALTY", 5);
+        AssertJUnit.assertTrue(m.restore());
+        AssertJUnit.assertEquals(Collections.emptyList(), m.problems);
+        AssertJUnit.assertEquals(50_000_000, counters.count("P1P1"));
+        AssertJUnit.assertEquals(3, counters.count("CHARGE"));
+        AssertJUnit.assertEquals(2, counters.elementSet().size());
+        AssertJUnit.assertEquals(Collections.emptyList(), GameMemento.capture(root).diff(want));
+        counters.setCount("P1P1", 1);
+        AssertJUnit.assertTrue(want.restore());
+        AssertJUnit.assertEquals(50_000_000, counters.count("P1P1"));
     }
 
     @SuppressWarnings("unchecked")
