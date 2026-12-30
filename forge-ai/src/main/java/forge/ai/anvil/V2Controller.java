@@ -744,6 +744,8 @@ public class V2Controller extends V2Base {
         // by what it followed, so that what the listing's tests left open and the engine refused is sized (O-072)
         count("undone:" + (why == null ? "null" : why.startsWith("refused after ") ? why.substring(14)
                 : why.startsWith("threw:") ? "threw" : why.startsWith("injected") ? "injected" : "other"));
+        // by what the mana test did not read of it; "read" where it was open on its merits (O-243)
+        count("undone_open:" + (opt.pay == null ? "none" : opt.pay.open == null ? "read" : opt.pay.open));
         // the failed prefix: the answers up to the last the seat chose
         V2Excl.Step at = ex.fail();
         final String shut = refused(opt, ex);
@@ -1583,7 +1585,7 @@ public class V2Controller extends V2Base {
                 // the cost is read as written: where something in play changes costs, or gives a spell a keyword once
                 // it is on the stack (Inspiring Statuary's improvise), it is not known too dear (O-197). What the
                 // cost's own keywords may pay is counted.
-                if (board.reducers || board.stackGrant || board.costWild || V2Check.lowersItself(sa)) {
+                if (board.reducers || board.stackGrant || board.costWild || !board.loose.isEmpty() || V2Check.lowersItself(sa)) {
                     return true;
                 }
                 final V2Check.Keys keys = V2Check.keys(board, sa, sa.getHostCard(), cost.hasTapCost(), 0);

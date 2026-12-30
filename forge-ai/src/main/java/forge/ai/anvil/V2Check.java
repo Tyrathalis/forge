@@ -24,11 +24,14 @@ import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardLists;
 import forge.game.card.CardPlayOption;
+import forge.game.card.CardState;
 import forge.game.card.CounterEnumType;
+import forge.game.card.CounterType;
 import forge.game.cost.Cost;
 import forge.game.cost.CostAddMana;
 import forge.game.cost.CostAdjustment;
 import forge.game.cost.CostDiscard;
+import forge.game.cost.CostExert;
 import forge.game.cost.CostExile;
 import forge.game.cost.CostPart;
 import forge.game.cost.CostPartMana;
@@ -168,6 +171,10 @@ final class V2Check {
         /** An amount of its mana is counted from the board as it stands, and one is its card's power. */
         boolean computed;
         boolean power;
+        /** Its one unit is one of two kinds by a condition (River of Tears), and the listing does not say which. */
+        boolean either;
+        /** What it makes is the counters its own card holds (a storage land). */
+        boolean held;
         /** Activating it does something beside tapping and mana (a cost or an effect), and something that can
          *  raise a count: counters, a pump, a change of type. */
         boolean shifts;
@@ -191,6 +198,11 @@ final class V2Check {
         final List<Source> sources = new ArrayList<>();
         /** A cost static in play that asks its payer for a number or reads a target: no option's cost is read. */
         boolean costWild;
+        /** The cost statics in play that are not read but whose most is known: each may add or take off up to so much
+         *  generic mana, so an option it may apply to is read with that much generic mana less. */
+        final List<StaticAbility> loose = new ArrayList<>();
+        /** A static that changes what the seat pays is in play. */
+        boolean priced;
         /** A cost reduction is in play: what a source costs to activate is then taken as nothing. */
         boolean reducers;
         /** One of them counts its amount from the game, so a cost that changes the game may change it. */
@@ -269,9 +281,15 @@ final class V2Check {
                 if (!st.zonesCheck()) {
                     continue;
                 }
-                if (stackOnly(st)) {
+                if (stackOnly(st) && !V2CostStatics.onlyOthersSpells(st, p)) {
                     b.stackGrant = true;
                 }
+                final boolean prices = st.checkMode(StaticAbilityMode.ReduceCost)
+                        || st.checkMode(StaticAbilityMode.RaiseCost) || st.checkMode(StaticAbilityMode.SetCost);
+                if (prices && V2CostStatics.neverFor(st, p)) {
+                    continue;       // it changes only what another player pays (an opponent's Helitrooper)
+                }
+                b.priced |= prices;
                 // a static that reads its own card alone is read with that card's options (unread, below); it
                 // counts here only where the card is itself a source, whose cost to activate it may lower
                 final String valid = st.getParam("ValidCard");
@@ -291,7 +309,11 @@ final class V2Check {
                     }
                 } else if ((st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
                         || st.checkMode(StaticAbilityMode.SetCost)) && V2CostStatics.costStaticUnread(st)) {
-                    b.costWild = true;
+                    if (V2CostStatics.most(st) > 0) {
+                        b.loose.add(st);
+                    } else {
+                        b.costWild = true;
+                    }
                 }
             }
         }
@@ -347,6 +369,13 @@ final class V2Check {
             // a source that costs life is bounded, or refused, by the life held now, and another raises it inside the
             // payment (Pristine Talisman beside Myr Convert at 1 life; O-201)
             wild(b, "life:gained");
+        }
+        for (Source s : b.sources) {
+            for (Source o : s.held ? b.sources : List.<Source>of()) {
+                if (o.moves && !o.held) {
+                    wild(b, "amount:moved");    // it may add to the counters another source is computed from
+                }
+            }
         }
         if ((b.computed && moves) || (b.power && shifts)) {
             wild(b, "amount:moved");        // one source's cost or effect can raise what another is computed from
@@ -632,6 +661,8 @@ final class V2Check {
                 for (ManaCostShard sh : m) {
                     s.costs++;
                 }
+            } else if (part instanceof CostExert && part.payCostFromSource()) {
+                continue;       // it changes no count and no condition within a payment (Arena of Glory)
             } else if (part instanceof CostAddMana || part instanceof CostUntapType) {
                 wild(b, "cost:" + part.getClass().getSimpleName());     // it makes mana, or readies a source
                 return null;
@@ -645,6 +676,14 @@ final class V2Check {
                 } else if (part instanceof CostSacrifice) {
                     bound = Math.min(bound, CardLists.getValidCards(b.p.getCardsIn(ZoneType.Battlefield),
                             part.getType().split(";"), b.p, host, ma).size() / each);
+                } else if (part instanceof CostTapType && plainType(part.getType())) {
+                    // no source readies a permanent within a payment (cost:CostUntapType, sub), so each is tapped once
+                    int ready = 0;
+                    for (Card c : CardLists.getValidCards(b.p.getCardsIn(ZoneType.Battlefield),
+                            part.getType().split(";"), b.p, host, ma)) {
+                        ready += c.isUntapped() ? 1 : 0;
+                    }
+                    bound = Math.min(bound, ready / each);
                 } else if (part instanceof CostPayLife) {
                     bound = Math.min(bound, Math.max(0, b.p.getLife()) / each);
                 } else if (part instanceof CostPayEnergy) {
@@ -706,6 +745,12 @@ final class V2Check {
                 } else {
                     s.computed = true;
                 }
+            } else if (node == ma && "X".equals(amount) && "Count$xPaid".equals(node.getSVar("X")) && stored(cost) != null) {
+                // it makes a mana for each counter it takes off its own card (the storage lands): all its activations
+                // together make no more than the counters it holds
+                n = host.getCounters(stored(cost));
+                s.times = 1;
+                s.held = true;
             } else {
                 wild(b, "amount");
                 return null;
@@ -738,6 +783,12 @@ final class V2Check {
                     masks[i] = m < 0 ? ALL : m;
                 }
             }
+            final int other = insteadOf(ma, node, s, mp, n, masks);
+            if (other >= 0) {
+                s.masks.get(other)[0] |= masks[0];
+                s.either = true;
+                continue;
+            }
             s.parts.add(mp);
             s.units.add(n);
             s.masks.add(masks);
@@ -757,6 +808,47 @@ final class V2Check {
         return s.parts.isEmpty() ? null : s;
     }
 
+    /** The counter a cost takes X of from its own card; null where it takes none or more parts read X. */
+    private static CounterType stored(Cost cost) {
+        CounterType out = null;
+        for (CostPart part : cost.getCostParts()) {
+            if (part instanceof CostRemoveCounter && "X".equals(part.getAmount())) {
+                if (out != null || !part.payCostFromSource()) {
+                    return null;
+                }
+                out = ((CostRemoveCounter) part).counter;
+            }
+        }
+        return out;
+    }
+
+    /** A type that names the permanents to tap one by one, and not by what they are together. */
+    private static boolean plainType(String type) {
+        return !type.contains("sharesCreatureTypeWith") && !type.contains("withTotalPower") && !type.equals("OriginalHost");
+    }
+
+    /** The part of `s` that `node`'s mana is made instead of, as an index: the ability's first part, where the two hold
+     *  opposite conditions on one amount (Gemstone Caverns with and without its counter, River of Tears before and
+     *  after a land) and each makes as many units of one type with no restriction. -1 where the two may both be made. */
+    private static int insteadOf(SpellAbility ma, SpellAbility node, Source s, AbilityManaPart mp, int n, int[] masks) {
+        if (node == ma || s.parts.size() != 1 || s.parts.get(0) != ma.getManaPart() || s.units.get(0) != n
+                || masks.length != 1 || s.masks.get(0).length != 1 || !unrestricted(mp) || !unrestricted(s.parts.get(0))) {
+            return -1;
+        }
+        final String on = node.getParam("ConditionCheckSVar");
+        if (on == null || !on.equals(ma.getParam("ConditionCheckSVar")) || !ma.getSVar(on).equals(node.getSVar(on))) {
+            return -1;
+        }
+        final String a = ma.getParamOrDefault("ConditionSVarCompare", "GE1");
+        final String b = node.getParamOrDefault("ConditionSVarCompare", "GE1");
+        return ("EQ0".equals(a) && "GE1".equals(b)) || ("GE1".equals(a) && "EQ0".equals(b)) ? 0 : -1;
+    }
+
+    private static boolean unrestricted(AbilityManaPart mp) {
+        return (mp.getManaRestrictions() == null || mp.getManaRestrictions().isEmpty())
+                && (mp.getExtraManaRestriction() == null || mp.getExtraManaRestriction().isEmpty());
+    }
+
     /** The effects of a mana ability that can raise a count of permanents, counters or a devotion. */
     private static final Set<ApiType> RAISES = Set.of(ApiType.PutCounter, ApiType.RemoveCounter, ApiType.Pump,
             ApiType.Animate, ApiType.Effect);
@@ -767,7 +859,8 @@ final class V2Check {
         return part instanceof CostPartMana || part instanceof CostTap || part instanceof CostUntap
                 || part instanceof CostSacrifice || part instanceof CostPayLife || part instanceof CostPayEnergy
                 || part instanceof CostDiscard || part instanceof CostExile
-                || part instanceof CostTapType || part instanceof CostReturn;
+                || part instanceof CostTapType || part instanceof CostReturn
+                || part instanceof CostExert;
     }
 
     /** An amount the board sets and a payment made of taps and mana cannot raise: a count of permanents, the
@@ -937,6 +1030,18 @@ final class V2Check {
                 }
                 if (!sh.isPhyrexian()) {
                     shards.add(sh);
+                }
+            }
+            for (StaticAbility st : b.loose) {
+                int less = V2CostStatics.mayApply(st, sa) ? V2CostStatics.most(st) : 0;
+                if (out.needFar > 0) {
+                    out.needFar = Math.max(0, out.needFar - less);
+                }
+                for (int i = shards.size() - 1; i >= 0 && less > 0; i--) {
+                    if (shards.get(i) == ManaCostShard.GENERIC) {
+                        shards.remove(i);
+                        less--;
+                    }
                 }
             }
         }
@@ -1306,7 +1411,7 @@ final class V2Check {
     /** A source that taps its card for one unit of mana and nothing else, at no cost in mana: what it does to a
      *  cost can be read ahead, since the engine puts its one unit on one part. */
     static boolean simple(Source s) {
-        if (!(s.taps && s.costs == 0 && s.extra == 0 && !s.computed && !s.power && s.parts.size() == 1
+        if (!(s.taps && !s.either && s.costs == 0 && s.extra == 0 && !s.computed && !s.power && s.parts.size() == 1
                 && s.units.get(0) == 1 && s.masks.get(0).length == 1)) {
             return false;
         }
@@ -1414,6 +1519,35 @@ final class V2Check {
         return null;
     }
 
+    /** Whether a spell cast as another face costs what the ability says, whatever the face is: nothing in play changes a
+     *  cost the seat pays, no mana it has or can make asks what it is spent on, and the face holds no static and no
+     *  keyword of its own. The whole card's types and colours are then read by nothing. */
+    private static boolean faceAlone(Board b, SpellAbility sa, Card host) {
+        final CardStateName face = sa.getCardStateName();
+        if (sa.isBestow() || sa.hasParam("Prototype") || b.priced || b.stackGrant || face == null || !host.hasState(face)) {
+            return false;
+        }
+        final CardState state = host.getState(face);
+        if (!state.getStaticAbilities().isEmpty() || !state.getIntrinsicKeywords().isEmpty()) {
+            return false;
+        }
+        for (Mana m : b.p.getManaPool()) {
+            if (m.getManaAbility() != null && !unrestricted(m.getManaAbility())) {
+                return false;
+            }
+        }
+        for (List<Source> some : Arrays.asList(b.sources, b.filters)) {
+            for (Source s : some) {
+                for (AbilityManaPart mp : s.parts) {
+                    if (!unrestricted(mp)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     /** Why an option's own cost is not read here; null when it is. */
     private static String unread(Board b, SpellAbility sa, Card host, Cost base, boolean announced) {
         // a reduction the ability carries itself, by an amount that is not a number: it may count the ability's
@@ -1423,7 +1557,7 @@ final class V2Check {
             return "coststatic:param";
         }
         final String recast = sa.isCastFaceDown() ? null : recast(sa, host, b.p);
-        if (recast != null) {
+        if (recast != null && !("face".equals(recast) && faceAlone(b, sa, host))) {
             return recast;
         }
         if (sa.isSpell()) {

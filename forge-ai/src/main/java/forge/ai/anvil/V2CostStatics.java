@@ -8,6 +8,8 @@ import org.apache.commons.lang3.StringUtils;
 
 import forge.card.CardType;
 import forge.game.card.Card;
+import forge.game.cost.CostAdjustment;
+import forge.game.player.Player;
 import forge.game.spellability.AbilityManaPart;
 import forge.game.spellability.SpellAbility;
 import forge.game.staticability.StaticAbility;
@@ -45,6 +47,73 @@ final class V2CostStatics {
             "Red", "Green", "Equip", "Loyalty", "ManaAbility", "IsCommander", "Active");
     /** Words that read what the static's own card chose as it entered: fixed while that card is in play. */
     private static final Set<String> CHOSEN_WORDS = Set.of("ChosenType", "NamedCard");
+
+    /** The words that say who pays by nothing a cast can change. */
+    private static final Set<String> PAYERS = Set.of("You", "Opponent", "Player", "EnchantedBy", "Other", "Active");
+
+    /** Whether a cost static can never be for what `p` pays: it names who it is for, by words that stay as they are
+     *  through a cast, and `p` is not one of them. */
+    static boolean neverFor(StaticAbility st, Player p) {
+        final String who = st.getParam("Activator");
+        if (who == null) {
+            return false;
+        }
+        for (String word : who.split("[,+.]")) {
+            if (!PAYERS.contains(word.trim())) {
+                return false;
+            }
+        }
+        return !st.matchesValidParam("Activator", p);
+    }
+
+    /** Whether a static that changes spells on the stack changes only those of its controller, who is not `p`. */
+    static boolean onlyOthersSpells(StaticAbility st, Player p) {
+        final String affected = st.getParam("Affected");
+        if (affected == null || st.getHostCard() == null || st.getHostCard().getController() == p) {
+            return false;
+        }
+        for (String one : affected.split(",")) {
+            boolean yours = false;
+            for (String word : one.split("[+.]")) {
+                yours |= word.trim().equals("YouCtrl");
+            }
+            if (!yours) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The most generic mana a cost static that is not read can add to a cost or take off it: its amount, where that is
+     *  a number and the static changes generic mana alone. 0 where it is not known. */
+    static int most(StaticAbility st) {
+        if (counts(st) || st.checkMode(StaticAbilityMode.SetCost)) {
+            return 0;
+        }
+        for (String key : new String[] {"Color", "Cost", "ForEachShard", "Relative", "UpTo", "RaiseTo"}) {
+            if (st.hasParam(key)) {
+                return 0;
+            }
+        }
+        return Integer.parseInt(st.getParamOrDefault("Amount", "1"));
+    }
+
+    /** Whether a cost static that is not read may leave `sa` cheaper than the engine prices it now: a raise it holds now
+     *  may not apply at the cast, and a reduction of its kind of ability may apply only then. */
+    static boolean mayApply(StaticAbility st, SpellAbility sa) {
+        if (st.checkMode(StaticAbilityMode.RaiseCost)) {
+            return CostAdjustment.staticAppliesTo(sa, st);
+        }
+        final String type = st.getParamOrDefault("Type", "");
+        if (type.equals("Spell") || type.equals("Foretell") && sa.isSpell()) {
+            return sa.isSpell() && type.equals("Spell");
+        }
+        boolean any = false;
+        for (String one : st.getParamOrDefault("ValidSpell", "").split(",")) {
+            any |= !(sa.isSpell() ? one.startsWith("Activated") : one.startsWith("Spell"));
+        }
+        return any && !(type.equals("Ability") && sa.isSpell());
+    }
 
     /** Whether a word of a filter reads only what the card is: a type, a colour, an owner, a controller. */
     private static boolean plainWord(String word, Card source) {
