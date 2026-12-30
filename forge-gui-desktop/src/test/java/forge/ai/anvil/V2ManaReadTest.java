@@ -90,6 +90,25 @@ public class V2ManaReadTest extends V2SeatFixture {
         }
     }
 
+    /** Ghostfire Slice ({2}{R}) costs {2} less where the opponent has something of two colours, and Wild Ride's harmonize
+     *  ({4}{R}) as much less as a creature it taps has power. Each asks for its {R} whatever it saves. */
+    @Test
+    public void aCardsOwnReductionIsReadAtItsMost() {
+        for (final String land : List.of("Island", "Mountain")) {
+            Game game = initAndCreateGame();
+            Player p = seatOf(game);
+            addCards(land, land.equals("Island") ? 3 : 1, p);
+            addCard("Glissa Sunslayer", oppOf(game));
+            reads("Ghostfire Slice by " + land, game, addCardToZone("Ghostfire Slice", p, ZoneType.Hand), land.equals("Mountain"));
+            game = initAndCreateGame();
+            p = seatOf(game);
+            addCards(land, 1, p);
+            ready("Hill Giant", p);
+            ready("Craw Wurm", p);
+            reads("Wild Ride by " + land, game, addCardToZone("Wild Ride", p, ZoneType.Graveyard), land.equals("Mountain"));
+        }
+    }
+
     /** Curse of Silence raises the named card by {2}. It is read without the raise: too little for the card itself is
      *  closed, and what pays is open, whether or not the raise applies. */
     @Test

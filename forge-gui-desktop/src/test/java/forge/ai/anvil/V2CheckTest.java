@@ -234,7 +234,7 @@ public class V2CheckTest extends AITest {
         final Card dargo = addCardToZone("Dargo, the Shipwrecker", p, ZoneType.Hand);
         final V2Opt.Built b = of(game, p, dargo);
         AssertJUnit.assertNull("seven mana less two for each creature sacrificed is three", b.shut);
-        AssertJUnit.assertEquals("an amount the engine counts from the spell itself", "coststatic", b.pay.open);
+        AssertJUnit.assertEquals("an amount the engine counts from the spell itself", "x:cost", b.pay.open);
         final Card giant = addCardToZone("Hill Giant", p, ZoneType.Hand);
         AssertJUnit.assertEquals("and Dargo's own static leaves another card's cost read", "pay:count",
                 of(game, p, giant).shut);
@@ -382,7 +382,7 @@ public class V2CheckTest extends AITest {
     /** A third round of the review, 12-18: the engine chooses a spell's targets before it reads the cost, and a
      *  reduction counted from them was read as nothing. */
     @Test
-    public void aReductionCountedFromTheSpellsTargetsIsNotRead() {
+    public void aReductionCountedFromTheSpellsTargetsIsReadAtItsMost() {
         final Game game = initAndCreateGame();
         final Player p = seat(game);
         addCard("Battlefield Thaumaturge", p);
@@ -391,12 +391,12 @@ public class V2CheckTest extends AITest {
         final Card strike = addCardToZone("Lightning Strike", p, ZoneType.Hand);
         final V2Opt.Built b = of(game, p, strike);
         AssertJUnit.assertNull("it costs {R} at a creature beside the Thaumaturge", b.shut);
-        AssertJUnit.assertEquals("coststatic", b.pay.open);
+        AssertJUnit.assertNull("read with all it may take off", b.pay.open);
         AssertJUnit.assertFalse(mountain.isTapped());
     }
 
     @Test
-    public void aCommandersReductionForEachTargetIsNotRead() {
+    public void aCommandersReductionForEachTargetIsReadAtItsMost() {
         final Game game = initAndCreateGame();
         final Player p = seat(game);
         addCard("Hinata, Dawn-Crowned", p);
@@ -404,7 +404,7 @@ public class V2CheckTest extends AITest {
         final Card strike = addCardToZone("Lightning Strike", p, ZoneType.Hand);
         final V2Opt.Built b = of(game, p, strike);
         AssertJUnit.assertNull("it costs {R} with one target beside Hinata", b.shut);
-        AssertJUnit.assertEquals("coststatic", b.pay.open);
+        AssertJUnit.assertNull("read with all it may take off", b.pay.open);
     }
 
     @Test
@@ -420,7 +420,7 @@ public class V2CheckTest extends AITest {
 
     /** A fourth round of the review, 12-18: the move to the stack is itself the event a reduction waits for. */
     @Test
-    public void aReductionWithAConditionTheCastMeetsIsNotRead() {
+    public void aReductionWithAConditionTheCastMeetsIsReadAtItsMost() {
         final Game game = initAndCreateGame();
         final Player p = seat(game);
         addCard("Lier, Disciple of the Drowned", p);
@@ -431,7 +431,7 @@ public class V2CheckTest extends AITest {
         game.getAction().checkStaticAbilities();
         final V2Opt.Built b = of(game, p, wilt);
         AssertJUnit.assertNull("it leaves the graveyard as it is cast, and costs {R}{W}", b.shut);
-        AssertJUnit.assertEquals("coststatic", b.pay.open);
+        AssertJUnit.assertNull("read with all it may take off", b.pay.open);
     }
 
     @Test

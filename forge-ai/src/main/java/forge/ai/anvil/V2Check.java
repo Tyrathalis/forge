@@ -1032,7 +1032,14 @@ final class V2Check {
                     shards.add(sh);
                 }
             }
-            for (StaticAbility st : b.loose) {
+            final List<StaticAbility> loose = new ArrayList<>(b.loose);
+            for (StaticAbility st : host.getStaticAbilities()) {
+                if ((st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost))
+                        && st.zonesCheck() && V2CostStatics.costStaticUnread(st, sa, out.announced)) {
+                    loose.add(st);
+                }
+            }
+            for (StaticAbility st : loose) {
                 int less = V2CostStatics.mayApply(st, sa) ? V2CostStatics.most(st) : 0;
                 if (out.needFar > 0) {
                     out.needFar = Math.max(0, out.needFar - less);
@@ -1631,7 +1638,7 @@ final class V2Check {
             }
             if (st.checkMode(StaticAbilityMode.ReduceCost) || st.checkMode(StaticAbilityMode.RaiseCost)
                     || st.checkMode(StaticAbilityMode.SetCost)) {
-                if (V2CostStatics.costStaticUnread(st, sa, announced)) {
+                if (V2CostStatics.costStaticUnread(st, sa, announced) && V2CostStatics.most(st) == 0) {
                     return "coststatic";
                 }
                 counted |= !st.checkMode(StaticAbilityMode.RaiseCost) && V2CostStatics.counts(st)

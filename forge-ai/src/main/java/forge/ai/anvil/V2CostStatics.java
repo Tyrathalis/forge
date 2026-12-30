@@ -84,16 +84,19 @@ final class V2CostStatics {
         return true;
     }
 
-    /** The most generic mana a cost static that is not read can add to a cost or take off it: its amount, where that is
-     *  a number and the static changes generic mana alone. 0 where it is not known. */
+    /** The most generic mana a cost static that is not read can add to a cost or take off it, where the static changes
+     *  generic mana alone: its amount, and for a reduction by a count all there is. 0 where that is not known. */
     static int most(StaticAbility st) {
-        if (counts(st) || st.checkMode(StaticAbilityMode.SetCost)) {
+        if (st.checkMode(StaticAbilityMode.SetCost)) {
             return 0;
         }
-        for (String key : new String[] {"Color", "Cost", "ForEachShard", "Relative", "UpTo", "RaiseTo"}) {
+        for (String key : new String[] {"Color", "Cost", "ForEachShard", "RaiseTo"}) {
             if (st.hasParam(key)) {
                 return 0;
             }
+        }
+        if (counts(st)) {
+            return st.checkMode(StaticAbilityMode.ReduceCost) ? Integer.MAX_VALUE : 0;
         }
         return Integer.parseInt(st.getParamOrDefault("Amount", "1"));
     }
