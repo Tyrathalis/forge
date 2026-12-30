@@ -71,6 +71,12 @@ public class CardZoneTable extends ForwardingTable<ZoneType, ZoneType, CardColle
         lastStateGraveyard = lastState == null ? CardCollection.EMPTY : new CardCollection(lastState);
     }
 
+    /** Lets go of the copies of the battlefield and the graveyard. They are set again before each use. */
+    public void clearLastState() {
+        lastStateBattlefield = CardCollection.EMPTY;
+        lastStateGraveyard = CardCollection.EMPTY;
+    }
+
     /**
      * special put logic, add Card to Card Collection
      */

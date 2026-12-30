@@ -63,6 +63,7 @@ public abstract class CostPartWithList extends CostPart {
         lkiList.clear();
         cardList.clear();
         table.clear();
+        table.clearLastState();     // each payment takes its own, and a cost outlives its payment by the whole turn
     }
 
     /**

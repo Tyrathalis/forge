@@ -305,4 +305,30 @@ public class AnvilUndoTest extends AITest {
         AssertJUnit.assertEquals(Integer.valueOf(1), forge.ai.AiCache.getCached("anvilTest", work, null, p, "held"));
         forge.ai.AiCache.clear();
     }
+
+    /** A cost keeps no copy of the battlefield or the graveyard past its payment: each copy holds the one before it,
+     *  and a turn of a thousand sacrifices held them all (registry O-242). */
+    @Test
+    public void aPaidCostLetsGoOfTheStateItWasPaidIn() throws Exception {
+        final Game game = initAndCreateGame();
+        final Player p = game.getPlayers().get(1);
+        fillLibrary(p, 5);
+        addCards("Swamp", 1, p);
+        addCard("Raging Goblin", p);
+        final Card rites = addCardToZone("Village Rites", p, ZoneType.Hand);
+        game.getPhaseHandler().devModeSet(forge.game.phase.PhaseType.MAIN2, p);
+        game.getAction().checkStateEffects(true);
+        final forge.game.spellability.SpellAbility sa = rites.getFirstSpellAbility();
+        sa.setActivatingPlayer(p);
+        final forge.game.cost.CostSacrifice sac = sa.getPayCosts().getCostPartByType(forge.game.cost.CostSacrifice.class);
+        final java.lang.reflect.Field f = forge.game.cost.CostPartWithList.class.getDeclaredField("table");
+        f.setAccessible(true);
+        final forge.game.card.CardZoneTable table = (forge.game.card.CardZoneTable) f.get(sac);
+        sac.payAsDecided(p, forge.game.cost.PaymentDecision.card(p.getCreaturesInPlay()), sa, false);
+        AssertJUnit.assertTrue(p.getCreaturesInPlay().isEmpty());
+        AssertJUnit.assertFalse("the payment itself reads the copies", table.getLastStateBattlefield().isEmpty());
+        sac.resetLists();
+        AssertJUnit.assertTrue(table.getLastStateBattlefield().isEmpty());
+        AssertJUnit.assertTrue(table.getLastStateGraveyard().isEmpty());
+    }
 }
